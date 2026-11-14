@@ -154,7 +154,7 @@ export async function renderMemoryDigest(
 
 		lines.push("### How to consult");
 		lines.push(
-			"- For work in `src/<area>`, call `recall_memory` with `scope.files` to filter to relevant memories.",
+			"- For work in `src/<area>`, call `recall_memory` with `scopeFiles` to filter to relevant memories.",
 		);
 		lines.push(
 			"- For cross-project patterns (language quirks, tool gotchas), pass `source: 'all'`.",

@@ -97,10 +97,28 @@ describe("extractGuideVersion", () => {
 	});
 });
 
-describe("v3 guide content", () => {
+describe("v4 guide content", () => {
 	it("teaches capture triage and the type decision tree", () => {
-		expect(PROMPT_GUIDE_VERSION).toBe("v3");
+		expect(PROMPT_GUIDE_VERSION).toBe("v4");
 		expect(MEMORY_GUIDE_TEXT).toContain("review_pending_captures");
 		expect(MEMORY_GUIDE_TEXT).toContain("constraint = non-negotiable");
+	});
+
+	it("names recall_memory's real file-scope argument", () => {
+		expect(MEMORY_GUIDE_TEXT).toContain("`recall_memory` with `scopeFiles`");
+		expect(MEMORY_GUIDE_TEXT).not.toContain("scope.files");
+	});
+
+	it("loads the schema of every tool the guide tells the agent to call", () => {
+		const select = /select:([\w,-]+)/.exec(MEMORY_GUIDE_TEXT)?.[1] ?? "";
+		const loaded = new Set(
+			select.split(",").map((name) => name.replace("mcp__ai-cortex__", "")),
+		);
+		const called = new Set(
+			[...MEMORY_GUIDE_TEXT.matchAll(/`([a-z]+(?:_[a-z]+)+)[`(]/g)].map(
+				(m) => m[1],
+			),
+		);
+		for (const tool of called) expect(loaded).toContain(tool);
 	});
 });
