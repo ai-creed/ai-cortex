@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import Database from "better-sqlite3";
+import { mergeEntry } from "./store-merge.js";
 
 export const SENTINEL_NAME = ".migration-v1-complete";
 
@@ -92,7 +93,7 @@ export async function runRepoKeyMigrationIfNeeded(
 		}
 
 		const candidates = discoverLiteralCandidates(worktreePath);
-		const details: MigrationDetail[] = finishInterruptedMoves(
+		const details: MigrationDetail[] = await finishInterruptedMoves(
 			cacheRoot,
 			repoKey,
 		);
@@ -113,7 +114,9 @@ export async function runRepoKeyMigrationIfNeeded(
 			if (canonicalClass === "empty") {
 				try {
 					if (opts.keepIndexes) {
-						details.push(...moveStoreInto(cacheRoot, repoKey, literalKey));
+						details.push(
+							...(await moveStoreInto(cacheRoot, repoKey, literalKey)),
+						);
 					} else {
 						fs.rmSync(repoDir, { recursive: true, force: true });
 						renameStore(literalDir, repoDir);
@@ -330,7 +333,7 @@ export function renameStore(from: string, to: string): void {
 	safeMove(from, to);
 }
 
-type MigrationHooks = { beforePlace?: (entry: string) => void };
+type MigrationHooks = { beforePlace?: (entry: string) => void | Promise<void> };
 let migrationTestHooks: MigrationHooks | null = null;
 /** Test-only seam: act or fail just before an old store's entry is moved in. */
 export function setMigrationTestHooks(h: MigrationHooks | null): void {
@@ -338,18 +341,17 @@ export function setMigrationTestHooks(h: MigrationHooks | null): void {
 }
 
 const INCOMING_PREFIX = ".migration-incoming-";
-const REPLACED_PREFIX = ".migration-replaced-";
 
 /** Moves an old store's contents into the project's folder, which stays in
- *  place: other processes build and publish indexes there at any time, and the
- *  locks they use are files in it. Index files are therefore never touched.
- *  The old store is first renamed into the folder, so an interrupted move can
- *  be finished by finishInterruptedMoves. */
-function moveStoreInto(
+ *  place: other processes can index, write memories or capture sessions there
+ *  at any time, and the locks they use are files in it. The old store is first
+ *  renamed into the folder, so an interrupted move can be finished by
+ *  finishInterruptedMoves. */
+async function moveStoreInto(
 	cacheRoot: string,
 	repoKey: string,
 	literalKey: string,
-): MigrationDetail[] {
+): Promise<MigrationDetail[]> {
 	const literalDir = path.join(cacheRoot, literalKey);
 	checkpointAndVerify(path.join(literalDir, "memory", "index.sqlite"));
 	safeMove(
@@ -363,15 +365,18 @@ function moveStoreInto(
 	return finishInterruptedMoves(cacheRoot, repoKey);
 }
 
-function finishInterruptedMoves(
+async function finishInterruptedMoves(
 	cacheRoot: string,
 	repoKey: string,
-): MigrationDetail[] {
+): Promise<MigrationDetail[]> {
 	const repoDir = path.join(cacheRoot, repoKey);
+	if (!fs.existsSync(repoDir)) return [];
 	const details: MigrationDetail[] = [];
-	for (const name of listWithPrefix(repoDir, INCOMING_PREFIX)) {
+	for (const name of fs.readdirSync(repoDir)) {
+		if (!name.startsWith(INCOMING_PREFIX)) continue;
 		const literalKey = decodeURIComponent(name.slice(INCOMING_PREFIX.length));
 		const incoming = path.join(repoDir, name);
+		const conflicts: string[] = [];
 		for (const entry of fs.readdirSync(incoming)) {
 			// The old store's indexes can be rebuilt. Placing them could pair an
 			// old -wal file with an index another process has just published.
@@ -382,69 +387,33 @@ function finishInterruptedMoves(
 			) {
 				continue;
 			}
-			migrationTestHooks?.beforePlace?.(entry);
-			placeEntry(path.join(incoming, entry), repoDir, entry);
+			await migrationTestHooks?.beforePlace?.(entry);
+			conflicts.push(...(await mergeEntry(incoming, repoDir, entry)));
 		}
 		details.push({ literalKey, action: "renamed" });
-		details.push(...settleReplaced(cacheRoot, repoKey));
-		fs.rmSync(incoming, { recursive: true, force: true });
-	}
-	return details;
-}
-
-/** Moves one entry into repoDir, setting aside whatever has its name there. */
-function placeEntry(from: string, repoDir: string, entry: string): void {
-	const to = path.join(repoDir, entry);
-	while (true) {
-		if (fs.existsSync(to)) {
-			const aside = fs.mkdtempSync(path.join(repoDir, REPLACED_PREFIX));
-			fs.renameSync(to, path.join(aside, entry));
-		}
-		try {
-			safeMove(from, to);
-			return;
-		} catch (err) {
-			// Another process created the same folder in between: set it aside too.
-			const code = (err as NodeJS.ErrnoException).code;
-			if (code !== "ENOTEMPTY" && code !== "EEXIST") throw err;
-		}
-	}
-}
-
-/** Keeps replaced entries that hold project data and deletes the others. The
- *  project's store was empty when the move began, so any data is newer. */
-function settleReplaced(cacheRoot: string, repoKey: string): MigrationDetail[] {
-	const repoDir = path.join(cacheRoot, repoKey);
-	const details: MigrationDetail[] = [];
-	for (const name of listWithPrefix(repoDir, REPLACED_PREFIX)) {
-		const dir = path.join(repoDir, name);
-		if (classifyStore(dir) === "empty") {
-			fs.rmSync(dir, { recursive: true, force: true });
+		if (conflicts.length === 0) {
+			fs.rmSync(incoming, { recursive: true, force: true });
 			continue;
 		}
 		const q = quarantineStore({
 			cacheRoot,
-			literalKey: `${repoKey}-${name.slice(REPLACED_PREFIX.length)}`,
-			literalDir: dir,
+			literalKey: encodeURIComponent(literalKey),
+			literalDir: incoming,
 			canonicalDir: repoDir,
 			explanation: [
-				"These files were written to the project's store while an older store",
-				"was being moved into it. Merging is not implemented, so they were moved",
-				"here and the older store was kept in place.",
+				"The older store was moved into the project's store. These entries were",
+				"left here because the project already had its own version of them:",
+				"",
+				...conflicts.map((c) => `- ${c}`),
 			],
 		});
 		details.push({
-			literalKey: repoKey,
+			literalKey,
 			action: "quarantined",
-			reason: `written during migration; quarantined to ${q.quarantinePath}`,
+			reason: `${conflicts.length} conflicting entries quarantined to ${q.quarantinePath}`,
 		});
 	}
 	return details;
-}
-
-function listWithPrefix(dir: string, prefix: string): string[] {
-	if (!fs.existsSync(dir)) return [];
-	return fs.readdirSync(dir).filter((name) => name.startsWith(prefix));
 }
 
 function verifyCopyParity(from: string, to: string): void {

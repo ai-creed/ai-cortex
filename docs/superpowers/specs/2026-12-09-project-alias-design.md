@@ -95,6 +95,8 @@ changes are:
   target's folder (4.5);
 - the store migration in `src/lib/cache-store-migrate.ts`, which has a new
   `keepIndexes` option (4.5);
+- `src/lib/store-merge.ts`, a new file the migration uses to merge an old
+  store into one that is in use (4.5);
 - `src/lib/project-alias.ts`, a new file that parses the variable (4.3);
 - `src/lib/models.ts`, which defines `ProjectAliasError` and the
   `aliasTargetPath` field, and lets both identity errors carry a cause;
@@ -218,8 +220,20 @@ states them all so nobody is surprised:
     migration. No lock is shared with index writers.
   - Index files in the old store are not carried over. They are rebuilt on
     the next lookup if they are needed.
-  - Memories, sessions or extractor runs written to the project during the
-    move are quarantined, not deleted.
+  - Nothing in the project's store is moved, replaced or deleted, because the
+    memory CLI, the hooks and session capture write to it without taking the
+    migration lock. A folder the project does not have yet is put in place
+    with one rename. An existing `memory` or `history` folder is merged into
+    (`src/lib/store-merge.ts`).
+  - Memory rows are copied in one SQLite transaction, which waits for a write
+    in progress. Memories written before, during and after the move are
+    recalled together with the old ones.
+  - Where both stores have their own version (the same memory or session id, or
+    a `stats` or `adoption` folder), the project's version stays and the old
+    one is quarantined.
+  - Memory vectors have no lock. The merge checks its result and retries, but a
+    write at the same moment can still drop a vector. The memory itself and
+    text search are not affected.
   - The old store is first renamed into the project's folder. If the move
     stops half way, the next migration call finishes it, with or without an
     alias.
@@ -303,7 +317,14 @@ Tests for the store migration (4.5):
   published, and when it is published in the middle of the migration;
 - an index file in the old store does not replace the project's own;
 - a move that stops half way is finished by the next call;
-- a memory written to the project during the move is quarantined.
+- a memory written while the migration runs is recalled together with the old
+  ones, whether the writer opened the store before or during the migration,
+  and also when its transaction is still open in another process;
+- an old memory with the same id as one in the project is quarantined;
+- trashed memories stay trashed and custom memory types stay registered;
+- an old session and one captured during the migration are both listed;
+- a `stats` or `adoption` folder created just before the old one is moved in
+  does not fail the migration.
 
 ## 6. Out of scope: the desmondos side
 

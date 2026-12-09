@@ -1,5 +1,5 @@
 // tests/integration/project-alias-migration-race.test.ts
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -16,9 +16,32 @@ import {
 	setTranscodeTestHooks,
 	transcodeCacheToDb,
 } from "../../src/lib/cache-store-sqlite.js";
+import { readManifest } from "../../src/lib/history/manifest.js";
+import {
+	createMemory,
+	openLifecycle,
+	trashMemory,
+} from "../../src/lib/memory/lifecycle.js";
+import { readMemoryVector } from "../../src/lib/memory/embed.js";
+import { reconcileStore } from "../../src/lib/memory/reconcile.js";
+import {
+	auditMemory,
+	getMemory,
+	openRetrieve,
+	searchMemories,
+} from "../../src/lib/memory/retrieve.js";
 import { SCHEMA_VERSION, type RepoCache } from "../../src/lib/models.js";
 import { seqDbPathFor } from "../../src/lib/seq-lock.js";
 import { initRepo, makeTempRoot } from "../helpers/git-repos.js";
+
+vi.mock("../../src/lib/embed-provider.js", () => ({
+	MODEL_NAME: "test-model",
+	EMBEDDING_DIM: 2,
+	getProvider: async () => ({
+		embed: async (texts: string[]) =>
+			texts.map((text) => new Float32Array([text.length, 1])),
+	}),
+}));
 
 const REPO_KEY = "aaaaaaaaaaaaaaaa";
 const WORKTREE = "bbbbbbbbbbbbbbbb";
@@ -128,8 +151,12 @@ function expectOldStoreInPlace(): void {
 	expect(fs.readFileSync(path.join(repoDir, OLD_MEMORY), "utf8")).toBe(
 		"old memory",
 	);
-	expect(fs.existsSync(path.join(repoDir, OLD_SESSION))).toBe(true);
+	expectOldSessionInPlace();
 	expect(fs.existsSync(path.join(cache, "project"))).toBe(false);
+}
+
+function expectOldSessionInPlace(): void {
+	expect(fs.existsSync(path.join(repoDir, OLD_SESSION))).toBe(true);
 }
 
 function leftovers(): string[] {
@@ -214,27 +241,259 @@ describe("an alias migration that stops half way", () => {
 	});
 });
 
-it("quarantines a memory written to the project during the migration", async () => {
-	let ran = false;
+async function record(repoKey: string, title: string): Promise<string> {
+	const lc = await openLifecycle(repoKey);
+	try {
+		return await createMemory(lc, {
+			type: "decision",
+			title,
+			body: `## Rule\n${title}`,
+			scope: { files: ["src/a.ts"], tags: ["alias"] },
+			source: "explicit",
+		});
+	} finally {
+		lc.close();
+	}
+}
+
+/** Edits the old store under a valid project key, then puts it back. */
+async function inOldStore<T>(fn: (repoKey: string) => Promise<T>): Promise<T> {
+	const key = "dddddddddddddddd";
+	fs.renameSync(path.join(cache, "project"), path.join(cache, key));
+	try {
+		return await fn(key);
+	} finally {
+		fs.renameSync(path.join(cache, key), path.join(cache, "project"));
+	}
+}
+
+/** Titles found by search, each with its file readable at the same time. */
+async function recallTitles(query: string): Promise<string[]> {
+	const rh = openRetrieve(REPO_KEY);
+	try {
+		const hits = searchMemories(rh, query);
+		const found = await Promise.all(hits.map((h) => getMemory(rh, h.id)));
+		return found.map((m) => m.frontmatter.title).sort();
+	} finally {
+		rh.close();
+	}
+}
+
+function quarantined(): string[] {
+	const dir = path.join(cache, ".quarantine");
+	return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+}
+
+describe("a memory written while the alias migration runs", () => {
+	let oldId: string;
+	beforeEach(async () => {
+		fs.rmSync(path.join(cache, "project", OLD_MEMORY));
+		oldId = await inOldStore((key) => record(key, "widget from the old store"));
+	});
+
+	it.each(["before", "during"] as const)(
+		"is recalled together with the old ones when the store was opened %s the migration",
+		async (opened) => {
+			const early = opened === "before" ? await openLifecycle(REPO_KEY) : null;
+			let newId = "";
+			setMigrationTestHooks({
+				beforePlace: async (entry) => {
+					if (entry !== "memory") return;
+					newId = await record(REPO_KEY, "widget written meanwhile");
+				},
+			});
+			const r = await migrate();
+			early?.close();
+
+			expect(r.outcome).toBe("renamed");
+			await reconcileStore(REPO_KEY);
+			expect(await recallTitles("widget")).toEqual([
+				"widget from the old store",
+				"widget written meanwhile",
+			]);
+			for (const id of [oldId, newId]) {
+				expect(await readMemoryVector(REPO_KEY, id)).not.toBeNull();
+				const rh = openRetrieve(REPO_KEY);
+				expect(auditMemory(rh, id).map((a) => a.changeType)).toEqual([
+					"create",
+				]);
+				expect(rh.index.scopeRows(id)).toHaveLength(2);
+				rh.close();
+			}
+			expect(quarantined()).toEqual([]);
+			expect(leftovers()).toEqual([]);
+		},
+	);
+
+	it("is kept when its transaction is still open in another process", async () => {
+		const src = (file: string) =>
+			JSON.stringify(pathToFileURL(path.resolve("src/lib", file)).href);
+		const script = path.join(root, "writer.mts");
+		const go = path.join(root, "go");
+		fs.writeFileSync(
+			script,
+			`import fs from "node:fs";
+import { openMemoryIndex } from ${src("memory/index.ts")};
+import { writeMemoryFile } from ${src("memory/store.ts")};
+const [repoKey, go] = process.argv.slice(2);
+const now = new Date().toISOString();
+const frontmatter = {
+	id: "mem-in-flight", type: "decision", status: "active", title: "widget in flight",
+	version: 1, createdAt: now, updatedAt: now, source: "explicit", confidence: 1,
+	pinned: false, scope: { files: [], tags: [] }, provenance: [], supersedes: [],
+	mergedInto: null, deprecationReason: null, promotedFrom: [], rewrittenAt: null,
+};
+const body = "## Rule\\nwidget in flight";
+const index = openMemoryIndex(repoKey);
+index.rawDb().exec("BEGIN IMMEDIATE");
+index.upsertMemory(frontmatter, { bodyHash: "h", bodyExcerpt: body, body });
+process.stdout.write("open\\n");
+while (!fs.existsSync(go)) await new Promise((r) => setTimeout(r, 10));
+await new Promise((r) => setTimeout(r, 500));
+await writeMemoryFile(repoKey, { frontmatter, body });
+index.rawDb().exec("COMMIT");
+index.close();
+`,
+		);
+		const child = spawn(
+			path.resolve("node_modules/.bin/tsx"),
+			[script, REPO_KEY, go],
+			{ stdio: ["ignore", "pipe", "inherit"] },
+		);
+		const exited = new Promise<number | null>((resolve) =>
+			child.on("close", resolve),
+		);
+		await new Promise<void>((resolve, reject) => {
+			child.stdout.once("data", () => resolve());
+			void exited.then((code) => reject(new Error(`writer exited ${code}`)));
+		});
+		setMigrationTestHooks({
+			beforePlace: (entry) => {
+				if (entry === "memory") fs.writeFileSync(go, "");
+			},
+		});
+
+		await migrate();
+
+		expect(await exited).toBe(0);
+		expect(await recallTitles("widget")).toEqual([
+			"widget from the old store",
+			"widget in flight",
+		]);
+		expect(quarantined()).toEqual([]);
+	}, 30_000);
+
+	it("does not stop a half-finished merge from being completed", async () => {
+		let placed = 0;
+		setMigrationTestHooks({
+			beforePlace: async (entry) => {
+				if (entry === "memory") await record(REPO_KEY, "widget meanwhile");
+				if (++placed === 2) throw new Error("disk full");
+			},
+		});
+		await expect(migrate()).rejects.toThrow("disk full");
+		setMigrationTestHooks(null);
+		await migrate();
+		expect(await recallTitles("widget")).toEqual([
+			"widget from the old store",
+			"widget meanwhile",
+		]);
+		expectOldSessionInPlace();
+	});
+
+	it("keeps trashed memories in the trash and custom types registered", async () => {
+		const typesFile = path.join(cache, "project", "memory", "types.json");
+		const types = JSON.parse(fs.readFileSync(typesFile, "utf8"));
+		types.types.recipe = { builtIn: false };
+		fs.writeFileSync(typesFile, JSON.stringify(types));
+		await inOldStore(async (key) => {
+			const old = await openLifecycle(key);
+			await trashMemory(old, oldId, "test");
+			old.close();
+		});
+		(await openLifecycle(REPO_KEY)).close(); // leaves an empty memory folder
+
+		await migrate();
+
+		expect(
+			fs.existsSync(path.join(repoDir, "memory", "trash", `${oldId}.md`)),
+		).toBe(true);
+		const lc = await openLifecycle(REPO_KEY);
+		expect(lc.index.getMemory(oldId)?.status).toBe("trashed");
+		expect(lc.registry.types).toHaveProperty("recipe");
+		lc.close();
+	});
+
+	it("wins over an old memory with the same id, which is quarantined", async () => {
+		const name = `${oldId}.md`;
+		setMigrationTestHooks({
+			beforePlace: (entry) => {
+				if (entry !== "memory") return;
+				writeFile(path.join(repoDir, "memory", "memories", name), "newer");
+			},
+		});
+		const r = await migrate();
+		expect(r.details.map((d) => d.action)).toEqual(["renamed", "quarantined"]);
+		expect(
+			fs.readFileSync(path.join(repoDir, "memory", "memories", name), "utf8"),
+		).toBe("newer");
+		const [kept] = quarantined();
+		expect(
+			fs.readFileSync(
+				path.join(cache, ".quarantine", kept, "memory", "memories", name),
+				"utf8",
+			),
+		).toContain("widget from the old store");
+	});
+});
+
+it("finds old sessions next to one captured while the alias migration runs", async () => {
+	const session = (dir: string, id: string) => {
+		writeFile(
+			path.join(dir, "history", "sessions", id, "session.json"),
+			JSON.stringify({ id, startedAt: "2026-12-10T00:00:00.000Z" }),
+		);
+	};
+	session(path.join(cache, "project"), "s1");
 	setMigrationTestHooks({
 		beforePlace: (entry) => {
-			if (entry !== "memory") return;
-			ran = true;
-			writeFile(path.join(repoDir, "memory", "memories", "new.md"), "new");
+			if (entry !== "history") return;
+			session(repoDir, "s2");
+			writeFile(
+				path.join(repoDir, "history", "manifest.jsonl"),
+				`${JSON.stringify({ id: "s2", startedAt: "2026-12-10T00:00:00.000Z" })}\n`,
+			);
 		},
 	});
 	const r = await migrate();
-
-	expect(ran).toBe(true);
-	expectOldStoreInPlace();
-	expect(r.details.map((d) => d.action)).toEqual(["renamed", "quarantined"]);
-	const quarantine = path.join(cache, ".quarantine");
-	const [kept] = fs.readdirSync(quarantine);
-	expect(
-		fs.readFileSync(
-			path.join(quarantine, kept, "memory", "memories", "new.md"),
-			"utf8",
-		),
-	).toBe("new");
-	expect(leftovers()).toEqual([]);
+	expect(r.outcome).toBe("renamed");
+	expectOldSessionInPlace();
+	expect((await readManifest(REPO_KEY)).map((e) => e.id).sort()).toEqual([
+		"s1",
+		"s2",
+	]);
 });
+
+it.each(["stats", "adoption"])(
+	"does not fail when another process creates %s just before it is moved in",
+	async (name) => {
+		writeFile(path.join(cache, "project", name, "events"), "old");
+		setMigrationTestHooks({
+			beforePlace: (entry) => {
+				if (entry === name) writeFile(path.join(repoDir, name, "events"), "new");
+			},
+		});
+		await migrate();
+		expect(fs.readFileSync(path.join(repoDir, name, "events"), "utf8")).toBe(
+			"new",
+		);
+		const [kept] = quarantined();
+		expect(
+			fs.readFileSync(
+				path.join(cache, ".quarantine", kept, name, "events"),
+				"utf8",
+			),
+		).toBe("old");
+		expectOldStoreInPlace();
+	},
+);
