@@ -16,7 +16,16 @@ import {
 	setTranscodeTestHooks,
 	transcodeCacheToDb,
 } from "../../src/lib/cache-store-sqlite.js";
-import { readManifest } from "../../src/lib/history/manifest.js";
+import {
+	appendManifestEntry,
+	pruneManifest,
+	readManifest,
+} from "../../src/lib/history/manifest.js";
+import { searchHistory } from "../../src/lib/history/search.js";
+import {
+	HISTORY_SCHEMA_VERSION,
+	type SessionRecord,
+} from "../../src/lib/history/types.js";
 import {
 	createMemory,
 	openLifecycle,
@@ -670,12 +679,103 @@ it("keeps the project's manifest entry for a session both stores have", async ()
 	await migrate();
 	expect(await readManifest(REPO_KEY)).toEqual([
 		{ id: "s1", startedAt: "2026-01-01T00:00:00.000Z" },
-		{ id: "s3", startedAt: "2020-01-01T00:00:00.000Z" },
+		{ id: "s3", startedAt: "2020-01-01T00:00:00.000Z", merged: true },
 	]);
 	expect(fs.readFileSync(path.join(repoDir, OLD_SESSION), "utf8")).toBe(
 		'{"own":true}',
 	);
 	expect(quarantined()).toHaveLength(1);
+});
+
+function sessionRecord(id: string, year: number): SessionRecord {
+	return {
+		version: HISTORY_SCHEMA_VERSION,
+		id,
+		startedAt: `${year}-01-01T00:00:00.000Z`,
+		endedAt: null,
+		turnCount: 1,
+		lastProcessedTurn: 0,
+		hasSummary: true,
+		hasRaw: false,
+		rawDroppedAt: null,
+		transcriptPath: "",
+		summary: `widget in ${id}`,
+		evidence: {
+			toolCalls: [],
+			filePaths: [],
+			userPrompts: [],
+			corrections: [],
+		},
+		chunks: [],
+	};
+}
+
+function seedSession(dir: string, rec: SessionRecord): void {
+	writeFile(
+		path.join(dir, "history", "sessions", rec.id, "session.json"),
+		JSON.stringify(rec),
+	);
+}
+
+it("keeps the project's sessions searchable when it has no manifest", async () => {
+	seedSession(path.join(cache, "project"), sessionRecord("s1", 2020));
+	setMigrationTestHooks({
+		beforePlace: (entry) => {
+			if (entry === "history") seedSession(repoDir, sessionRecord("s2", 2026));
+		},
+	});
+	await migrate();
+
+	const { hits } = await searchHistory({
+		repoKey: REPO_KEY,
+		cwd: project,
+		query: "widget",
+		scope: "project",
+	});
+	expect(hits.map((h) => h.sessionId).sort()).toEqual(["s1", "s2"]);
+	// The capture of s2 is still running and now adds its own line.
+	await appendManifestEntry(REPO_KEY, { id: "s2", startedAt: "own line" });
+	expect((await readManifest(REPO_KEY)).find((e) => e.id === "s2")).toEqual({
+		id: "s2",
+		startedAt: "own line",
+	});
+});
+
+it("keeps the manifest line a capture writes just before the old one is added", async () => {
+	seedSession(path.join(cache, "project"), sessionRecord("s1", 2020));
+	const liveManifest = path.join(repoDir, "history", "manifest.jsonl");
+	const own = { id: "s1", startedAt: "2026-01-01T00:00:00.000Z" };
+	setMigrationTestHooks({
+		beforePlace: (entry) => {
+			if (entry === "history") seedSession(repoDir, sessionRecord("s2", 2026));
+		},
+	});
+	const append = fs.appendFileSync;
+	let raced = 0;
+	const spy = vi
+		.spyOn(fs, "appendFileSync")
+		.mockImplementation((file, data, options) => {
+			if (file === liveManifest) {
+				raced++;
+				append(file, `${JSON.stringify(own)}\n`);
+			}
+			append(file, data, options);
+		});
+	try {
+		await migrate();
+	} finally {
+		spy.mockRestore();
+	}
+
+	expect(raced).toBe(1);
+	expect((await readManifest(REPO_KEY)).find((e) => e.id === "s1")).toEqual(
+		own,
+	);
+	await pruneManifest(REPO_KEY, new Set(["s1", "s2"]));
+	expect((await readManifest(REPO_KEY)).map((e) => e.id).sort()).toEqual([
+		"s1",
+		"s2",
+	]);
 });
 
 it.each(["stats", "adoption"])(

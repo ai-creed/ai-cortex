@@ -7,6 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Database as DB } from "better-sqlite3";
 import { MODEL_NAME } from "./embed-provider.js";
+import type { ManifestEntry } from "./history/manifest.js";
+import type { SessionRecord } from "./history/types.js";
 import { openMemoryIndex } from "./memory/index.js";
 import { ensureRegistry, type TypeRegistry } from "./memory/registry.js";
 import {
@@ -164,6 +166,13 @@ function mergeMemoryRows(
 			const isAdded = "memory_id IN (SELECT id FROM added)";
 			const isOld = "memory_id NOT IN (SELECT id FROM kept)";
 			copyRows(db, "memories", "id IN (SELECT id FROM added)");
+			const merged = db
+				.prepare(
+					"SELECT id FROM old.memories WHERE id NOT IN (SELECT id FROM kept)",
+				)
+				.pluck()
+				.all() as string[];
+			index.markMerged(merged);
 			copyRows(db, "memory_scope", isAdded);
 			copyRows(db, "memory_fts", isAdded);
 			copyRows(db, "memory_dismissals", isOld);
@@ -317,7 +326,7 @@ async function readVectors(dir: string): Promise<VectorIndex | null> {
 }
 
 function mergeHistory(from: string, to: string): string[] {
-	listSessionsInManifest(from);
+	completeManifest(from);
 	const conflicts = [
 		...moveEntries(from, to, "sessions"),
 		...moveEntries(from, to, "", (name) =>
@@ -328,7 +337,7 @@ function mergeHistory(from: string, to: string): string[] {
 	return conflicts.map((c) => path.join("history", c));
 }
 
-function manifestLines(dir: string): { id: string; line: string }[] {
+function manifestEntries(dir: string): ManifestEntry[] {
 	const file = path.join(dir, MANIFEST);
 	if (!fs.existsSync(file)) return [];
 	return fs
@@ -336,49 +345,73 @@ function manifestLines(dir: string): { id: string; line: string }[] {
 		.split("\n")
 		.flatMap((line) => {
 			try {
-				return [{ id: (JSON.parse(line) as { id: string }).id, line }];
+				const entry = JSON.parse(line) as ManifestEntry;
+				return entry.id ? [entry] : [];
 			} catch {
 				return []; // blank or damaged, as in readManifest
 			}
 		});
 }
 
-/** Completes the old manifest before its sessions move, so that a repeated
- *  call still knows about the ones already moved. Search reads only listed
- *  sessions as soon as a manifest exists. */
-function listSessionsInManifest(from: string): void {
-	const listed = new Set(manifestLines(from).map((e) => e.id));
-	const missing: string[] = [];
-	for (const id of list(path.join(from, "sessions"))) {
-		const file = path.join(from, "sessions", id, "session.json");
-		if (listed.has(id) || !fs.existsSync(file)) continue;
+/** Entries for the sessions in a history folder, as a directory scan finds
+ *  them, made from each session's own record. */
+function scanSessions(dir: string): ManifestEntry[] {
+	const entries: ManifestEntry[] = [];
+	for (const id of list(path.join(dir, "sessions"))) {
+		const file = path.join(dir, "sessions", id, "session.json");
+		if (!fs.existsSync(file)) continue;
 		let startedAt = "";
+		let endedAt: string | undefined;
 		try {
-			startedAt = JSON.parse(fs.readFileSync(file, "utf8")).startedAt ?? "";
+			const rec = JSON.parse(fs.readFileSync(file, "utf8")) as SessionRecord;
+			startedAt = rec.startedAt ?? "";
+			endedAt = rec.endedAt ?? undefined;
 		} catch {
-			// list it anyway: the session's text may still be readable
+			// list it anyway, as a directory scan would
 		}
-		missing.push(JSON.stringify({ id, startedAt }) + "\n");
+		entries.push({ id, startedAt, endedAt });
 	}
-	if (missing.length === 0) return;
-	fs.appendFileSync(path.join(from, MANIFEST), "\n" + missing.join(""));
+	return entries;
 }
 
-/** Lists the moved sessions in the live manifest. Readers use the last line
- *  for an id, so a session the project has its own version of is left out. */
+function toLines(entries: ManifestEntry[]): string {
+	return entries.map((e) => JSON.stringify(e) + "\n").join("");
+}
+
+/** Completes the old manifest before its sessions move, so that a repeated
+ *  call still knows about the ones already moved. */
+function completeManifest(from: string): void {
+	const listed = new Set(manifestEntries(from).map((e) => e.id));
+	const missing = scanSessions(from).filter((e) => !listed.has(e.id));
+	if (missing.length === 0) return;
+	fs.appendFileSync(path.join(from, MANIFEST), "\n" + toLines(missing));
+}
+
+/** Lists the moved sessions in the live manifest. Without one, search scans the
+ *  folders, and it stops doing so as soon as a manifest exists. So the
+ *  project's own sessions are listed in the same write.
+ *
+ *  A capture can add its own line at any moment. The lines added here are
+ *  marked, and readManifest never lets a marked line replace another. */
 function appendManifest(from: string, to: string): void {
-	const listed = new Set(manifestLines(to).map((e) => e.id));
-	const lines = manifestLines(from)
-		.filter(
-			({ id }) =>
-				!listed.has(id) &&
-				!fs.existsSync(path.join(from, "sessions", id)) &&
-				fs.existsSync(path.join(to, "sessions", id)),
-		)
-		.map(({ line }) => line + "\n");
-	if (lines.length > 0) {
-		fs.appendFileSync(path.join(to, MANIFEST), lines.join(""));
-	}
+	const live = manifestEntries(to);
+	const listed = new Set(live.map((e) => e.id));
+	const moved = manifestEntries(from).filter(
+		({ id }) =>
+			!listed.has(id) &&
+			!fs.existsSync(path.join(from, "sessions", id)) &&
+			fs.existsSync(path.join(to, "sessions", id)),
+	);
+	if (moved.length === 0) return;
+	const movedIds = new Set(moved.map((e) => e.id));
+	const own =
+		live.length === 0
+			? scanSessions(to).filter((e) => !movedIds.has(e.id))
+			: [];
+	fs.appendFileSync(
+		path.join(to, MANIFEST),
+		toLines([...own, ...moved].map((e) => ({ ...e, merged: true as const }))),
+	);
 }
 
 function list(dir: string): string[] {
