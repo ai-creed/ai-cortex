@@ -239,10 +239,11 @@ The library exports:
 
 ```ts
 RepoIdentityError
+ProjectAliasError
 IndexError
 ```
 
-Use `RepoIdentityError` for invalid or non-git paths. Use `IndexError` for indexing, parsing, and command-level failures.
+Use `RepoIdentityError` for invalid or non-git paths. Use `ProjectAliasError`, a subclass of `RepoIdentityError`, for a bad [`AI_CORTEX_PROJECT_ALIAS`](./config.md#project-alias) value. Use `IndexError` for indexing, parsing, and command-level failures.
 
 ## Boundary
 

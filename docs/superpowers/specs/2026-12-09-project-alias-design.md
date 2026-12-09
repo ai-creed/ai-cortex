@@ -88,9 +88,16 @@ aliases in one process.
 `resolveRepoIdentity(inputPath)` is the only place identity is derived, and
 every caller goes through it (MCP server, CLI, indexer, rehydrate, suggest,
 hooks). Resolution changes there and nowhere else. The only other code
-changes are in the six callers that hide or misreport identity errors today
-(4.4), and in `withRepoIdentity` in the MCP server, which gives the store
-migration the target's folder (4.5).
+changes are:
+
+- the six callers that hide or misreport identity errors today (4.4);
+- `withRepoIdentity` in the MCP server, which gives the store migration the
+  target's folder (4.5);
+- the store migration in `src/lib/cache-store-migrate.ts`, which has a new
+  `keepIndexes` option (4.5);
+- `src/lib/index.ts`, which exports `ProjectAliasError` (4.3).
+
+The steps are:
 
 1. Derive the identity exactly as today.
 2. If the variable is unset, return it. No other code runs.
@@ -181,8 +188,9 @@ also uses one of them for its real work, so it needs its own lookup there.
 
 ### 4.5 What follows from an alias
 
-These are consequences, not extra work. The spec states them so nobody is
-surprised:
+The two bullets on the first-use store migration describe code that had to
+change. The others are consequences that needed no extra code. The spec
+states them all so nobody is surprised:
 
 - The aliased folder's code index is stored in the target project's cache
   folder under its own `worktreeKey`, the same as a git worktree's.
@@ -197,11 +205,14 @@ surprised:
   `cache-store-migrate.ts`) would have moved the wrong store, because it
   looked for old stores by the aliased folder's names. `withRepoIdentity`
   now passes it the target's folder (`aliasTargetPath`).
-- The migration would also have deleted indexes built before it ran. With an
-  alias it now keeps them (`keepIndexes`, `replaceStoreKeepingIndexes`).
-  Without an alias it behaves as before. If the target's own first migration
-  runs in a process without the variable, it still drops the clone's index,
-  and the next lookup in the clone rebuilds it.
+- The migration deletes the project's cache folder, with any indexes in it,
+  in one case: it moves a populated old store into place and the project's
+  own store is empty (no memories, captured sessions or extractor runs). With
+  an alias it now keeps the indexes in that case (`keepIndexes`,
+  `replaceStoreKeepingIndexes`). Without an alias it behaves as before. So if
+  the target's own first migration runs in a process without the variable,
+  and that case applies, it still drops the clone's index, and the next
+  lookup in the clone rebuilds it.
 - `stats/query.ts` (`cacheMeta`) shows the name and path of the newest index
   in the project's folder. That can be the clone's, as it can be a git
   worktree's today. No change.
@@ -261,6 +272,18 @@ key whose target is invalid:
 One integration test through the MCP server: a memory recorded in a project
 is recalled from an aliased clone, and `suggest_files` on the clone returns
 the clone's files.
+
+Tests for the store migration (4.5):
+
+- a migration started from the clone moves the target's old store and leaves
+  an old store with the clone's name where it is;
+- with an alias, indexes that exist before the migration survive it byte for
+  byte, the clone's and the target's;
+- with `keepIndexes`, an old store with a WAL-mode memory database is moved,
+  its row can still be read, and the index is kept;
+- without `keepIndexes`, existing indexes are dropped as before;
+- with `keepIndexes`, existing indexes survive when the old store is busy and
+  is quarantined.
 
 ## 6. Out of scope: the desmondos side
 
