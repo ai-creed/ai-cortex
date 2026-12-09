@@ -1,6 +1,9 @@
 // tests/unit/lib/project-alias.test.ts
 import { describe, expect, it } from "vitest";
-import { ProjectAliasError, RepoIdentityError } from "../../../src/lib/models.js";
+import {
+	ProjectAliasError,
+	RepoIdentityError,
+} from "../../../src/lib/models.js";
 import {
 	formatAliasHookNotice,
 	parseProjectAlias,

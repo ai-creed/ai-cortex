@@ -53,7 +53,7 @@ function expectAliasError(
 	value: Record<string, string> | string,
 	dir: string,
 	...texts: string[]
-): void {
+): ProjectAliasError {
 	stubAlias(value);
 	let caught: unknown;
 	try {
@@ -62,9 +62,10 @@ function expectAliasError(
 		caught = err;
 	}
 	expect(caught).toBeInstanceOf(ProjectAliasError);
-	const message = (caught as ProjectAliasError).message;
-	expect(message).toContain("AI_CORTEX_PROJECT_ALIAS");
-	for (const text of texts) expect(message).toContain(text);
+	const aliasError = caught as ProjectAliasError;
+	expect(aliasError.message).toContain("AI_CORTEX_PROJECT_ALIAS");
+	for (const text of texts) expect(aliasError.message).toContain(text);
+	return aliasError;
 }
 
 describe("today's identity is unchanged", () => {
@@ -197,6 +198,7 @@ describe("alias not applied", () => {
 
 describe("alias errors", () => {
 	const missing = () => path.join(repos.root, "missing");
+	const INVALID_TARGET = "is missing or is not a git checkout: ";
 	const rows: [
 		name: string,
 		value: () => Record<string, string> | string,
@@ -206,12 +208,12 @@ describe("alias errors", () => {
 		[
 			"target does not exist",
 			() => ({ [repos.clone]: missing() }),
-			() => [missing()],
+			() => [INVALID_TARGET + missing()],
 		],
 		[
 			"target is not a git repository",
 			() => ({ [repos.clone]: repos.plain }),
-			() => [repos.plain],
+			() => [INVALID_TARGET + repos.plain],
 		],
 		[
 			"conflict",
@@ -226,17 +228,20 @@ describe("alias errors", () => {
 		[
 			"one of two targets invalid",
 			() => ({ [repos.clone]: repos.project, [link]: missing() }),
-			() => [missing()],
+			() => [INVALID_TARGET + missing()],
 		],
 		[
 			"one of two targets invalid, keys reversed",
 			() => ({ [link]: missing(), [repos.clone]: repos.project }),
-			() => [missing()],
+			() => [INVALID_TARGET + missing()],
 		],
 	];
 
 	it.each(rows)("%s", (_name, value, texts) => {
-		expectAliasError(value(), repos.clone, ...texts());
+		const err = expectAliasError(value(), repos.clone, ...texts());
+		if (err.message.includes(INVALID_TARGET)) {
+			expect(err.cause).toBeInstanceOf(RepoIdentityError);
+		}
 	});
 
 	it("malformed value fails for any folder", () => {

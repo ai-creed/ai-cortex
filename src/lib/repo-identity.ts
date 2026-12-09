@@ -89,9 +89,10 @@ function applyProjectAlias(
 	const targets = matches.map(([key, target]) => {
 		try {
 			return deriveIdentity(target);
-		} catch {
+		} catch (cause) {
 			throw new ProjectAliasError(
-				`${PROJECT_ALIAS_ENV} target for ${key} is not a git repository: ${target}`,
+				`${PROJECT_ALIAS_ENV} target for ${key} is missing or is not a git checkout: ${target}`,
+				{ cause },
 			);
 		}
 	});
