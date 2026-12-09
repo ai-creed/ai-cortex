@@ -26,6 +26,7 @@ Target repositories are not used for ai-cortex state.
 | `AI_CORTEX_HISTORY_RAW_DAYS` | Retention window for raw history chunks. Default `30`, clamped to `0..90`. |
 | `AI_CORTEX_SESSION_ID` | Explicit current session id for harnesses or wrappers. Preferred over heuristic detection. |
 | `AI_CORTEX_SURFACE` | Set `0` to disable edit-time memory surfacing. Capture hooks are unaffected. |
+| `AI_CORTEX_PROJECT_ALIAS` | JSON object that maps a clone's top-level folder to the project whose memories it should use, for example `{"/clones/app":"/work/app"}`. Both paths must be absolute. The clone keeps its own code index. Memory writes from the clone go to the target project. A key that does not exist or matches no folder is ignored, so check the spelling. Git worktrees of the clone need their own key. Write the target the way you normally open it: a symlinked path, or a path in a different letter case, can name a different project store. |
 
 Test-only or developer-only variables:
 

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## Unreleased
+
+This release lets a separate clone of a repository use the memories of another project. ai-cortex identifies a project by its git folder, so a clone kept apart from your checkout, such as one a coding agent owns, had no memories at all. The new `AI_CORTEX_PROJECT_ALIAS` variable fixes that for the process that sets it.
+
+### Added
+- **`AI_CORTEX_PROJECT_ALIAS` shares memories with a clone.** The value is a JSON object that maps the clone's top-level folder to the target project's folder. Memory reads and writes from the clone go to the target project. The clone keeps its own code index, stored under the target project the way a git worktree's is. With the variable unset, nothing changes. This was chosen over a persistent alias file so that only the process that sets it is affected.
+- **A bad alias is reported, and never blocks an edit.** A malformed value, a relative path, a target that is missing or not a git repository, and keys that match one folder but name different projects all raise an error that names the variable. MCP tools return it as a tool error and CLI commands print it and exit 1. The edit-time hook and the session-start hook still exit 0 and put the message in `additionalContext`, so the agent sees that memories are unavailable.
+
+### Fixed
+- **The first-use store migration follows the alias.** Without this, it would have looked for old stores under the clone's folder names, and it would have deleted indexes built before it ran. With an alias it now works on the target's folder and keeps those indexes.
+
+### Known limitations
+- **A mistyped key is not reported.** A key that does not exist is ignored, because one value can list clones that are not created yet. A typo looks the same as an alias for some other folder, so check the spelling.
+
 ## v0.18.1 (2026-10-31)
 
 This is a security maintenance release. It clears the open Dependabot alerts that ship in the published package, plus two newer advisories in the same dependency chain. None of the advisories reach code that ai-cortex runs: the MCP server uses only the stdio transport, and embeddings use only the text pipeline. They still appear in downstream dependency scanners, which is why they are fixed in a release rather than only in the repo. There are no behavior changes.

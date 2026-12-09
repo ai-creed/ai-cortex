@@ -50,7 +50,8 @@ keeps a code index of its own files.
 - A repository's own content being able to claim another project's
   memories.
 - A bad alias being ignored without an error, so a caller believes it has
-  memories when it does not.
+  memories when it does not. "Bad" means the cases listed in 4.3. A key that
+  matches no folder is not one of them (4.2).
 - ai-cortex writing into either folder. The existing no-write rule holds.
 
 ## 3. Approaches
@@ -86,40 +87,99 @@ aliases in one process.
 
 `resolveRepoIdentity(inputPath)` is the only place identity is derived, and
 every caller goes through it (MCP server, CLI, indexer, rehydrate, suggest,
-hooks). The change lives there and nowhere else.
+hooks). Resolution changes there and nowhere else. The only other code
+changes are in the six callers that hide or misreport identity errors today
+(4.4), and in `withRepoIdentity` in the MCP server, which gives the store
+migration the target's folder (4.5).
 
 1. Derive the identity exactly as today.
 2. If the variable is unset, return it. No other code runs.
-3. Otherwise compare the folder's top-level path with each alias key. Both
-   sides are compared as real paths, so `/tmp` and `/private/tmp` match.
+3. Otherwise parse and validate the whole value (4.3), then compare the
+   folder's top-level path with every alias key. Both sides are compared as
+   real paths, so `/tmp` and `/private/tmp` match. A key whose real path
+   cannot be resolved, for example because the folder does not exist, does
+   not match and is not an error.
 4. No key matches: return the identity from step 1, unchanged.
-5. A key matches: derive the target folder's identity the normal way, with
-   no alias applied to the target, and return:
+5. One or more keys match: derive the target folder's identity the normal
+   way, with no alias applied to the target, and return:
    - `repoKey`: the target's;
    - `worktreeKey`: the aliased folder's own, from step 1;
    - `worktreePath` and `gitCommonDir`: the aliased folder's own, from
-     step 1.
+     step 1;
+   - `aliasTargetPath`: the target folder's top-level path. It is set only
+     when an alias applies. The store migration uses it (4.5).
 
 A path inside an aliased folder resolves to that folder's top level, so it
 matches too.
 
 Targets are never aliased themselves, so there are no chains and no loops.
 
+**Keys that do not exist (my call).** One value can list several clones, and
+some may not be created yet or may have been removed. Failing on them would
+break lookups in unrelated folders. The cost is that a mistyped key is not
+reported: it looks the same as an alias for some other folder.
+
+**Several keys for one folder (my call).** Two different keys can have the
+same real path, for example a symlink and the folder it points to. All
+matching keys are evaluated, so their order never matters:
+
+- every target resolves to the same `repoKey`: the alias applies;
+- the targets resolve to different `repoKey`s: error (4.3);
+- any of the targets is invalid: error (4.3).
+
+A conflict between keys that do not match the current folder is not checked,
+the same as a target. The same key text written twice in the JSON is not
+detected: `JSON.parse` keeps the last one.
+
 ### 4.3 Errors
 
-Each of these throws `RepoIdentityError` with a message that names
-`AI_CORTEX_PROJECT_ALIAS`:
+Each of these throws `ProjectAliasError`, a new subclass of
+`RepoIdentityError`, with a message that names `AI_CORTEX_PROJECT_ALIAS`.
+Callers that handle `RepoIdentityError` keep working, and a caller can tell
+a bad alias from a folder that is not a git repository:
 
 - the value is not valid JSON, or not an object of string to string;
 - a key or a value is not an absolute path;
-- the key that matched points at a target that does not exist or is not a
-  git repository.
+- a key that matched points at a target that does not exist or is not a
+  git repository;
+- several keys match the folder and their targets are different projects.
+  The message names the conflicting keys.
 
-A malformed value is an error for every lookup in that process, not only for
-aliased folders, so the mistake is seen at once **(my call)**. A target is
-checked only when its key matches.
+A malformed value is an error for every identity lookup in that process, not
+only for aliased folders **(my call)**. Targets, and conflicts between them,
+are checked only for keys that match. A folder that is not a git repository
+fails in step 1 with today's error, before the variable is read.
 
-### 4.4 What follows from an alias
+### 4.4 Where the errors are seen
+
+Every other caller already lets the error through: MCP tools return it as a
+tool error (`isError`), and CLI commands print it and exit non-zero. Six
+callers catch every identity error and either carry on or report the wrong
+cause. They must handle `ProjectAliasError` separately, and keep today's
+behaviour for every other error **(my call)**:
+
+| Caller | Today | With a bad alias |
+|---|---|---|
+| Edit-time hook (`memory/cli/surface-hook.ts`) | allows the edit, says nothing | still allows the edit and exits 0, with the same `permissionDecision` as today; `additionalContext` carries the error message |
+| Session-start rules (`memory/cli/list-workflow-rules.ts`) | prints an empty result, exits 0 | `hook` format: exits 0, `additionalContext` carries the error message; `text` and `json` formats: the message on stderr, exit 1 |
+| Library registration (`library/source-registry.ts`) | registers the folder as a plain directory | fails and registers nothing |
+| `library_search` in the MCP server | searches without a current project | returns a tool error |
+| `search_history` (`handleSearchHistory` in the MCP server) | returns normal text saying "not in a git repo", with no `isError` | lets the error through, so the tool returns a tool error with the alias message and without the "not in a git repo" text |
+| `history` and `memory` CLI commands (`resolveRepoKeyOrExit` in `cli.ts`) | print "not in a git repo" on stderr, exit 1 | print the alias message on stderr without the "not in a git repo" text, exit 1 |
+
+The hooks use `additionalContext` because it is the field that reaches the
+agent. The message says the alias is wrong and that project memories are not
+available. The edit-time hook repeats it on each edit: the file that records
+what was already shown is stored by `repoKey`, and here there is none. When
+`AI_CORTEX_SURFACE=0`, or the tool call edits no file, the hook returns
+before it looks up the identity and stays silent, as today.
+
+The key lookups used only for usage statistics in the MCP server
+(`rkFromPath`, `rkFromWorktree`, `rkFromOptionalWorktree`) still return
+`null` on any error. Statistics must not fail a tool call. `library_search`
+also uses one of them for its real work, so it needs its own lookup there.
+
+### 4.5 What follows from an alias
 
 These are consequences, not extra work. The spec states them so nobody is
 surprised:
@@ -133,8 +193,23 @@ surprised:
 - The startup reconcile (`reconcileStore`) works on memory files only. It
   does not touch code indexes, so it does not remove the aliased folder's
   index. Checked in the code on 2026-12-09.
+- The first-use store migration (`runRepoKeyMigrationIfNeeded` in
+  `cache-store-migrate.ts`) would have moved the wrong store, because it
+  looked for old stores by the aliased folder's names. `withRepoIdentity`
+  now passes it the target's folder (`aliasTargetPath`).
+- The migration would also have deleted indexes built before it ran. With an
+  alias it now keeps them (`keepIndexes`, `replaceStoreKeepingIndexes`).
+  Without an alias it behaves as before. If the target's own first migration
+  runs in a process without the variable, it still drops the clone's index,
+  and the next lookup in the clone rebuilds it.
+- `stats/query.ts` (`cacheMeta`) shows the name and path of the newest index
+  in the project's folder. That can be the clone's, as it can be a git
+  worktree's today. No change.
+- The graph server does not have the variable unless it is started with it.
+  If it picks the clone's index, its suggest endpoint resolves the clone
+  under the clone's own key. No change.
 
-### 4.5 Proof that nothing changes when the variable is unset
+### 4.6 Proof that nothing changes when the variable is unset
 
 - A test fixes the expected `repoKey` and `worktreeKey` for a plain checkout
   and for a git worktree, computed from their paths, and asserts them with
@@ -154,8 +229,34 @@ git repositories:
 - a sub-folder of an aliased clone resolves the same way;
 - a folder that is not aliased is unaffected while an alias is set;
 - a symlinked path matches its real path;
+- a key that does not exist is ignored: an unrelated folder gets today's
+  identity, and a second, matching key still applies;
+- two keys with the same real path and the same target project apply the
+  alias;
+- two keys with the same real path and different target projects throw, in
+  both key orders; an unrelated folder is unaffected by the same value;
+- two keys with the same real path, one with an invalid target, throw;
 - a target is not aliased even when it is also listed as a key;
-- each error in 4.3.
+- each error in 4.3, as a `ProjectAliasError`.
+
+Tests for the callers in 4.4, each with a malformed value and with a matched
+key whose target is invalid:
+
+- the edit-time hook exits 0 and prints an allow response with the message in
+  `additionalContext`, for a Claude edit tool (with `permissionDecision`) and
+  for `apply_patch` (without it);
+- the session-start command exits 0 with the message in `hook` format, and
+  exits 1 with the message on stderr in `text` and `json` formats;
+- library registration fails and leaves the source list unchanged;
+- `library_search` returns a tool error;
+- `search_history`, called through the registered MCP tool, returns a result
+  with `isError` set, whose text names `AI_CORTEX_PROJECT_ALIAS` and does not
+  say "not in a git repo";
+- a `history` and a `memory` CLI command exit 1, with the same two conditions
+  on stderr;
+- with the variable unset, in a folder that is not a git repository, all six
+  callers behave as they do today. For `search_history` that is the normal
+  "not in a git repo" text without `isError`.
 
 One integration test through the MCP server: a memory recorded in a project
 is recalled from an aliased clone, and `suggest_files` on the clone returns
@@ -178,8 +279,5 @@ through `scripts/release.sh`.
 - Whether to parse the variable once per process or on each call. It must
   not change the result.
 - Where the new tests live among the existing test files.
-- One line in the reference docs for the variable.
-- To check: that no stats or migration code misbehaves when a project's
-  cache folder holds an index whose checkout is not one of the project's
-  git worktrees. `cache-store-migrate.ts` and `stats/query.ts` list that
-  folder.
+- One line in the reference docs for the variable. It must say that a key
+  that does not exist is ignored.
