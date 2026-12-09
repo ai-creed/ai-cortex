@@ -31,7 +31,8 @@ beforeEach(async () => {
 	client = await makeClient();
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await client.close();
 	vi.unstubAllEnvs();
 	fs.rmSync(repos.root, { recursive: true, force: true });
 });

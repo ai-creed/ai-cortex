@@ -81,11 +81,16 @@ function indexFiles(dir: string): Record<string, string> {
 	);
 }
 
-function holdOpenReader(dbPath: string): () => void {
+function seedMemoryDb(dbPath: string): Database.Database {
 	const db = new Database(dbPath);
 	db.pragma("journal_mode = WAL");
 	db.exec("CREATE TABLE memories (id TEXT PRIMARY KEY)");
 	db.prepare("INSERT INTO memories(id) VALUES (?)").run("m1");
+	return db;
+}
+
+function holdOpenReader(dbPath: string): () => void {
+	const db = seedMemoryDb(dbPath);
 	const reader = new Database(dbPath, { readonly: true });
 	const iter = reader.prepare("SELECT * FROM memories").iterate();
 	iter.next(); // opens the read transaction that blocks the checkpoint
@@ -192,6 +197,26 @@ describe("runRepoKeyMigrationIfNeeded with an index already present", () => {
 		const r = await runRepoKeyMigrationIfNeeded(key, project);
 		expect(r.outcome).toBe("renamed");
 		expect(fs.existsSync(index())).toBe(false);
+	});
+
+	it("with keepIndexes, moves a WAL-mode memory database and keeps it", async () => {
+		seedMemoryDb(path.join(cache, "project", "memory", "index.sqlite")).close();
+		const r = await runRepoKeyMigrationIfNeeded(key, project, {
+			keepIndexes: true,
+		});
+		expect(r.outcome).toBe("renamed");
+		const db = new Database(path.join(cache, key, "memory", "index.sqlite"), {
+			readonly: true,
+		});
+		try {
+			expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
+			expect(db.prepare("SELECT id FROM memories").all()).toEqual([
+				{ id: "m1" },
+			]);
+		} finally {
+			db.close();
+		}
+		expect(fs.readFileSync(index(), "utf8")).toBe("index");
 	});
 
 	it("with keepIndexes, keeps it when the old store is busy and quarantined", async () => {

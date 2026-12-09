@@ -28,14 +28,14 @@ afterEach(() => {
 	fs.rmSync(repos.root, { recursive: true, force: true });
 });
 
-function cli(args: string[], alias: string | undefined) {
+function cli(args: string[], alias: Parameters<typeof stubAlias>[0]) {
 	stubAlias(alias);
 	return spawnSync("node", [CLI, ...args], { encoding: "utf8" });
 }
 
 describe.each(BAD_ALIASES)("%s alias", (_name, value) => {
 	it.each(commands)("%s %s names the alias", (...cmd) => {
-		const r = cli([...cmd, "--cwd", repos.clone], value(repos) as string);
+		const r = cli([...cmd, "--cwd", repos.clone], value(repos));
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("AI_CORTEX_PROJECT_ALIAS");
 		expect(r.stderr).not.toContain("not in a git repo");

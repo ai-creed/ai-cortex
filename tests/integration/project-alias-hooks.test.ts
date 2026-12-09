@@ -111,10 +111,12 @@ describe("alias unset, folder that is not a git repository", () => {
 	beforeEach(() => stubAlias(undefined));
 
 	it("edit-time hook stays silent", async () => {
-		const { json } = await surface(edit(repos.plain));
+		const { code, json } = await surface(edit(repos.plain));
+		expect(code).toBe(0);
 		expect(json.hookSpecificOutput.permissionDecision).toBe("allow");
 		expect(json.hookSpecificOutput.additionalContext).toBeUndefined();
 		const p = await surface(patch(repos.plain));
+		expect(p.code).toBe(0);
 		expect(p.json.hookSpecificOutput.permissionDecision).toBeUndefined();
 		expect(p.json.hookSpecificOutput.additionalContext).toBeUndefined();
 	});
@@ -136,7 +138,9 @@ describe("alias unset, folder that is not a git repository", () => {
 it("AI_CORTEX_SURFACE=0 keeps a malformed alias silent", async () => {
 	stubAlias("{not json");
 	vi.stubEnv("AI_CORTEX_SURFACE", "0");
-	const { json } = await surface(edit(repos.clone));
+	const { code, json } = await surface(edit(repos.clone));
+	expect(code).toBe(0);
+	expect(json.hookSpecificOutput.permissionDecision).toBe("allow");
 	expect(json.hookSpecificOutput.additionalContext).toBeUndefined();
 });
 
