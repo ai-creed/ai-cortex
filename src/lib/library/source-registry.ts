@@ -1,6 +1,7 @@
 // src/lib/library/source-registry.ts
 import fs from "node:fs";
 import path from "node:path";
+import { ProjectAliasError } from "../models.js";
 import { resolveRepoIdentity } from "../repo-identity.js";
 import { libraryRoot, sourcesJsonPath } from "./paths.js";
 import type { SourceKind, SourceOrigin, SourceRecord } from "./types.js";
@@ -30,7 +31,8 @@ function detectOrigin(
 	try {
 		const { repoKey } = resolveRepoIdentity(rootPath);
 		return { kind: "repo", origin: { repoKey, name } };
-	} catch {
+	} catch (err) {
+		if (err instanceof ProjectAliasError) throw err;
 		return { kind: "dir", origin: { name } };
 	}
 }

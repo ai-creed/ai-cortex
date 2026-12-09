@@ -19,6 +19,7 @@ import {
 	detectCurrentSession,
 	resolveTranscriptPath,
 } from "../lib/history/session-detect.js";
+import { ProjectAliasError } from "../lib/models.js";
 import { resolveRepoIdentity, validateWorktreePath } from "../lib/repo-identity.js";
 import { ensureFreshDb } from "../lib/cache-coordinator.js";
 import { queryBlastRadiusDb } from "../lib/blast-radius.js";
@@ -250,6 +251,15 @@ function rkFromOptionalWorktree<P extends { worktreePath?: string }>(
 		return null;
 	}
 }
+function repoKeyForLibrarySearch(worktreePath?: string): string | undefined {
+	if (!worktreePath) return undefined;
+	try {
+		return resolveRepoIdentity(worktreePath).repoKey;
+	} catch (err) {
+		if (err instanceof ProjectAliasError) throw err;
+		return undefined;
+	}
+}
 function libraryNowIso(): string {
 	return new Date().toISOString();
 }
@@ -398,6 +408,7 @@ export async function handleSearchHistory(
 		repoKey = identity.repoKey;
 		worktreePath = identity.worktreePath;
 	} catch (err) {
+		if (err instanceof ProjectAliasError) throw err;
 		const msg = err instanceof Error ? err.message : String(err);
 		return {
 			content: [
@@ -1867,7 +1878,7 @@ export function createServer(): McpServer {
 				result_count: r.structuredContent.hits.length,
 			}),
 			async (p) => {
-				const currentRepoKey = rkFromOptionalWorktree(p) ?? undefined;
+				const currentRepoKey = repoKeyForLibrarySearch(p.worktreePath);
 				// Pass cwd (the worktree) so searchLibrary auto-stamps the search with the
 				// current session marker (sessionId + turn) for O6 downstream-touch.
 				const hits = await searchLibrary(p.query, {
