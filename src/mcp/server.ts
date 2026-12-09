@@ -349,7 +349,11 @@ export async function withRepoIdentity<T>(
 ): Promise<T> {
 	validateWorktreePath(worktreePath);
 	const identity = resolveRepoIdentity(worktreePath);
-	await runRepoKeyMigrationIfNeeded(identity.repoKey, worktreePath);
+	await runRepoKeyMigrationIfNeeded(
+		identity.repoKey,
+		identity.aliasTargetPath ?? worktreePath,
+		{ keepIndexes: identity.aliasTargetPath !== undefined },
+	);
 	return fn(identity.repoKey, identity.worktreePath);
 }
 

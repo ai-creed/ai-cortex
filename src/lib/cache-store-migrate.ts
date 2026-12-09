@@ -26,6 +26,7 @@ export type MigrationResult = {
 };
 
 const HASHED_RE = /^[0-9a-f]{16}$/;
+const WORKTREE_INDEX_RE = /^[0-9a-f]{16}\./;
 const RESERVED = new Set(["global"]);
 
 export function discoverLiteralCandidates(worktreePath: string): string[] {
@@ -68,6 +69,7 @@ export function discoverLiteralCandidates(worktreePath: string): string[] {
 export async function runRepoKeyMigrationIfNeeded(
 	repoKey: string,
 	worktreePath: string,
+	opts: { keepIndexes?: boolean } = {},
 ): Promise<MigrationResult> {
 	const cacheRoot =
 		process.env.AI_CORTEX_CACHE_HOME ??
@@ -106,11 +108,13 @@ export async function runRepoKeyMigrationIfNeeded(
 			}
 
 			if (canonicalClass === "empty") {
-				if (fs.existsSync(repoDir)) {
-					fs.rmSync(repoDir, { recursive: true, force: true });
-				}
 				try {
-					renameStore(literalDir, repoDir);
+					if (opts.keepIndexes) {
+						replaceStoreKeepingIndexes(literalDir, repoDir);
+					} else {
+						fs.rmSync(repoDir, { recursive: true, force: true });
+						renameStore(literalDir, repoDir);
+					}
 					details.push({ literalKey, action: "renamed" });
 				} catch (err) {
 					if (err instanceof WalCheckpointIncompleteError) {
@@ -319,6 +323,25 @@ export function renameStore(from: string, to: string): void {
 	const dbPath = path.join(from, "memory", "index.sqlite");
 	if (fs.existsSync(dbPath)) {
 		checkpointAndVerify(dbPath);
+	}
+	safeMove(from, to);
+}
+
+// Moves `from` over `to`, carrying over the worktree indexes in `to`. The
+// checkpoint comes first so a busy store fails before `to` is touched, and the
+// copy precedes the delete so a crash leaves the indexes in one of the two.
+function replaceStoreKeepingIndexes(from: string, to: string): void {
+	checkpointAndVerify(path.join(from, "memory", "index.sqlite"));
+	if (fs.existsSync(to)) {
+		for (const entry of fs.readdirSync(to, { withFileTypes: true })) {
+			if (entry.isFile() && WORKTREE_INDEX_RE.test(entry.name)) {
+				fs.copyFileSync(
+					path.join(to, entry.name),
+					path.join(from, entry.name),
+				);
+			}
+		}
+		fs.rmSync(to, { recursive: true, force: true });
 	}
 	safeMove(from, to);
 }
