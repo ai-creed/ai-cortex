@@ -21,9 +21,13 @@ import {
 	createMemory,
 	openLifecycle,
 	trashMemory,
+	updateMemory,
 } from "../../src/lib/memory/lifecycle.js";
 import { readMemoryVector } from "../../src/lib/memory/embed.js";
-import { reconcileStore } from "../../src/lib/memory/reconcile.js";
+import {
+	reconcileStore,
+	type ReconcileReport,
+} from "../../src/lib/memory/reconcile.js";
 import {
 	auditMemory,
 	getMemory,
@@ -34,12 +38,19 @@ import { SCHEMA_VERSION, type RepoCache } from "../../src/lib/models.js";
 import { seqDbPathFor } from "../../src/lib/seq-lock.js";
 import { initRepo, makeTempRoot } from "../helpers/git-repos.js";
 
+const duringEmbed = vi.hoisted(() => ({
+	run: null as (() => Promise<unknown>) | null,
+}));
 vi.mock("../../src/lib/embed-provider.js", () => ({
 	MODEL_NAME: "test-model",
 	EMBEDDING_DIM: 2,
 	getProvider: async () => ({
-		embed: async (texts: string[]) =>
-			texts.map((text) => new Float32Array([text.length, 1])),
+		embed: async (texts: string[]) => {
+			const run = duringEmbed.run;
+			duringEmbed.run = null;
+			await run?.();
+			return texts.map((text) => new Float32Array([text.length, 1]));
+		},
 	}),
 }));
 
@@ -65,6 +76,7 @@ beforeEach(() => {
 afterEach(() => {
 	setTranscodeTestHooks(null);
 	setMigrationTestHooks(null);
+	duringEmbed.run = null;
 	vi.unstubAllEnvs();
 	fs.rmSync(root, { recursive: true, force: true });
 });
@@ -424,6 +436,171 @@ index.close();
 		lc.close();
 	});
 
+	const audit = (id: string) => {
+		const rh = openRetrieve(REPO_KEY);
+		try {
+			return auditMemory(rh, id).map((a) => a.changeType);
+		} finally {
+			rh.close();
+		}
+	};
+
+	it("does not let a reconcile that started earlier drop the old ones", async () => {
+		const file = path.join("memory", "memories", `${oldId}.md`);
+		(await openLifecycle(REPO_KEY)).close();
+		const text = fs
+			.readFileSync(path.join(cache, "project", file), "utf8")
+			.replaceAll(oldId, "mem-unindexed")
+			.replaceAll("from the old store", "without a row");
+		setMigrationTestHooks({
+			beforePlace: async (entry) => {
+				if (entry !== "memory") return;
+				writeFile(
+					path.join(repoDir, "memory", "memories", "mem-unindexed.md"),
+					text,
+				);
+				// The reconcile lists the files, then stops while it embeds this one
+				// until the migration is done.
+				await new Promise<void>((listed) => {
+					duringEmbed.run = () => {
+						listed();
+						return migrated;
+					};
+					reconciling = reconcileStore(REPO_KEY);
+				});
+			},
+		});
+		let finish = () => {};
+		const migrated = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		let reconciling: Promise<ReconcileReport> | null = null;
+		await migrate();
+		finish();
+		const report = await reconciling!;
+		expect(report.adopted).toEqual(["mem-unindexed"]);
+		expect(report.phantomsRemoved).toEqual([]);
+		expect(await recallTitles("widget")).toEqual([
+			"widget from the old store",
+			"widget without a row",
+		]);
+		expect(audit(oldId)).toEqual(["create"]);
+	});
+
+	it("keeps the old history of a memory that a reconcile indexed first", async () => {
+		const file = path.join("memory", "memories", `${oldId}.md`);
+		await inOldStore(async (key) => {
+			const rh = openRetrieve(key);
+			rh.index.recordDismissal(oldId, "src/a.ts", 1, 1);
+			rh.index.bumpGetCount(oldId);
+			rh.close();
+		});
+		(await openLifecycle(REPO_KEY)).close();
+		setMigrationTestHooks({
+			beforePlace: async (entry) => {
+				if (entry !== "memory") return;
+				const incoming = path.join(repoDir, ".migration-incoming-project");
+				fs.mkdirSync(path.join(repoDir, "memory", "memories"), {
+					recursive: true,
+				});
+				fs.renameSync(path.join(incoming, file), path.join(repoDir, file));
+				expect((await reconcileStore(REPO_KEY)).adopted).toEqual([oldId]);
+			},
+		});
+		await migrate();
+
+		expect(audit(oldId)).toEqual(["create"]);
+		const lc = await openLifecycle(REPO_KEY);
+		expect(lc.index.isDismissed(oldId, "src/a.ts", 1, 1)).toBe(true);
+		expect(lc.index.getMemory(oldId)?.get_count).toBe(1);
+		await updateMemory(lc, oldId, { title: "widget edited later" });
+		lc.close();
+		expect(await recallTitles("widget")).toEqual(["widget edited later"]);
+		expect(audit(oldId)).toEqual(["create", "update"]);
+	});
+
+	it("is the version recalled when an old one has its id and its row is not written yet", async () => {
+		const file = path.join("memory", "memories", `${oldId}.md`);
+		(await openLifecycle(REPO_KEY)).close();
+		setMigrationTestHooks({
+			beforePlace: (entry) => {
+				if (entry !== "memory") return;
+				const old = fs.readFileSync(
+					path.join(repoDir, ".migration-incoming-project", file),
+					"utf8",
+				);
+				writeFile(
+					path.join(repoDir, file),
+					old.replaceAll("from the old store", "of the project"),
+				);
+			},
+		});
+		await migrate();
+
+		const rh = openRetrieve(REPO_KEY);
+		expect(rh.index.getMemory(oldId)).toBeUndefined();
+		rh.close();
+		expect(audit(oldId)).toEqual([]);
+		expect(await readMemoryVector(REPO_KEY, oldId)).toBeNull();
+		await reconcileStore(REPO_KEY);
+		expect(await recallTitles("widget")).toEqual(["widget of the project"]);
+		expect(quarantined()).toHaveLength(1);
+	});
+
+	it.each([
+		["missing", false],
+		["present", true],
+	] as const)(
+		"keeps the old memory settings when the project's are %s",
+		async (_name, hasOwn) => {
+			const old = path.join(cache, "project", "memory");
+			writeFile(path.join(old, "config.json"), "old settings");
+			writeFile(path.join(old, "notes", "other.txt"), "other file");
+			(await openLifecycle(REPO_KEY)).close();
+			const live = path.join(repoDir, "memory");
+			if (hasOwn) writeFile(path.join(live, "config.json"), "own settings");
+
+			await migrate();
+
+			const read = (dir: string) =>
+				fs.readFileSync(path.join(dir, "config.json"), "utf8");
+			expect(read(live)).toBe(hasOwn ? "own settings" : "old settings");
+			expect(fs.existsSync(path.join(live, "notes", "other.txt"))).toBe(true);
+			expect(
+				quarantined().map((q) =>
+					read(path.join(cache, ".quarantine", q, "memory")),
+				),
+			).toEqual(hasOwn ? ["old settings"] : []);
+		},
+	);
+
+	it.each([
+		["is damaged", "{"],
+		[
+			"defines a type differently",
+			JSON.stringify({
+				version: 3,
+				types: { decision: { builtIn: true, bodySections: ["Own"] } },
+			}),
+		],
+	])("quarantines the old types.json when it %s", async (_name, text) => {
+		writeFile(path.join(cache, "project", "memory", "types.json"), text);
+		const live = await openLifecycle(REPO_KEY);
+		live.close();
+		await migrate();
+		const after = await openLifecycle(REPO_KEY);
+		expect(after.registry).toEqual(live.registry);
+		after.close();
+		const [kept] = quarantined();
+		expect(
+			fs.readFileSync(
+				path.join(cache, ".quarantine", kept, "memory", "types.json"),
+				"utf8",
+			),
+		).toBe(text);
+		expect(await recallTitles("widget")).toEqual(["widget from the old store"]);
+	});
+
 	it("wins over an old memory with the same id, which is quarantined", async () => {
 		const name = `${oldId}.md`;
 		setMigrationTestHooks({
@@ -472,6 +649,33 @@ it("finds old sessions next to one captured while the alias migration runs", asy
 		"s1",
 		"s2",
 	]);
+});
+
+it("keeps the project's manifest entry for a session both stores have", async () => {
+	const line = (id: string, year: number) =>
+		`${JSON.stringify({ id, startedAt: `${year}-01-01T00:00:00.000Z` })}\n`;
+	const old = path.join(cache, "project", "history");
+	writeFile(path.join(old, "manifest.jsonl"), line("s1", 2020) + line("s3", 2020));
+	writeFile(path.join(old, "sessions", "s3", "session.json"), "{}");
+	setMigrationTestHooks({
+		beforePlace: (entry) => {
+			if (entry !== "history") return;
+			writeFile(path.join(repoDir, OLD_SESSION), '{"own":true}');
+			writeFile(
+				path.join(repoDir, "history", "manifest.jsonl"),
+				line("s1", 2026),
+			);
+		},
+	});
+	await migrate();
+	expect(await readManifest(REPO_KEY)).toEqual([
+		{ id: "s1", startedAt: "2026-01-01T00:00:00.000Z" },
+		{ id: "s3", startedAt: "2020-01-01T00:00:00.000Z" },
+	]);
+	expect(fs.readFileSync(path.join(repoDir, OLD_SESSION), "utf8")).toBe(
+		'{"own":true}',
+	);
+	expect(quarantined()).toHaveLength(1);
 });
 
 it.each(["stats", "adoption"])(

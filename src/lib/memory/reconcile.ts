@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import { openMemoryIndex } from "./index.js";
 import type { MemoryIndex } from "./index.js";
+import { memoryFilePath } from "./paths.js";
 import { listMemoryFiles, readMemoryFile, writeMemoryFile } from "./store.js";
 import { upsertMemoryVector, deleteMemoryVector } from "./embed.js";
 import { bodyExcerpt } from "./markdown.js";
@@ -92,23 +94,29 @@ export async function reconcileStore(
 			const hash = bodyHash(record.frontmatter.title, record.body);
 			const row = index.getMemory(f.id);
 			if (!row) {
-				index.upsertMemory(record.frontmatter, {
-					bodyHash: hash,
-					bodyExcerpt: bodyExcerpt(record.body),
-					body: record.body,
+				const adopt = index.rawDb().transaction(() => {
+					// Another process may have added the row since it was looked up.
+					if (index.getMemory(f.id)) return false;
+					index.upsertMemory(record.frontmatter, {
+						bodyHash: hash,
+						bodyExcerpt: bodyExcerpt(record.body),
+						body: record.body,
+					});
+					safeAppendAudit(index, {
+						memoryId: f.id,
+						version: record.frontmatter.version,
+						ts: new Date().toISOString(),
+						changeType: "reconcile",
+						prevBodyHash: null,
+						prevBody: null,
+						reason: repaired
+							? "adopted from disk; legacy scope normalized"
+							: "adopted from disk",
+						agentId,
+					});
+					return true;
 				});
-				safeAppendAudit(index, {
-					memoryId: f.id,
-					version: record.frontmatter.version,
-					ts: new Date().toISOString(),
-					changeType: "reconcile",
-					prevBodyHash: null,
-					prevBody: null,
-					reason: repaired
-						? "adopted from disk; legacy scope normalized"
-						: "adopted from disk",
-					agentId,
-				});
+				if (!adopt.immediate()) continue;
 				await upsertMemoryVector(
 					repoKey,
 					f.id,
@@ -162,7 +170,13 @@ export async function reconcileStore(
 			.all() as { id: string; status: string }[];
 		for (const r of allRows) {
 			if (r.status === "purged_redacted" || r.status === "trashed") continue;
-			if (!fileIds.has(r.id)) {
+			// The file list was read earlier. A file added since then means that
+			// another process wrote this memory, or migrated it, in the meantime.
+			const hasFile =
+				fileIds.has(r.id) ||
+				fs.existsSync(memoryFilePath(repoKey, r.id, "memories")) ||
+				fs.existsSync(memoryFilePath(repoKey, r.id, "trash"));
+			if (!hasFile) {
 				const maxV =
 					(
 						index

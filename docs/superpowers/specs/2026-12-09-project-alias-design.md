@@ -97,6 +97,9 @@ changes are:
   `keepIndexes` option (4.5);
 - `src/lib/store-merge.ts`, a new file the migration uses to merge an old
   store into one that is in use (4.5);
+- `reconcileStore` in `src/lib/memory/reconcile.ts`, which no longer deletes
+  the row of a memory added while it runs (4.5). This applies without an alias
+  too;
 - `src/lib/project-alias.ts`, a new file that parses the variable (4.3);
 - `src/lib/models.ts`, which defines `ProjectAliasError` and the
   `aliasTargetPath` field, and lets both identity errors carry a cause;
@@ -228,9 +231,19 @@ states them all so nobody is surprised:
   - Memory rows are copied in one SQLite transaction, which waits for a write
     in progress. Memories written before, during and after the move are
     recalled together with the old ones.
-  - Where both stores have their own version (the same memory or session id, or
-    a `stats` or `adoption` folder), the project's version stays and the old
-    one is quarantined.
+  - Where both stores have their own version (the same memory or session id,
+    `memory/config.json`, a memory type defined differently, or a `stats` or
+    `adoption` folder), the project's version stays and the old one is
+    quarantined. This is decided by the files: a memory file the project has
+    keeps the old row, history and vector of that id out of the index, even if
+    the project's row is not written yet. A session the project has keeps its
+    own manifest entry.
+  - Every other file in the old `memory` and `history` folders is moved or
+    quarantined, except temporary files and ones that can be rebuilt.
+  - `reconcileStore` can run at the same time. It now checks that a memory's
+    file is really gone before it deletes the row, and indexes a file only if
+    no row was added in the meantime. If it indexes a moved file first, the
+    merge still adds the old history, dismissals and usage counts.
   - Memory vectors have no lock. The merge checks its result and retries, but a
     write at the same moment can still drop a vector. The memory itself and
     text search are not affected.
@@ -320,7 +333,12 @@ Tests for the store migration (4.5):
 - a memory written while the migration runs is recalled together with the old
   ones, whether the writer opened the store before or during the migration,
   and also when its transaction is still open in another process;
-- an old memory with the same id as one in the project is quarantined;
+- an old memory with the same id as one in the project is quarantined, and is
+  not indexed when the project's row is not written yet;
+- a reconcile that listed the files before the migration does not drop the old
+  memories, and one that indexes a moved file first does not lose its history;
+- the old `memory/config.json` is moved, or quarantined if the project has one;
+- a session both stores have keeps the project's manifest entry;
 - trashed memories stay trashed and custom memory types stay registered;
 - an old session and one captured during the migration are both listed;
 - a `stats` or `adoption` folder created just before the old one is moved in
