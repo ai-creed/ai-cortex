@@ -95,6 +95,9 @@ changes are:
   target's folder (4.5);
 - the store migration in `src/lib/cache-store-migrate.ts`, which has a new
   `keepIndexes` option (4.5);
+- `src/lib/project-alias.ts`, a new file that parses the variable (4.3);
+- `src/lib/models.ts`, which defines `ProjectAliasError` and the
+  `aliasTargetPath` field, and lets both identity errors carry a cause;
 - `src/lib/index.ts`, which exports `ProjectAliasError` (4.3).
 
 The steps are:
@@ -206,8 +209,8 @@ states them all so nobody is surprised:
   looked for old stores by the aliased folder's names. `withRepoIdentity`
   now passes it the target's folder (`aliasTargetPath`).
 - The migration deletes the project's cache folder, with any indexes in it,
-  in one case: it moves a populated old store into place and the project's
-  own store is empty (no memories, captured sessions or extractor runs). With
+  in one case: it finds a populated old store and the project's own store is
+  empty (no memories, captured sessions or extractor runs). With
   an alias it now keeps the indexes in that case (`keepIndexes`,
   `replaceStoreKeepingIndexes`). Without an alias it behaves as before. So if
   the target's own first migration runs in a process without the variable,

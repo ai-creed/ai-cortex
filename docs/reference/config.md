@@ -48,7 +48,7 @@ AI_CORTEX_PROJECT_ALIAS='{"/clones/app":"/work/app"}'
 - A key that does not exist or matches no folder is ignored, so check the spelling.
 - Git worktrees of the clone need their own key.
 - Write the target the way you normally open it. A symlinked path, or a path in a different letter case, can name a different project store.
-- The MCP server and the hooks are separate processes. Set the variable in the environment of both. If only the MCP server has it, edit-time surfacing and history capture still use the clone's own project, with no error.
+- The MCP server and the hooks are separate processes. Set the variable in the environment of both. If only the MCP server has it, edit-time surfacing and history capture by the hooks still use the clone's own project, with no error.
 
 ## Memory Config Files
 
