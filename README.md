@@ -104,6 +104,16 @@ ai-cortex memory install-prompt-guide
 
 After setup, agents can call tools such as `rehydrate_project`, `suggest_files`, `search_history`, `recall_memory`, and `get_memory` through MCP.
 
+### Share memories with a separate clone
+
+Git worktrees of a repository already share its memories. A separate clone, such as one a coding agent owns, does not. To let a clone use your project's memories while it keeps its own code index, set `AI_CORTEX_PROJECT_ALIAS` for both the MCP server and the hooks:
+
+```bash
+export AI_CORTEX_PROJECT_ALIAS='{"/clones/app":"/work/app"}'
+```
+
+The key is the clone's top-level folder and the value is the project it should use. Memories written from the clone go to that project too. See [Project Alias](./docs/reference/config.md#project-alias) for the rules and limits.
+
 ## Core Mental Model
 
 `ai-cortex` keeps project knowledge outside the repository:
