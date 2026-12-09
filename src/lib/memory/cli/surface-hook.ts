@@ -1,6 +1,8 @@
 // src/lib/memory/cli/surface-hook.ts
 import path from "node:path";
 import { Readable } from "node:stream";
+import { ProjectAliasError } from "../../models.js";
+import { formatAliasHookNotice } from "../../project-alias.js";
 import { resolveRepoIdentity } from "../../repo-identity.js";
 import { openRetrieve } from "../retrieve.js";
 import { matchSurfaceMemories, type SurfacePointer } from "../surface-core.js";
@@ -138,8 +140,14 @@ export async function runSurfaceHook(opts: RunOpts = {}): Promise<number> {
 		let worktreePath: string;
 		try {
 			({ repoKey, worktreePath } = resolveRepoIdentity(input.cwd));
-		} catch {
-			allow(stdout, { decision });
+		} catch (err) {
+			allow(stdout, {
+				decision,
+				additionalContext:
+					err instanceof ProjectAliasError
+						? formatAliasHookNotice(err)
+						: undefined,
+			});
 			return 0;
 		}
 		if (now() - start > DEADLINE_MS) {
