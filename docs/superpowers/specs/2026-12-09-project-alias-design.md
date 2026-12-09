@@ -210,12 +210,23 @@ states them all so nobody is surprised:
   now passes it the target's folder (`aliasTargetPath`).
 - The migration deletes the project's cache folder, with any indexes in it,
   in one case: it finds a populated old store and the project's own store is
-  empty (no memories, captured sessions or extractor runs). With
-  an alias it now keeps the indexes in that case (`keepIndexes`,
-  `replaceStoreKeepingIndexes`). Without an alias it behaves as before. So if
-  the target's own first migration runs in a process without the variable,
-  and that case applies, it still drops the clone's index, and the next
-  lookup in the clone rebuilds it.
+  empty (no memories, captured sessions or extractor runs). With an alias
+  (`keepIndexes`, `moveStoreInto`) the folder stays in place and the old
+  store's contents are moved into it:
+  - Index files, their sequence locks and builds in progress are never
+    touched, so an index can be built or published at any point during the
+    migration. No lock is shared with index writers.
+  - Index files in the old store are not carried over. They are rebuilt on
+    the next lookup if they are needed.
+  - Memories, sessions or extractor runs written to the project during the
+    move are quarantined, not deleted.
+  - The old store is first renamed into the project's folder. If the move
+    stops half way, the next migration call finishes it, with or without an
+    alias.
+
+  Without an alias it behaves as before. So if the target's own first
+  migration runs in a process without the variable, and that case applies, it
+  still drops the clone's index, and the next lookup in the clone rebuilds it.
 - `stats/query.ts` (`cacheMeta`) shows the name and path of the newest index
   in the project's folder. That can be the clone's, as it can be a git
   worktree's today. No change.
@@ -286,7 +297,13 @@ Tests for the store migration (4.5):
   its row can still be read, and the index is kept;
 - without `keepIndexes`, existing indexes are dropped as before;
 - with `keepIndexes`, existing indexes survive when the old store is busy and
-  is quarantined.
+  is quarantined;
+- with `keepIndexes`, an index survives with its sequence number when the
+  migration runs, in another process, while the index is being built or
+  published, and when it is published in the middle of the migration;
+- an index file in the old store does not replace the project's own;
+- a move that stops half way is finished by the next call;
+- a memory written to the project during the move is quarantined.
 
 ## 6. Out of scope: the desmondos side
 
