@@ -9,6 +9,13 @@ export class RepoIdentityError extends Error {
 	}
 }
 
+export class ProjectAliasError extends RepoIdentityError {
+	constructor(message: string) {
+		super(message);
+		this.name = "ProjectAliasError";
+	}
+}
+
 export class IndexError extends Error {
 	constructor(message: string) {
 		super(message);
@@ -42,6 +49,7 @@ export type RepoIdentity = {
 	worktreeKey: string;
 	gitCommonDir: string;
 	worktreePath: string;
+	aliasTargetPath?: string;
 };
 
 export type PackageMeta = {
