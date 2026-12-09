@@ -47,6 +47,7 @@ AI_CORTEX_PROJECT_ALIAS='{"/clones/app":"/work/app"}'
 - Memory writes and captured session history from the clone go to the target project.
 - A key that does not exist or matches no folder is ignored, so check the spelling.
 - Git worktrees of the clone need their own key.
+- If the target project was last used with a version that stored memories under the project's folder name, run an ai-cortex memory tool in the project itself once before you use the clone. The clone does not move that old store into place.
 - Write the target the way you normally open it. A symlinked path, or a path in a different letter case, can name a different project store.
 - The MCP server and the hooks are separate processes. Set the variable in the environment of both. If only the MCP server has it, edit-time surfacing and history capture by the hooks still use the clone's own project, with no error.
 

@@ -2,11 +2,9 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { runRepoKeyMigrationIfNeeded } from "../../src/lib/cache-store-migrate.js";
 import { resolveRepoIdentity } from "../../src/lib/repo-identity.js";
 import {
 	createServer,
@@ -72,35 +70,6 @@ function seedOldStore(key: string): void {
 	fs.writeFileSync(path.join(dir, `${key}.md`), "x");
 }
 
-function indexFiles(dir: string): Record<string, string> {
-	return Object.fromEntries(
-		fs
-			.readdirSync(dir)
-			.filter((name) => /^[0-9a-f]{16}\./.test(name))
-			.map((name) => [name, fs.readFileSync(path.join(dir, name), "base64")]),
-	);
-}
-
-function seedMemoryDb(dbPath: string): Database.Database {
-	const db = new Database(dbPath);
-	db.pragma("journal_mode = WAL");
-	db.exec("CREATE TABLE memories (id TEXT PRIMARY KEY)");
-	db.prepare("INSERT INTO memories(id) VALUES (?)").run("m1");
-	return db;
-}
-
-function holdOpenReader(dbPath: string): () => void {
-	const db = seedMemoryDb(dbPath);
-	const reader = new Database(dbPath, { readonly: true });
-	const iter = reader.prepare("SELECT * FROM memories").iterate();
-	iter.next(); // opens the read transaction that blocks the checkpoint
-	return () => {
-		iter.return?.();
-		reader.close();
-		db.close();
-	};
-}
-
 type ToolReply = {
 	isError?: boolean;
 	content: { text: string }[];
@@ -145,94 +114,24 @@ async function suggest(dir: string): Promise<string[]> {
 	return results.map((r) => r.path).filter((p) => p.endsWith("OnlyWidget.ts"));
 }
 
-async function cacheStatus(dir: string): Promise<string> {
-	return (await suggestFiles(dir)).cacheStatus;
-}
-
-it("migrates the target's old store, not the clone's", async () => {
+it("moves no old store for an aliased folder, and still does for the project itself", async () => {
 	seedOldStore("project");
 	seedOldStore("clone");
 	const { repoKey } = resolveRepoIdentity(clone);
+	const oldMemory = (name: string) =>
+		path.join(cache, name, "memory", "memories", `${name}.md`);
+
 	await withRepoIdentity(clone, async () => {});
+	expect(fs.existsSync(oldMemory("project"))).toBe(true);
+	expect(fs.existsSync(oldMemory("clone"))).toBe(true);
+	expect(fs.existsSync(path.join(cache, repoKey))).toBe(false);
+
+	await withRepoIdentity(project, async () => {});
 	expect(
 		fs.readdirSync(path.join(cache, repoKey, "memory", "memories")),
 	).toEqual(["project.md"]);
-	expect(
-		fs.existsSync(path.join(cache, "clone", "memory", "memories", "clone.md")),
-	).toBe(true);
-});
-
-it("keeps the clone's and the target's indexes when the migration runs later", async () => {
-	seedOldStore("project");
-	await suggest(clone);
-	await suggest(project);
-	const dir = path.join(cache, resolveRepoIdentity(clone).repoKey);
-	const before = indexFiles(dir);
-	for (const folder of [clone, project]) {
-		expect(before).toHaveProperty([
-			`${resolveRepoIdentity(folder).worktreeKey}.db`,
-		]);
-	}
-
-	await withRepoIdentity(clone, async () => {});
-
-	expect(fs.readdirSync(path.join(dir, "memory", "memories"))).toEqual([
-		"project.md",
-	]);
-	expect(indexFiles(dir)).toEqual(before);
-	expect(await cacheStatus(clone)).toBe("fresh");
-	expect(await cacheStatus(project)).toBe("fresh");
-});
-
-describe("runRepoKeyMigrationIfNeeded with an index already present", () => {
-	const key = "aaaaaaaaaaaaaaaa";
-	const index = () => path.join(cache, key, "bbbbbbbbbbbbbbbb.db");
-	beforeEach(() => {
-		seedOldStore("project");
-		fs.mkdirSync(path.join(cache, key));
-		fs.writeFileSync(index(), "index");
-	});
-
-	it("without keepIndexes, still drops it as today", async () => {
-		const r = await runRepoKeyMigrationIfNeeded(key, project);
-		expect(r.outcome).toBe("renamed");
-		expect(fs.existsSync(index())).toBe(false);
-	});
-
-	it("with keepIndexes, moves a WAL-mode memory database and keeps it", async () => {
-		seedMemoryDb(path.join(cache, "project", "memory", "index.sqlite")).close();
-		const r = await runRepoKeyMigrationIfNeeded(key, project, {
-			keepIndexes: true,
-		});
-		expect(r.outcome).toBe("renamed");
-		const db = new Database(path.join(cache, key, "memory", "index.sqlite"), {
-			readonly: true,
-		});
-		try {
-			expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
-			expect(db.prepare("SELECT id FROM memories").all()).toEqual([
-				{ id: "m1" },
-			]);
-		} finally {
-			db.close();
-		}
-		expect(fs.readFileSync(index(), "utf8")).toBe("index");
-	});
-
-	it("with keepIndexes, keeps it when the old store is busy and quarantined", async () => {
-		const release = holdOpenReader(
-			path.join(cache, "project", "memory", "index.sqlite"),
-		);
-		try {
-			const r = await runRepoKeyMigrationIfNeeded(key, project, {
-				keepIndexes: true,
-			});
-			expect(r.outcome).toBe("quarantined");
-			expect(fs.readFileSync(index(), "utf8")).toBe("index");
-		} finally {
-			release();
-		}
-	});
+	expect(fs.existsSync(oldMemory("project"))).toBe(false);
+	expect(fs.existsSync(oldMemory("clone"))).toBe(true);
 });
 
 it("shares memories both ways", async () => {

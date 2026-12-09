@@ -1,8 +1,6 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import { openMemoryIndex } from "./index.js";
 import type { MemoryIndex } from "./index.js";
-import { memoryFilePath } from "./paths.js";
 import { listMemoryFiles, readMemoryFile, writeMemoryFile } from "./store.js";
 import { upsertMemoryVector, deleteMemoryVector } from "./embed.js";
 import { bodyExcerpt } from "./markdown.js";
@@ -94,29 +92,23 @@ export async function reconcileStore(
 			const hash = bodyHash(record.frontmatter.title, record.body);
 			const row = index.getMemory(f.id);
 			if (!row) {
-				const adopt = index.rawDb().transaction(() => {
-					// A store merge may have added the row since it was looked up.
-					if (index.isMerged(f.id) && index.getMemory(f.id)) return false;
-					index.upsertMemory(record.frontmatter, {
-						bodyHash: hash,
-						bodyExcerpt: bodyExcerpt(record.body),
-						body: record.body,
-					});
-					safeAppendAudit(index, {
-						memoryId: f.id,
-						version: record.frontmatter.version,
-						ts: new Date().toISOString(),
-						changeType: "reconcile",
-						prevBodyHash: null,
-						prevBody: null,
-						reason: repaired
-							? "adopted from disk; legacy scope normalized"
-							: "adopted from disk",
-						agentId,
-					});
-					return true;
+				index.upsertMemory(record.frontmatter, {
+					bodyHash: hash,
+					bodyExcerpt: bodyExcerpt(record.body),
+					body: record.body,
 				});
-				if (!adopt.immediate()) continue;
+				safeAppendAudit(index, {
+					memoryId: f.id,
+					version: record.frontmatter.version,
+					ts: new Date().toISOString(),
+					changeType: "reconcile",
+					prevBodyHash: null,
+					prevBody: null,
+					reason: repaired
+						? "adopted from disk; legacy scope normalized"
+						: "adopted from disk",
+					agentId,
+				});
 				await upsertMemoryVector(
 					repoKey,
 					f.id,
@@ -170,13 +162,7 @@ export async function reconcileStore(
 			.all() as { id: string; status: string }[];
 		for (const r of allRows) {
 			if (r.status === "purged_redacted" || r.status === "trashed") continue;
-			// A store merge may have added this memory after the files were listed.
-			const mergedSince =
-				!fileIds.has(r.id) &&
-				index.isMerged(r.id) &&
-				(fs.existsSync(memoryFilePath(repoKey, r.id, "memories")) ||
-					fs.existsSync(memoryFilePath(repoKey, r.id, "trash")));
-			if (!fileIds.has(r.id) && !mergedSince) {
+			if (!fileIds.has(r.id)) {
 				const maxV =
 					(
 						index

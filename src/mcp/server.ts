@@ -349,11 +349,11 @@ export async function withRepoIdentity<T>(
 ): Promise<T> {
 	validateWorktreePath(worktreePath);
 	const identity = resolveRepoIdentity(worktreePath);
-	await runRepoKeyMigrationIfNeeded(
-		identity.repoKey,
-		identity.aliasTargetPath ?? worktreePath,
-		{ keepIndexes: identity.aliasTargetPath !== undefined },
-	);
+	// The migration looks for old stores by this folder's own names, which are
+	// not the names of the project an aliased folder uses.
+	if (identity.aliasTargetPath === undefined) {
+		await runRepoKeyMigrationIfNeeded(identity.repoKey, worktreePath);
+	}
 	return fn(identity.repoKey, identity.worktreePath);
 }
 

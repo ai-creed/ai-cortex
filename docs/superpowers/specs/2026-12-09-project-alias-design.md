@@ -91,15 +91,8 @@ hooks). Resolution changes there and nowhere else. The only other code
 changes are:
 
 - the six callers that hide or misreport identity errors today (4.4);
-- `withRepoIdentity` in the MCP server, which gives the store migration the
-  target's folder (4.5);
-- the store migration in `src/lib/cache-store-migrate.ts`, which has a new
-  `keepIndexes` option (4.5);
-- `src/lib/store-merge.ts`, a new file the migration uses to merge an old
-  store into one that is in use (4.5);
-- `reconcileStore` and `readManifest`, which treat memories and manifest
-  lines added by the alias migration specially (4.5). In a store that never
-  had such a migration they give the same results as before;
+- `withRepoIdentity` in the MCP server, which skips the first-use store
+  migration for an aliased folder (4.5);
 - `src/lib/project-alias.ts`, a new file that parses the variable (4.3);
 - `src/lib/models.ts`, which defines `ProjectAliasError` and the
   `aliasTargetPath` field, and lets both identity errors carry a cause;
@@ -122,7 +115,8 @@ The steps are:
    - `worktreePath` and `gitCommonDir`: the aliased folder's own, from
      step 1;
    - `aliasTargetPath`: the target folder's top-level path. It is set only
-     when an alias applies. The store migration uses it (4.5).
+     when an alias applies. `withRepoIdentity` uses it to skip the store
+     migration (4.5).
 
 A path inside an aliased folder resolves to that folder's top level, so it
 matches too.
@@ -196,8 +190,8 @@ also uses one of them for its real work, so it needs its own lookup there.
 
 ### 4.5 What follows from an alias
 
-The two bullets on the first-use store migration describe code that had to
-change. The others are consequences that needed no extra code. The spec
+The bullet on skipping the first-use store migration describes code that had
+to change. The others are consequences that needed no extra code. The spec
 states them all so nobody is surprised:
 
 - The aliased folder's code index is stored in the target project's cache
@@ -209,59 +203,20 @@ states them all so nobody is surprised:
 - The startup reconcile (`reconcileStore`) works on memory files only. It
   does not touch code indexes, so it does not remove the aliased folder's
   index. Checked in the code on 2026-12-09.
-- The first-use store migration (`runRepoKeyMigrationIfNeeded` in
-  `cache-store-migrate.ts`) would have moved the wrong store, because it
-  looked for old stores by the aliased folder's names. `withRepoIdentity`
-  now passes it the target's folder (`aliasTargetPath`).
-- The migration deletes the project's cache folder, with any indexes in it,
-  in one case: it finds a populated old store and the project's own store is
-  empty (no memories, captured sessions or extractor runs). With an alias
-  (`keepIndexes`, `moveStoreInto`) the folder stays in place and the old
-  store's contents are moved into it:
-  - Index files, their sequence locks and builds in progress are never
-    touched, so an index can be built or published at any point during the
-    migration. No lock is shared with index writers.
-  - Index files in the old store are not carried over. They are rebuilt on
-    the next lookup if they are needed.
-  - Nothing in the project's store is moved, replaced or deleted, because the
-    memory CLI, the hooks and session capture write to it without taking the
-    migration lock. A folder the project does not have yet is put in place
-    with one rename. An existing `memory` or `history` folder is merged into
-    (`src/lib/store-merge.ts`).
-  - Memory rows are copied in one SQLite transaction, which waits for a write
-    in progress. Memories written before, during and after the move are
-    recalled together with the old ones.
-  - Where both stores have their own version (the same memory or session id,
-    `memory/config.json`, a memory type defined differently, or a `stats` or
-    `adoption` folder), the project's version stays and the old one is
-    quarantined. This is decided by the files: a memory file the project has
-    keeps the old row, history and vector of that id out of the index, even if
-    the project's row is not written yet. A session the project has keeps its
-    own manifest entry.
-  - Every other file in the old `memory` and `history` folders is moved or
-    quarantined, except temporary files and ones that can be rebuilt.
-  - `reconcileStore` can run at the same time. The merge records the ids it
-    adds in a `merged_memories` table, in the same transaction as the rows.
-    For those ids only, reconcile checks that the file is really gone before
-    it deletes the row, and does not index a file whose row the merge has just
-    added. All other memories are reconciled as before, also when another
-    process records one meanwhile: its row can be removed until the next
-    reconcile, as today. If reconcile indexes a moved file first, the merge
-    still adds the old history, dismissals and usage counts.
-  - Manifest lines added by the merge are marked `merged`. A line written by a
-    session capture always wins over a marked one, in any order. If the
-    project has sessions but no manifest, the merge lists them too, because
-    search stops scanning the folders once a manifest exists.
-  - Memory vectors have no lock. The merge checks its result and retries, but a
-    write at the same moment can still drop a vector. The memory itself and
-    text search are not affected.
-  - The old store is first renamed into the project's folder. If the move
-    stops half way, the next migration call finishes it, with or without an
-    alias.
-
-  Without an alias it behaves as before. So if the target's own first
-  migration runs in a process without the variable, and that case applies, it
-  still drops the clone's index, and the next lookup in the clone rebuilds it.
+- The first-use store migration (`runRepoKeyMigrationIfNeeded`) moves a store
+  left by an older version, found by the folder's own names, to the project's
+  key. `withRepoIdentity` skips it for an aliased folder: with the clone's
+  names it would move the wrong store into the target project. The migration
+  itself is unchanged, and still runs for every folder that is not aliased.
+- So the target's own old store, if it has one, is migrated only when the
+  target itself is opened without an alias applying to it. Until then the
+  clone does not see those memories. If the clone records a memory first, the
+  target's store is no longer empty, and the migration then quarantines the
+  old store instead of moving it, as it does today when both hold data. A
+  target whose migration has already run is not affected.
+- That migration deletes the project's cache folder when it moves an old store
+  into it, as it does today. An index the clone made before that is lost, and
+  the next lookup in the clone rebuilds it.
 - `stats/query.ts` (`cacheMeta`) shows the name and path of the newest index
   in the project's folder. That can be the clone's, as it can be a git
   worktree's today. No change.
@@ -322,39 +277,9 @@ One integration test through the MCP server: a memory recorded in a project
 is recalled from an aliased clone, and `suggest_files` on the clone returns
 the clone's files.
 
-Tests for the store migration (4.5):
-
-- a migration started from the clone moves the target's old store and leaves
-  an old store with the clone's name where it is;
-- with an alias, indexes that exist before the migration survive it byte for
-  byte, the clone's and the target's;
-- with `keepIndexes`, an old store with a WAL-mode memory database is moved,
-  its row can still be read, and the index is kept;
-- without `keepIndexes`, existing indexes are dropped as before;
-- with `keepIndexes`, existing indexes survive when the old store is busy and
-  is quarantined;
-- with `keepIndexes`, an index survives with its sequence number when the
-  migration runs, in another process, while the index is being built or
-  published, and when it is published in the middle of the migration;
-- an index file in the old store does not replace the project's own;
-- a move that stops half way is finished by the next call;
-- a memory written while the migration runs is recalled together with the old
-  ones, whether the writer opened the store before or during the migration,
-  and also when its transaction is still open in another process;
-- an old memory with the same id as one in the project is quarantined, and is
-  not indexed when the project's row is not written yet;
-- a reconcile that listed the files before the migration does not drop the old
-  memories, and one that indexes a moved file first does not lose its history;
-- the old `memory/config.json` is moved, or quarantined if the project has one;
-- a session both stores have keeps the project's manifest entry, also when its
-  capture writes the line just before the merge writes the old one;
-- the project's sessions stay searchable when it had no manifest;
-- without an alias, a reconcile treats a memory recorded while it runs the same
-  as before this change;
-- trashed memories stay trashed and custom memory types stay registered;
-- an old session and one captured during the migration are both listed;
-- a `stats` or `adoption` folder created just before the old one is moved in
-  does not fail the migration.
+Test for the store migration (4.5): a call from the aliased clone moves
+neither the target's old store nor one with the clone's name; a call from the
+target itself then moves the target's old store as it does today.
 
 ## 6. Out of scope: the desmondos side
 

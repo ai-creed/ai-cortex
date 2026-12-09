@@ -7,8 +7,6 @@ export type ManifestEntry = {
 	id: string;
 	startedAt: string;
 	endedAt?: string;
-	/** Added by a project alias migration. Yields to any entry without it. */
-	merged?: true;
 };
 
 function manifestPath(repoKey: string): string {
@@ -33,16 +31,13 @@ export async function readManifest(repoKey: string): Promise<ManifestEntry[]> {
 		return [];
 	}
 
-	// Parse all lines and deduplicate by id (last-write-wins, except that a
-	// merged entry never replaces one a capture wrote)
+	// Parse all lines and deduplicate by id (last-write-wins)
 	const byId = new Map<string, ManifestEntry>();
 	for (const line of raw.split("\n")) {
 		const trimmed = line.trim();
 		if (!trimmed) continue;
 		try {
 			const entry = JSON.parse(trimmed) as ManifestEntry;
-			const prev = byId.get(entry.id);
-			if (entry.merged && prev && !prev.merged) continue;
 			byId.set(entry.id, entry);
 		} catch {
 			// skip malformed lines

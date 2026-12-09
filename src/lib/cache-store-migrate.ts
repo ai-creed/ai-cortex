@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import Database from "better-sqlite3";
-import { mergeEntry } from "./store-merge.js";
 
 export const SENTINEL_NAME = ".migration-v1-complete";
 
@@ -27,7 +26,6 @@ export type MigrationResult = {
 };
 
 const HASHED_RE = /^[0-9a-f]{16}$/;
-const WORKTREE_INDEX_RE = /^[0-9a-f]{16}\./;
 const RESERVED = new Set(["global"]);
 
 export function discoverLiteralCandidates(worktreePath: string): string[] {
@@ -70,7 +68,6 @@ export function discoverLiteralCandidates(worktreePath: string): string[] {
 export async function runRepoKeyMigrationIfNeeded(
 	repoKey: string,
 	worktreePath: string,
-	opts: { keepIndexes?: boolean } = {},
 ): Promise<MigrationResult> {
 	const cacheRoot =
 		process.env.AI_CORTEX_CACHE_HOME ??
@@ -93,10 +90,7 @@ export async function runRepoKeyMigrationIfNeeded(
 		}
 
 		const candidates = discoverLiteralCandidates(worktreePath);
-		const details: MigrationDetail[] = await finishInterruptedMoves(
-			cacheRoot,
-			repoKey,
-		);
+		const details: MigrationDetail[] = [];
 
 		for (const literalKey of candidates) {
 			const literalDir = path.join(cacheRoot, literalKey);
@@ -112,16 +106,12 @@ export async function runRepoKeyMigrationIfNeeded(
 			}
 
 			if (canonicalClass === "empty") {
+				if (fs.existsSync(repoDir)) {
+					fs.rmSync(repoDir, { recursive: true, force: true });
+				}
 				try {
-					if (opts.keepIndexes) {
-						details.push(
-							...(await moveStoreInto(cacheRoot, repoKey, literalKey)),
-						);
-					} else {
-						fs.rmSync(repoDir, { recursive: true, force: true });
-						renameStore(literalDir, repoDir);
-						details.push({ literalKey, action: "renamed" });
-					}
+					renameStore(literalDir, repoDir);
+					details.push({ literalKey, action: "renamed" });
 				} catch (err) {
 					if (err instanceof WalCheckpointIncompleteError) {
 						const q = quarantineStore({
@@ -333,89 +323,6 @@ export function renameStore(from: string, to: string): void {
 	safeMove(from, to);
 }
 
-type MigrationHooks = { beforePlace?: (entry: string) => void | Promise<void> };
-let migrationTestHooks: MigrationHooks | null = null;
-/** Test-only seam: act or fail just before an old store's entry is moved in. */
-export function setMigrationTestHooks(h: MigrationHooks | null): void {
-	migrationTestHooks = h;
-}
-
-const INCOMING_PREFIX = ".migration-incoming-";
-
-/** Moves an old store's contents into the project's folder, which stays in
- *  place: other processes can index, write memories or capture sessions there
- *  at any time, and the locks they use are files in it. The old store is first
- *  renamed into the folder, so an interrupted move can be finished by
- *  finishInterruptedMoves. */
-async function moveStoreInto(
-	cacheRoot: string,
-	repoKey: string,
-	literalKey: string,
-): Promise<MigrationDetail[]> {
-	const literalDir = path.join(cacheRoot, literalKey);
-	checkpointAndVerify(path.join(literalDir, "memory", "index.sqlite"));
-	safeMove(
-		literalDir,
-		path.join(
-			cacheRoot,
-			repoKey,
-			INCOMING_PREFIX + encodeURIComponent(literalKey),
-		),
-	);
-	return finishInterruptedMoves(cacheRoot, repoKey);
-}
-
-async function finishInterruptedMoves(
-	cacheRoot: string,
-	repoKey: string,
-): Promise<MigrationDetail[]> {
-	const repoDir = path.join(cacheRoot, repoKey);
-	if (!fs.existsSync(repoDir)) return [];
-	const details: MigrationDetail[] = [];
-	for (const name of fs.readdirSync(repoDir)) {
-		if (!name.startsWith(INCOMING_PREFIX)) continue;
-		const literalKey = decodeURIComponent(name.slice(INCOMING_PREFIX.length));
-		const incoming = path.join(repoDir, name);
-		const conflicts: string[] = [];
-		for (const entry of fs.readdirSync(incoming)) {
-			// The old store's indexes can be rebuilt. Placing them could pair an
-			// old -wal file with an index another process has just published.
-			if (
-				entry === SENTINEL_NAME ||
-				entry.startsWith(".transcode-") ||
-				WORKTREE_INDEX_RE.test(entry)
-			) {
-				continue;
-			}
-			await migrationTestHooks?.beforePlace?.(entry);
-			conflicts.push(...(await mergeEntry(incoming, repoDir, entry)));
-		}
-		details.push({ literalKey, action: "renamed" });
-		if (conflicts.length === 0) {
-			fs.rmSync(incoming, { recursive: true, force: true });
-			continue;
-		}
-		const q = quarantineStore({
-			cacheRoot,
-			literalKey: encodeURIComponent(literalKey),
-			literalDir: incoming,
-			canonicalDir: repoDir,
-			explanation: [
-				"The older store was moved into the project's store. These entries were",
-				"left here because the project already had its own version of them:",
-				"",
-				...conflicts.map((c) => `- ${c}`),
-			],
-		});
-		details.push({
-			literalKey,
-			action: "quarantined",
-			reason: `${conflicts.length} conflicting entries quarantined to ${q.quarantinePath}`,
-		});
-	}
-	return details;
-}
-
 function verifyCopyParity(from: string, to: string): void {
 	const fromFiles = listAllFiles(from);
 	const toFiles = listAllFiles(to);
@@ -503,8 +410,6 @@ export type QuarantineInput = {
 	literalKey: string;
 	literalDir: string;
 	canonicalDir: string;
-	/** Replaces the report's default explanation of why this was quarantined. */
-	explanation?: string[];
 };
 
 export type QuarantineResult = {
@@ -524,11 +429,6 @@ export function quarantineStore(input: QuarantineInput): QuarantineResult {
 		literalKey: input.literalKey,
 		canonicalDir: input.canonicalDir,
 		quarantineDir: dest,
-		explanation: input.explanation ?? [
-			"Both literal and canonical stores were populated when migration ran;",
-			"row-level merging is not implemented in v1, so the literal store was",
-			"moved here to leave the canonical store unchanged.",
-		],
 	});
 	fs.writeFileSync(path.join(dest, "MIGRATION-CONFLICT.md"), report);
 
@@ -539,7 +439,6 @@ function renderConflictReport(args: {
 	literalKey: string;
 	canonicalDir: string;
 	quarantineDir: string;
-	explanation: string[];
 }): string {
 	const counts = readStoreCounts(args.quarantineDir);
 	return [
@@ -556,7 +455,9 @@ function renderConflictReport(args: {
 		`- extractor runs: ${counts.extractorRuns}`,
 		"",
 		"This directory was kept intact in case its contents are still needed.",
-		...args.explanation,
+		"Both literal and canonical stores were populated when migration ran;",
+		"row-level merging is not implemented in v1, so the literal store was",
+		"moved here to leave the canonical store unchanged.",
 		"",
 	].join("\n");
 }

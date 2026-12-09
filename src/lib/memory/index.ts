@@ -203,33 +203,6 @@ export class MemoryIndex {
 		tx();
 	}
 
-	/** Records memories added from an old store by a project alias migration, so
-	 *  that a reconcile already running can tell them from phantom rows. The
-	 *  table exists only in stores that had such a migration. */
-	markMerged(ids: Iterable<string>): void {
-		this.db.exec(
-			"CREATE TABLE IF NOT EXISTS merged_memories (id TEXT PRIMARY KEY)",
-		);
-		const insert = this.db.prepare(
-			"INSERT OR IGNORE INTO merged_memories (id) VALUES (?)",
-		);
-		for (const id of ids) insert.run(id);
-	}
-
-	isMerged(id: string): boolean {
-		const table = this.db
-			.prepare(
-				"SELECT 1 FROM sqlite_master WHERE type='table' AND name='merged_memories'",
-			)
-			.get();
-		if (!table) return false;
-		return (
-			this.db
-				.prepare("SELECT 1 FROM merged_memories WHERE id = ?")
-				.get(id) !== undefined
-		);
-	}
-
 	getMemory(id: string): MemoryRow | undefined {
 		return this.db.prepare("SELECT * FROM memories WHERE id = ?").get(id) as
 			| MemoryRow
