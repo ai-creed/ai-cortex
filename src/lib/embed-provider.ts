@@ -18,11 +18,11 @@ export async function getProvider(): Promise<EmbedProvider> {
 async function _loadProvider(): Promise<EmbedProvider> {
 	let pipe: (text: string) => Promise<{ data: Float32Array; dims: number[] }>;
 	try {
-		const { pipeline, env } = await import("@xenova/transformers");
+		const { pipeline, env } = await import("@huggingface/transformers");
 		env.allowLocalModels = false;
 		env.useBrowserCache = false;
 		pipe = (await pipeline("feature-extraction", MODEL_NAME, {
-			quantized: true,
+			dtype: "q8",
 		})) as typeof pipe;
 	} catch (err) {
 		throw new ModelLoadError(
@@ -91,11 +91,11 @@ async function _loadPooledProvider(modelName: string): Promise<EmbedProvider> {
 		opts: { pooling: "mean"; normalize: boolean },
 	) => Promise<{ data: Float32Array }>;
 	try {
-		const { pipeline, env } = await import("@xenova/transformers");
+		const { pipeline, env } = await import("@huggingface/transformers");
 		env.allowLocalModels = false;
 		env.useBrowserCache = false;
 		pipe = (await pipeline("feature-extraction", modelName, {
-			quantized: true,
+			dtype: "q8",
 		})) as typeof pipe;
 	} catch (err) {
 		throw new ModelLoadError(

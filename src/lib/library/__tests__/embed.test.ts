@@ -16,6 +16,10 @@ import { getLibraryEmbedder, LIBRARY_EMBED_MODEL } from "../embed.js";
 import { getPooledProvider } from "../../embed-provider.js";
 
 describe("getLibraryEmbedder", () => {
+	it("keeps the stored library model name", () => {
+		expect(LIBRARY_EMBED_MODEL).toBe("Xenova/gte-small");
+	});
+
 	it("builds an Embedder, probing dim and recording modelId", async () => {
 		const e = await getLibraryEmbedder();
 		expect(e.modelId).toBe(LIBRARY_EMBED_MODEL);

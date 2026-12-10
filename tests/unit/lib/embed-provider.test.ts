@@ -4,11 +4,11 @@ import { EMBEDDING_DIM, MODEL_NAME } from "../../../src/lib/embed-provider.js";
 
 // Opt out of the global embed-provider mock declared in
 // tests/helpers/mock-embed-provider.ts — this test exercises the real
-// provider against a mocked @xenova/transformers below.
+// provider against a mocked @huggingface/transformers below.
 vi.unmock("../../../src/lib/embed-provider.js");
 
-// We mock @xenova/transformers so we don't download ~23MB during unit tests
-vi.mock("@xenova/transformers", () => {
+// We mock @huggingface/transformers so we don't download ~23MB during unit tests
+vi.mock("@huggingface/transformers", () => {
 	const mockPipeline = vi.fn();
 	return {
 		pipeline: mockPipeline,
@@ -31,8 +31,40 @@ describe("embed-provider", () => {
 		expect(EMBEDDING_DIM).toBe(384);
 	});
 
+	it("getProvider requests dtype q8 from @huggingface/transformers", async () => {
+		const { pipeline } = await import("@huggingface/transformers");
+		(pipeline as ReturnType<typeof vi.fn>).mockResolvedValue(vi.fn());
+		const { getProvider } = await import("../../../src/lib/embed-provider.js");
+		await getProvider();
+		expect(pipeline).toHaveBeenCalledWith(
+			"feature-extraction",
+			"Xenova/all-MiniLM-L6-v2",
+			{ dtype: "q8" },
+		);
+	});
+
+	it("getPooledProvider requests dtype q8 and mean pooling", async () => {
+		const { pipeline } = await import("@huggingface/transformers");
+		const pipe = vi.fn().mockResolvedValue({ data: new Float32Array([1, 2]) });
+		(pipeline as ReturnType<typeof vi.fn>).mockResolvedValue(pipe);
+		const { getPooledProvider } =
+			await import("../../../src/lib/embed-provider.js");
+		const provider = await getPooledProvider("Xenova/gte-small");
+		const [vec] = await provider.embed(["hello"]);
+		expect(pipeline).toHaveBeenCalledWith(
+			"feature-extraction",
+			"Xenova/gte-small",
+			{ dtype: "q8" },
+		);
+		expect(pipe).toHaveBeenCalledWith("hello", {
+			pooling: "mean",
+			normalize: true,
+		});
+		expect(Array.from(vec!)).toEqual([1, 2]);
+	});
+
 	it("getProvider returns an object with embed function", async () => {
-		const { pipeline } = await import("@xenova/transformers");
+		const { pipeline } = await import("@huggingface/transformers");
 		const mockEmbed = vi.fn().mockResolvedValue({
 			data: new Float32Array(384).fill(0.1),
 			dims: [1, 384],
@@ -46,7 +78,7 @@ describe("embed-provider", () => {
 	});
 
 	it("embed returns L2-normalized Float32Array for each input", async () => {
-		const { pipeline } = await import("@xenova/transformers");
+		const { pipeline } = await import("@huggingface/transformers");
 		// Raw vector: [3, 4] (norm = 5), normalized = [0.6, 0.8] + 382 zeros
 		const rawVec = new Float32Array(384).fill(0);
 		rawVec[0] = 3;
@@ -70,7 +102,7 @@ describe("embed-provider", () => {
 	});
 
 	it("wraps pipeline load failure in ModelLoadError", async () => {
-		const { pipeline } = await import("@xenova/transformers");
+		const { pipeline } = await import("@huggingface/transformers");
 		(pipeline as ReturnType<typeof vi.fn>).mockRejectedValue(
 			new Error("model not found"),
 		);
@@ -82,7 +114,7 @@ describe("embed-provider", () => {
 	});
 
 	it("wraps inference failure in EmbeddingInferenceError", async () => {
-		const { pipeline } = await import("@xenova/transformers");
+		const { pipeline } = await import("@huggingface/transformers");
 		const mockEmbed = vi
 			.fn()
 			.mockRejectedValue(new Error("ONNX runtime failed"));
@@ -98,7 +130,7 @@ describe("embed-provider", () => {
 	});
 
 	it("l2Normalize passes through zero vector unchanged", async () => {
-		const { pipeline } = await import("@xenova/transformers");
+		const { pipeline } = await import("@huggingface/transformers");
 		const zeroVec = new Float32Array(384).fill(0);
 		const mockEmbed = vi.fn().mockResolvedValue({
 			data: zeroVec,
