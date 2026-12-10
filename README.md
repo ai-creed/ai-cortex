@@ -71,7 +71,7 @@ npm install -g ai-cortex
 ai-cortex --version
 ```
 
-On Linux x64, `npm install` downloads about 236 MB of GPU libraries from nuget.org that ai-cortex does not use, and fails if nuget.org cannot be reached. To avoid both:
+On Linux x64, `npm install` makes a 236 MB download from nuget.org and keeps 273 MB of GPU libraries from it on disk. ai-cortex does not use them, and the install fails if nuget.org cannot be reached. To avoid both, set the variable on every install or upgrade:
 
 ```bash
 ONNXRUNTIME_NODE_INSTALL=skip npm install -g ai-cortex
