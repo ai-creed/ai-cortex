@@ -66,7 +66,6 @@ Current cache layout:
         trash/
         index.sqlite
         types.json
-  models/
 ```
 
 Important directories:
@@ -83,7 +82,6 @@ Important directories:
 | `memory/trash/` | Soft-deleted memories |
 | `memory/index.sqlite` | Derived memory index, FTS, audit, and lookup data |
 | `global/memory/` | Cross-project memory store |
-| `models/` | Downloaded local embedding models |
 
 ## Repository Identity
 
@@ -187,13 +185,17 @@ ai-cortex memory reconcile --report
 
 ## Local Models
 
-Some features use local embedding models. The first semantic call can download model files under:
+Some features use local embedding models. The first semantic call downloads the model files, about 23 MB. They are not stored under `~/.cache/ai-cortex/`. The embedding runtime, `@huggingface/transformers`, caches them in a `.cache/` folder inside its own installed package:
 
 ```text
-~/.cache/ai-cortex/models/
+<ai-cortex install>/node_modules/@huggingface/transformers/.cache/Xenova/all-MiniLM-L6-v2/onnx/model_quantized.onnx
 ```
 
+For a global install, `<ai-cortex install>` is under the folder printed by `npm root -g`. The exact folder depends on your npm setup, so search that folder for `@huggingface/transformers` if the path does not match.
+
 The default semantic ranker uses `Xenova/all-MiniLM-L6-v2`.
+
+Because the models live inside the installed package, they download again after upgrading to 0.20.0 and after any reinstall of ai-cortex.
 
 ## Clearing Data
 
@@ -203,11 +205,7 @@ Clear all ai-cortex state:
 rm -rf ~/.cache/ai-cortex/
 ```
 
-Clear only downloaded models:
-
-```bash
-rm -rf ~/.cache/ai-cortex/models/
-```
+Downloaded models are not part of this cache. They are removed when you uninstall ai-cortex. To force a fresh download, reinstall ai-cortex.
 
 For normal use, prefer targeted commands over deleting the cache:
 

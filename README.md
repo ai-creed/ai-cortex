@@ -64,11 +64,17 @@ The system stores, indexes, retrieves, and surfaces developer-controlled project
 
 ## Quick Start
 
-Requires Node.js 20 or newer and a git repository to analyze.
+Requires Node.js 20.9 or newer and a git repository to analyze. Intel Macs (x64) are not supported from 0.20.0; 0.19.x is the last line that supports them.
 
 ```bash
 npm install -g ai-cortex
 ai-cortex --version
+```
+
+On Linux x64, `npm install` downloads about 236 MB of GPU libraries from nuget.org that ai-cortex does not use, and fails if nuget.org cannot be reached. To avoid both:
+
+```bash
+ONNXRUNTIME_NODE_INSTALL=skip npm install -g ai-cortex
 ```
 
 Index a project:

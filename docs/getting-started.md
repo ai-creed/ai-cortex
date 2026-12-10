@@ -11,11 +11,17 @@ By the end, your agent should be able to:
 
 ## 1. Install
 
-`ai-cortex` requires Node.js 20 or newer.
+`ai-cortex` requires Node.js 20.9 or newer. Intel Macs (x64) are not supported from 0.20.0; 0.19.x is the last line that supports them.
 
 ```bash
 npm install -g ai-cortex
 ai-cortex --version
+```
+
+On Linux x64, `npm install` downloads about 236 MB of GPU libraries from nuget.org that ai-cortex does not use, and fails if nuget.org cannot be reached. To avoid both:
+
+```bash
+ONNXRUNTIME_NODE_INSTALL=skip npm install -g ai-cortex
 ```
 
 If you are developing ai-cortex itself, build from source instead:
