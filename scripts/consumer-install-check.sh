@@ -23,6 +23,10 @@ default | skip) ;;
 *) fail "mode must be 'default' or 'skip' (got '$mode')" ;;
 esac
 
+# Resolve both paths now; the install below runs from another directory.
+tarball="$(cd "$(dirname "$tarball")" && pwd)/$(basename "$tarball")"
+repo="$(cd "$repo" && pwd)"
+
 workdir="$(mktemp -d)"
 echo "workdir: $workdir"
 cd "$workdir"

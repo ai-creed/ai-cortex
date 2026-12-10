@@ -23,6 +23,9 @@ jobs:
 
       - run: pnpm build
 
+      - name: Warm the embedding model cache
+        run: node -e "import('./dist/src/lib/embed-provider.js').then((m) => m.getProvider()).then((p) => p.embed(['warm']))"
+
       - run: pnpm test
 
       - name: Publish
