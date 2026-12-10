@@ -143,6 +143,16 @@ describe("embed-provider", () => {
 			expect(msg).toContain("0.19.x");
 		});
 
+		it("darwin x64 message is the exact copy", async () => {
+			const { modelLoadFailureMessage } =
+				await import("../../../src/lib/embed-provider.js");
+			expect(
+				modelLoadFailureMessage("m", new Error("boom"), "darwin", "x64"),
+			).toBe(
+				"failed to load embedding model m: Intel Macs (darwin x64) are not supported from ai-cortex 0.20.0. The last release line that supports them is 0.19.x (npm install -g ai-cortex@0.19). On an Apple Silicon Mac, this means Node.js is an x64 build running under Rosetta: install an arm64 build of Node.js. Original error: boom",
+			);
+		});
+
 		it("intel message tells Apple Silicon users to install arm64 Node", async () => {
 			const { modelLoadFailureMessage } =
 				await import("../../../src/lib/embed-provider.js");
@@ -160,7 +170,12 @@ describe("embed-provider", () => {
 			const { modelLoadFailureMessage } =
 				await import("../../../src/lib/embed-provider.js");
 			expect(
-				modelLoadFailureMessage("m", new Error("fetch failed"), "darwin", "x64"),
+				modelLoadFailureMessage(
+					"m",
+					new Error("fetch failed"),
+					"darwin",
+					"x64",
+				),
 			).toContain("fetch failed");
 		});
 
@@ -201,7 +216,8 @@ describe("embed-provider", () => {
 			(pipeline as ReturnType<typeof vi.fn>).mockRejectedValue(
 				new Error("boom"),
 			);
-			const { getProvider } = await import("../../../src/lib/embed-provider.js");
+			const { getProvider } =
+				await import("../../../src/lib/embed-provider.js");
 			const { ModelLoadError: FreshModelLoadError } =
 				await import("../../../src/lib/models.js");
 			const result = getProvider();

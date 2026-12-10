@@ -22,7 +22,7 @@ export function modelLoadFailureMessage(
 	return `${base}${msg}`;
 }
 
-let providerPromise:Promise<EmbedProvider> | null = null;
+let providerPromise: Promise<EmbedProvider> | null = null;
 
 export async function getProvider(): Promise<EmbedProvider> {
 	if (!providerPromise) providerPromise = _loadProvider();
