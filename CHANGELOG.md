@@ -7,13 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## Unreleased
+## v0.19.0 (2026-12-10)
 
 This release lets a separate clone of a repository use the memories of another project. ai-cortex identifies a project by its git folder, so a clone kept apart from your checkout, such as one a coding agent owns, had no memories at all. The new `AI_CORTEX_PROJECT_ALIAS` variable fixes that for the process that sets it.
 
 ### Added
 - **`AI_CORTEX_PROJECT_ALIAS` shares memories with a clone.** The value is a JSON object that maps the clone's top-level folder to the target project's folder. Memory reads and writes from the clone go to the target project. The clone keeps its own code index, stored under the target project the way a git worktree's is. With the variable unset, nothing changes. This was chosen over a persistent alias file so that only the process that sets it is affected.
 - **A bad alias is reported, and never blocks an edit.** A malformed value or a relative path fails every project lookup in the process, because the whole value is checked first. A target that is missing or is not a git checkout, and keys that match one folder but name different projects, raise an error only when a key matches the folder in use. Every error names the variable. MCP tools return the error as a tool error and CLI commands print it and exit 1. The edit-time hook and the session-start hook still exit 0 and put the message in `additionalContext`, so the agent sees that memories are unavailable.
+
+### Fixed
+- **Agent guidance names the right argument for file-scoped recall.** The session briefing, the `recall_memory` tool description, and the installed prompt guide told agents to pass `scope.files`, but the tool accepts only `scopeFiles`. The prompt guide also left `review_pending_captures` and `rewrite_memory` out of the tools it loads at session start, although its own triage step calls them. The guide is now v4. Run `ai-cortex memory install-prompt-guide` again to refresh a block you installed earlier.
 
 ### Known limitations
 - **A mistyped key is not reported.** A key that does not exist is ignored, because one value can list clones that are not created yet. A typo looks the same as an alias for some other folder, so check the spelling.
