@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-11
 - **Repo:** ai-cortex
-- **Status:** Draft; waiting for the operator's approval
+- **Status:** Approved by the operator on 2026-12-11, without Intel Mac support
 - **Author:** Vu Phan (with Claude)
 
 Lines marked **(my call)** were chosen by the author of this document, not by
@@ -89,7 +89,7 @@ which names `~/.cache/ai-cortex/models/` as the model location. Models are
 cached inside the installed transformers package, so they download again after
 this upgrade.
 
-## 5. Costs the operator should accept
+## 5. Costs the operator accepted
 
 - **Intel Macs lose most of the memory layer, not only semantic search.**
   `recall_memory` loads the model for every query with candidates. Recording a
