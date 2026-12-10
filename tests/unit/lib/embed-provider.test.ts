@@ -1,4 +1,7 @@
 // tests/unit/lib/embed-provider.test.ts
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMBEDDING_DIM, MODEL_NAME } from "../../../src/lib/embed-provider.js";
 
@@ -12,7 +15,11 @@ vi.mock("@huggingface/transformers", () => {
 	const mockPipeline = vi.fn();
 	return {
 		pipeline: mockPipeline,
-		env: { allowLocalModels: true, useBrowserCache: false },
+		env: {
+			allowLocalModels: true,
+			useBrowserCache: false,
+			cacheDir: null as string | null,
+		},
 	};
 });
 
@@ -238,6 +245,154 @@ describe("embed-provider", () => {
 			await expect(result).rejects.toThrow(FreshModelLoadError);
 			await expect(result).rejects.toThrow(/Intel Macs/);
 		});
+	});
+
+	describe("model cache fallback", () => {
+		const isRoot = process.getuid?.() === 0;
+		const savedCacheHome = process.env.AI_CORTEX_CACHE_HOME;
+		let tmpDirs: string[] = [];
+
+		function makeTmpDir(mode?: number): string {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "embed-cache-"));
+			tmpDirs.push(dir);
+			if (mode !== undefined) fs.chmodSync(dir, mode);
+			return dir;
+		}
+
+		function setCacheHome(): string {
+			const home = makeTmpDir();
+			process.env.AI_CORTEX_CACHE_HOME = path.join(home, "v1");
+			return path.join(home, "models");
+		}
+
+		afterEach(async () => {
+			const { env } = await import("@huggingface/transformers");
+			Object.defineProperty(env, "cacheDir", {
+				configurable: true,
+				writable: true,
+				value: null,
+			});
+			for (const dir of tmpDirs) {
+				fs.chmodSync(dir, 0o755);
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
+			tmpDirs = [];
+			if (savedCacheHome === undefined) {
+				delete process.env.AI_CORTEX_CACHE_HOME;
+			} else {
+				process.env.AI_CORTEX_CACHE_HOME = savedCacheHome;
+			}
+		});
+
+		it("returns null for an existing writable directory", async () => {
+			const { fallbackModelCacheDir } =
+				await import("../../../src/lib/embed-provider.js");
+			expect(fallbackModelCacheDir(makeTmpDir())).toBeNull();
+		});
+
+		it("returns null for a missing directory under a writable parent", async () => {
+			const { fallbackModelCacheDir } =
+				await import("../../../src/lib/embed-provider.js");
+			const dir = path.join(makeTmpDir(), "missing", ".cache");
+			expect(fallbackModelCacheDir(dir)).toBeNull();
+		});
+
+		it.skipIf(isRoot)(
+			"returns the fallback for an existing read-only directory",
+			async () => {
+				const { fallbackModelCacheDir } =
+					await import("../../../src/lib/embed-provider.js");
+				const expected = setCacheHome();
+				expect(fallbackModelCacheDir(makeTmpDir(0o555))).toBe(expected);
+			},
+		);
+
+		it.skipIf(isRoot)(
+			"returns the fallback for a missing directory under a read-only parent",
+			async () => {
+				const { fallbackModelCacheDir } =
+					await import("../../../src/lib/embed-provider.js");
+				const expected = setCacheHome();
+				const dir = path.join(makeTmpDir(0o555), ".cache");
+				expect(fallbackModelCacheDir(dir)).toBe(expected);
+			},
+		);
+
+		it("puts the fallback beside AI_CORTEX_CACHE_HOME when it is set", async () => {
+			const { fallbackModelCacheDir } =
+				await import("../../../src/lib/embed-provider.js");
+			process.env.AI_CORTEX_CACHE_HOME = path.join(
+				os.tmpdir(),
+				"ai-cortex-home",
+				"v1",
+			);
+			// A file path can never be written as a directory, so the
+			// fallback is chosen regardless of the user's permissions.
+			const file = path.join(makeTmpDir(), "not-a-dir");
+			fs.writeFileSync(file, "");
+			expect(fallbackModelCacheDir(file)).toBe(
+				path.join(os.tmpdir(), "ai-cortex-home", "models"),
+			);
+		});
+
+		it("uses ~/.cache/ai-cortex/models when AI_CORTEX_CACHE_HOME is unset", async () => {
+			const { fallbackModelCacheDir } =
+				await import("../../../src/lib/embed-provider.js");
+			delete process.env.AI_CORTEX_CACHE_HOME;
+			const file = path.join(makeTmpDir(), "not-a-dir");
+			fs.writeFileSync(file, "");
+			const result = fallbackModelCacheDir(file);
+			expect(result).toBe(
+				path.join(os.homedir(), ".cache", "ai-cortex", "models"),
+			);
+			expect(result!.endsWith(path.join(".cache", "ai-cortex", "models"))).toBe(
+				true,
+			);
+		});
+
+		type Loader = "getProvider" | "getPooledProvider";
+		const loaders: Loader[] = ["getProvider", "getPooledProvider"];
+
+		async function loadWith(loader: Loader, cacheDir: string) {
+			const transformers = await import("@huggingface/transformers");
+			(transformers.pipeline as ReturnType<typeof vi.fn>).mockResolvedValue(
+				vi.fn(),
+			);
+			let value: string | null = cacheDir;
+			const sets: (string | null)[] = [];
+			Object.defineProperty(transformers.env, "cacheDir", {
+				configurable: true,
+				get: () => value,
+				set: (v: string | null) => {
+					sets.push(v);
+					value = v;
+				},
+			});
+			const mod = await import("../../../src/lib/embed-provider.js");
+			if (loader === "getProvider") await mod.getProvider();
+			else await mod.getPooledProvider("Xenova/gte-small");
+			return { value: () => value, sets };
+		}
+
+		for (const loader of loaders) {
+			it.skipIf(isRoot)(
+				`${loader} switches env.cacheDir to the fallback when the default is read-only`,
+				async () => {
+					const expected = setCacheHome();
+					const result = await loadWith(loader, makeTmpDir(0o555));
+					expect(result.value()).toBe(expected);
+					expect(result.sets).toEqual([expected]);
+				},
+			);
+
+			it(`${loader} leaves env.cacheDir untouched when the default is writable`, async () => {
+				setCacheHome();
+				const writable = makeTmpDir();
+				const result = await loadWith(loader, writable);
+				expect(result.value()).toBe(writable);
+				expect(result.sets).toEqual([]);
+			});
+		}
 	});
 
 	it("wraps inference failure in EmbeddingInferenceError", async () => {

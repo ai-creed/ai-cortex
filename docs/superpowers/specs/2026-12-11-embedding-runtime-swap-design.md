@@ -72,6 +72,15 @@ package and pass `{ dtype: "q8" }` instead of `{ quantized: true }`. Nothing
 else in the embedding path changes: `getProvider()` keeps taking the first 384
 values and normalizing them, and `getPooledProvider()` keeps mean pooling.
 
+**Model cache fallback (builder's call, added after the final review).** The
+new package fails to load a model when its cache folder inside the install
+cannot be written, where the old package only warned. A global install owned
+by root would lose the memory layer. So both loaders check the default cache
+folder first, and when it is not writable they set the cache folder to
+`~/.cache/ai-cortex/models/`. A writable install behaves exactly as described
+above. This is the one exception to "nothing else in the embedding path
+changes". The operator has not seen it.
+
 **Model names stay the same.** `MODEL_NAME` and `LIBRARY_EMBED_MODEL` must not
 change. `readVectorIndex` returns null when the name differs, and
 `upsertMemoryVector` then writes an index holding only the new memory, which

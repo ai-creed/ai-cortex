@@ -1,4 +1,7 @@
 // src/lib/embed-provider.ts
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { EmbeddingInferenceError, ModelLoadError } from "./models.js";
 
 export const MODEL_NAME = "Xenova/all-MiniLM-L6-v2";
@@ -22,6 +25,55 @@ export function modelLoadFailureMessage(
 	return `${base}${msg}`;
 }
 
+function isWritableDir(dir: string): boolean {
+	try {
+		if (!fs.statSync(dir).isDirectory()) return false;
+		fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+// The library can create `dir` itself when it exists and is writable, or when
+// its nearest existing ancestor is writable.
+function canCreateOrWrite(dir: string): boolean {
+	let current = path.resolve(dir);
+	for (;;) {
+		try {
+			fs.statSync(current);
+			return isWritableDir(current);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false;
+		}
+		const parent = path.dirname(current);
+		if (parent === current) return false;
+		current = parent;
+	}
+}
+
+// @huggingface/transformers fails to load a model when its cache folder cannot
+// be written (the default sits inside the installed package, so a root-owned
+// global install breaks). Returns the ai-cortex model folder in that case,
+// otherwise null. Never throws.
+export function fallbackModelCacheDir(defaultDir: string): string | null {
+	try {
+		if (canCreateOrWrite(defaultDir)) return null;
+	} catch {
+		// Treat any unexpected error as not writable.
+	}
+	const cacheHome = process.env.AI_CORTEX_CACHE_HOME;
+	return cacheHome
+		? path.resolve(cacheHome, "..", "models")
+		: path.join(os.homedir(), ".cache", "ai-cortex", "models");
+}
+
+function applyModelCacheFallback(env: { cacheDir: string | null }): void {
+	if (typeof env.cacheDir !== "string") return;
+	const fallback = fallbackModelCacheDir(env.cacheDir);
+	if (fallback !== null) env.cacheDir = fallback;
+}
+
 let providerPromise: Promise<EmbedProvider> | null = null;
 
 export async function getProvider(): Promise<EmbedProvider> {
@@ -35,6 +87,7 @@ async function _loadProvider(): Promise<EmbedProvider> {
 		const { pipeline, env } = await import("@huggingface/transformers");
 		env.allowLocalModels = false;
 		env.useBrowserCache = false;
+		applyModelCacheFallback(env);
 		pipe = (await pipeline("feature-extraction", MODEL_NAME, {
 			dtype: "q8",
 		})) as typeof pipe;
@@ -106,6 +159,7 @@ async function _loadPooledProvider(modelName: string): Promise<EmbedProvider> {
 		const { pipeline, env } = await import("@huggingface/transformers");
 		env.allowLocalModels = false;
 		env.useBrowserCache = false;
+		applyModelCacheFallback(env);
 		pipe = (await pipeline("feature-extraction", modelName, {
 			dtype: "q8",
 		})) as typeof pipe;
