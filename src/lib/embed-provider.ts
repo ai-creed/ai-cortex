@@ -56,6 +56,9 @@ function canCreateOrWrite(dir: string): boolean {
 // be written (the default sits inside the installed package, so a root-owned
 // global install breaks). Returns the ai-cortex model folder in that case,
 // otherwise null. Never throws.
+//
+// AI_CORTEX_CACHE_HOME can name any folder (`/tmp`, a folder in a repo), so
+// the fallback stays inside it; its parent may be unwritable or not ours.
 export function fallbackModelCacheDir(defaultDir: string): string | null {
 	try {
 		if (canCreateOrWrite(defaultDir)) return null;
@@ -64,7 +67,7 @@ export function fallbackModelCacheDir(defaultDir: string): string | null {
 	}
 	const cacheHome = process.env.AI_CORTEX_CACHE_HOME;
 	return cacheHome
-		? path.resolve(cacheHome, "..", "models")
+		? path.resolve(cacheHome, "models")
 		: path.join(os.homedir(), ".cache", "ai-cortex", "models");
 }
 

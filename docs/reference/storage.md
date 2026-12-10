@@ -202,7 +202,7 @@ Two models can be stored there:
 
 Because the models live inside the installed package, they download again after every upgrade or reinstall of ai-cortex, since each upgrade replaces the package folder.
 
-When the folder inside the install cannot be written (for example a global install owned by root), ai-cortex stores models in `~/.cache/ai-cortex/models/` instead. If `AI_CORTEX_CACHE_HOME` is set, that folder is `models/` next to the cache root it names. Models in this folder are kept across upgrades. This fallback has not been tested with a real root-owned global install.
+When the folder inside the install cannot be written (for example a global install owned by root), ai-cortex stores models in `~/.cache/ai-cortex/models/` instead. If `AI_CORTEX_CACHE_HOME` is set, that folder is `models/` inside the folder it names. Models in this folder are kept across upgrades. This fallback has not been tested with a real root-owned global install.
 
 ## Clearing Data
 
@@ -212,7 +212,7 @@ Clear all ai-cortex state:
 rm -rf ~/.cache/ai-cortex/
 ```
 
-Downloaded models are not part of this cache. They are removed when you uninstall ai-cortex. To force a fresh download, delete the `.cache` folder inside the installed `@huggingface/transformers` package. For a global npm install:
+Normally, downloaded models are not part of this cache and are removed when you uninstall ai-cortex. To force a fresh download, delete the `.cache` folder inside the installed `@huggingface/transformers` package. For a global npm install:
 
 ```bash
 rm -rf "$(npm root -g)/ai-cortex/node_modules/@huggingface/transformers/.cache"

@@ -261,7 +261,7 @@ describe("embed-provider", () => {
 
 		function setCacheHome(): string {
 			const home = makeTmpDir();
-			process.env.AI_CORTEX_CACHE_HOME = path.join(home, "v1");
+			process.env.AI_CORTEX_CACHE_HOME = home;
 			return path.join(home, "models");
 		}
 
@@ -318,22 +318,24 @@ describe("embed-provider", () => {
 			},
 		);
 
-		it("puts the fallback beside AI_CORTEX_CACHE_HOME when it is set", async () => {
-			const { fallbackModelCacheDir } =
-				await import("../../../src/lib/embed-provider.js");
-			process.env.AI_CORTEX_CACHE_HOME = path.join(
-				os.tmpdir(),
-				"ai-cortex-home",
-				"v1",
-			);
-			// A file path can never be written as a directory, so the
-			// fallback is chosen regardless of the user's permissions.
-			const file = path.join(makeTmpDir(), "not-a-dir");
-			fs.writeFileSync(file, "");
-			expect(fallbackModelCacheDir(file)).toBe(
-				path.join(os.tmpdir(), "ai-cortex-home", "models"),
-			);
-		});
+		// AI_CORTEX_CACHE_HOME may name any folder, not only one called `v1`.
+		// The fallback must stay inside it: a sibling of `/tmp` would be
+		// `/models`, which is neither writable nor part of the cache.
+		for (const leaf of ["v1", "ai-cortex-cache"]) {
+			it(`keeps the fallback inside AI_CORTEX_CACHE_HOME (${leaf})`, async () => {
+				const { fallbackModelCacheDir } =
+					await import("../../../src/lib/embed-provider.js");
+				const cacheHome = path.join(makeTmpDir(), leaf);
+				process.env.AI_CORTEX_CACHE_HOME = cacheHome;
+				// A file path can never be written as a directory, so the
+				// fallback is chosen regardless of the user's permissions.
+				const file = path.join(makeTmpDir(), "not-a-dir");
+				fs.writeFileSync(file, "");
+				expect(fallbackModelCacheDir(file)).toBe(
+					path.join(cacheHome, "models"),
+				);
+			});
+		}
 
 		it("uses ~/.cache/ai-cortex/models when AI_CORTEX_CACHE_HOME is unset", async () => {
 			const { fallbackModelCacheDir } =

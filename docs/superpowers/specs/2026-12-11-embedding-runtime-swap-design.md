@@ -77,7 +77,9 @@ new package fails to load a model when its cache folder inside the install
 cannot be written, where the old package only warned. A global install owned
 by root would lose the memory layer. So both loaders check the default cache
 folder first, and when it is not writable they set the cache folder to
-`~/.cache/ai-cortex/models/`. A writable install behaves exactly as described
+`~/.cache/ai-cortex/models/`, or to `models/` inside `AI_CORTEX_CACHE_HOME`
+when that is set. The fallback never leaves the cache folder, because the
+variable can name any path. A writable install behaves exactly as described
 above. This is the one exception to "nothing else in the embedding path
 changes". The operator has not seen it.
 
