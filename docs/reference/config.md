@@ -26,12 +26,30 @@ Target repositories are not used for ai-cortex state.
 | `AI_CORTEX_HISTORY_RAW_DAYS` | Retention window for raw history chunks. Default `30`, clamped to `0..90`. |
 | `AI_CORTEX_SESSION_ID` | Explicit current session id for harnesses or wrappers. Preferred over heuristic detection. |
 | `AI_CORTEX_SURFACE` | Set `0` to disable edit-time memory surfacing. Capture hooks are unaffected. |
+| `AI_CORTEX_PROJECT_ALIAS` | Let a separate clone use another project's memories. See [Project Alias](#project-alias). |
 
 Test-only or developer-only variables:
 
 | Variable | Purpose |
 |---|---|
 | `AI_CORTEX_SEMANTIC_INTEGRATION` | Enables semantic integration tests that download the embedding model. |
+
+### Project Alias
+
+`AI_CORTEX_PROJECT_ALIAS` is a JSON object. Each key is a clone's top-level folder, and each value is the project whose memories the clone should use:
+
+```bash
+AI_CORTEX_PROJECT_ALIAS='{"/clones/app":"/work/app"}'
+```
+
+- Both paths must be absolute.
+- The clone keeps its own code index.
+- Memory writes and captured session history from the clone go to the target project.
+- A key that does not exist or matches no folder is ignored, so check the spelling.
+- Git worktrees of the clone need their own key.
+- If the target project was last used with a version that stored memories under the project's folder name, run an ai-cortex memory tool in the project itself once before you use the clone. The clone does not move that old store into place.
+- Write the target the way you normally open it. A symlinked path, or a path in a different letter case, can name a different project store.
+- The MCP server and the hooks are separate processes. Set the variable in the environment of both. If only the MCP server has it, edit-time surfacing and history capture by the hooks still use the clone's own project, with no error.
 
 ## Memory Config Files
 

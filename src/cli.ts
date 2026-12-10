@@ -14,7 +14,11 @@ import type {
 	DeepSuggestResult,
 	SemanticSuggestResult,
 } from "./lib/suggest.js";
-import { IndexError, RepoIdentityError } from "./lib/models.js";
+import {
+	IndexError,
+	ProjectAliasError,
+	RepoIdentityError,
+} from "./lib/models.js";
 import type { RepoCache } from "./lib/models.js";
 import { assertHashedRepoKey, getCacheDbFilePath, readFreshnessMeta } from "./lib/cache-store.js";
 import { VERSION } from "./version.js";
@@ -470,6 +474,10 @@ async function resolveRepoKeyOrExit(cwd: string): Promise<string> {
 		const { resolveRepoIdentity } = await import("./lib/repo-identity.js");
 		return resolveRepoIdentity(cwd).repoKey;
 	} catch (err) {
+		if (err instanceof ProjectAliasError) {
+			process.stderr.write(`ai-cortex: ${err.message}\n`);
+			process.exit(1);
+		}
 		const msg = err instanceof Error ? err.message : String(err);
 		process.stderr.write(
 			`history: not in a git repo (${msg}). Use --repo-key to override.\n`,

@@ -1,6 +1,8 @@
 // src/lib/memory/cli/surface-hook.ts
 import path from "node:path";
 import { Readable } from "node:stream";
+import { ProjectAliasError } from "../../models.js";
+import { formatAliasHookNotice } from "../../project-alias.js";
 import { resolveRepoIdentity } from "../../repo-identity.js";
 import { openRetrieve } from "../retrieve.js";
 import { matchSurfaceMemories, type SurfacePointer } from "../surface-core.js";
@@ -104,8 +106,9 @@ function buildContext(pointers: SurfacePointer[]): string {
 /**
  * PreToolUse hook entrypoint. Reads the harness hook JSON on stdin and
  * prints an `allow` (+ optional `additionalContext`) JSON. ALWAYS resolves
- * with 0 and ALWAYS prints an allow — every failure path is silent-allow
- * (spec §8). Never blocks an edit.
+ * with 0 and ALWAYS prints an allow. Every failure path is a silent allow
+ * (spec §8), except a bad project alias, whose error is reported in
+ * `additionalContext`. Never blocks an edit.
  */
 export async function runSurfaceHook(opts: RunOpts = {}): Promise<number> {
 	const stdout = opts.stdout ?? process.stdout;
@@ -138,8 +141,14 @@ export async function runSurfaceHook(opts: RunOpts = {}): Promise<number> {
 		let worktreePath: string;
 		try {
 			({ repoKey, worktreePath } = resolveRepoIdentity(input.cwd));
-		} catch {
-			allow(stdout, { decision });
+		} catch (err) {
+			allow(stdout, {
+				decision,
+				additionalContext:
+					err instanceof ProjectAliasError
+						? formatAliasHookNotice(err)
+						: undefined,
+			});
 			return 0;
 		}
 		if (now() - start > DEADLINE_MS) {

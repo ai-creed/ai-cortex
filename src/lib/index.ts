@@ -11,7 +11,7 @@ export type {
 	FastSuggestResult,
 	DeepSuggestResult,
 } from "./suggest.js";
-export { RepoIdentityError, IndexError } from "./models.js";
+export { RepoIdentityError, ProjectAliasError, IndexError } from "./models.js";
 export type {
 	RepoCache,
 	RepoIdentity,

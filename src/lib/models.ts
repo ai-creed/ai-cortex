@@ -3,9 +3,16 @@
 export const SCHEMA_VERSION = "3.2";
 
 export class RepoIdentityError extends Error {
-	constructor(message: string) {
-		super(message);
+	constructor(message: string, options?: ErrorOptions) {
+		super(message, options);
 		this.name = "RepoIdentityError";
+	}
+}
+
+export class ProjectAliasError extends RepoIdentityError {
+	constructor(message: string, options?: ErrorOptions) {
+		super(message, options);
+		this.name = "ProjectAliasError";
 	}
 }
 
@@ -42,6 +49,7 @@ export type RepoIdentity = {
 	worktreeKey: string;
 	gitCommonDir: string;
 	worktreePath: string;
+	aliasTargetPath?: string;
 };
 
 export type PackageMeta = {

@@ -1,4 +1,6 @@
 // src/lib/memory/cli/list-workflow-rules.ts
+import { ProjectAliasError } from "../../models.js";
+import { formatAliasHookNotice } from "../../project-alias.js";
 import { resolveRepoIdentity } from "../../repo-identity.js";
 import { openMemoryIndex } from "../index.js";
 import {
@@ -18,6 +20,7 @@ export type RunListOpts = {
 	limit?: number;
 	format?: "text" | "json" | "hook";
 	stdout?: { write: (s: string) => boolean };
+	stderr?: { write: (s: string) => boolean };
 };
 
 export async function runListWorkflowRules(opts: RunListOpts): Promise<number> {
@@ -30,15 +33,18 @@ export async function runListWorkflowRules(opts: RunListOpts): Promise<number> {
 		repoKey =
 			opts.repoKey ??
 			resolveRepoIdentity(opts.cwd ?? process.cwd()).repoKey;
-	} catch {
+	} catch (err) {
+		if (err instanceof ProjectAliasError && format !== "hook") {
+			(opts.stderr ?? process.stderr).write(`ai-cortex: ${err.message}\n`);
+			return 1;
+		}
 		if (format === "hook") {
-			stdout.write(
-				JSON.stringify({
-					hookSpecificOutput: {
-						hookEventName: "SessionStart",
-					},
-				}) + "\n",
-			);
+			const hookSpecificOutput: Record<string, unknown> = {
+				hookEventName: "SessionStart",
+			};
+			if (err instanceof ProjectAliasError)
+				hookSpecificOutput.additionalContext = formatAliasHookNotice(err);
+			stdout.write(JSON.stringify({ hookSpecificOutput }) + "\n");
 		} else if (format === "json") {
 			stdout.write("[]\n");
 		} else {

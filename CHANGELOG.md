@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## Unreleased
+
+This release lets a separate clone of a repository use the memories of another project. ai-cortex identifies a project by its git folder, so a clone kept apart from your checkout, such as one a coding agent owns, had no memories at all. The new `AI_CORTEX_PROJECT_ALIAS` variable fixes that for the process that sets it.
+
+### Added
+- **`AI_CORTEX_PROJECT_ALIAS` shares memories with a clone.** The value is a JSON object that maps the clone's top-level folder to the target project's folder. Memory reads and writes from the clone go to the target project. The clone keeps its own code index, stored under the target project the way a git worktree's is. With the variable unset, nothing changes. This was chosen over a persistent alias file so that only the process that sets it is affected.
+- **A bad alias is reported, and never blocks an edit.** A malformed value or a relative path fails every project lookup in the process, because the whole value is checked first. A target that is missing or is not a git checkout, and keys that match one folder but name different projects, raise an error only when a key matches the folder in use. Every error names the variable. MCP tools return the error as a tool error and CLI commands print it and exit 1. The edit-time hook and the session-start hook still exit 0 and put the message in `additionalContext`, so the agent sees that memories are unavailable.
+
+### Known limitations
+- **A mistyped key is not reported.** A key that does not exist is ignored, because one value can list clones that are not created yet. A typo looks the same as an alias for some other folder, so check the spelling.
+- **A clone does not migrate the target project's old store.** The first memory tool or `rehydrate_project` call in a project moves a store left by an older version into place. A folder with an alias skips this step, because the migration would look for a store with the clone's name. If the target project has not been used since an older version left its store, open it once before you use the clone. Otherwise the clone does not see those memories, and if it records one first, the old store is quarantined instead of moved.
+
 ## v0.18.1 (2026-10-31)
 
 This is a security maintenance release. It clears the open Dependabot alerts that ship in the published package, plus two newer advisories in the same dependency chain. None of the advisories reach code that ai-cortex runs: the MCP server uses only the stdio transport, and embeddings use only the text pipeline. They still appear in downstream dependency scanners, which is why they are fixed in a release rather than only in the repo. There are no behavior changes.
