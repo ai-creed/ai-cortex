@@ -2,7 +2,9 @@
 
 - **Date:** 2026-12-11
 - **Repo:** ai-cortex
-- **Status:** Approved by the operator on 2026-12-11, without Intel Mac support
+- **Status:** Approved by the operator on 2026-12-11, without Intel Mac support.
+  Revised in review the same day: the Linux x64 install cost in section 5 was
+  added after that approval and the operator has not seen it.
 - **Author:** Vu Phan (with Claude)
 
 Lines marked **(my call)** were chosen by the author of this document, not by
@@ -83,13 +85,33 @@ tells Apple Silicon users to install an arm64 Node.
 **Node version (my call).** sharp 0.35 requires Node 20.9.0, so `engines`
 moves from `>=20` to `>=20.9.0`.
 
+**Linux x64 install (my call).** The new package depends on
+`onnxruntime-node` 1.30.0, whose `postinstall` script downloads CUDA and
+TensorRT libraries from nuget.org on Linux x64 when they are missing. That is
+the default, and nothing in ai-cortex's `package.json` can turn it off for
+someone who installs ai-cortex with npm. Only the installing user can, by
+setting `ONNXRUNTIME_NODE_INSTALL=skip` for the install. ai-cortex runs on the
+CPU and never loads those libraries, so skipping loses nothing.
+
+The design accepts the default and documents the opt-out. ai-cortex adds no
+install script of its own and does not patch or fork the runtime. The cost is
+in section 5.
+
+In this repository, `onnxruntime-node` stays out of pnpm's
+`onlyBuiltDependencies`, so development and the existing CI job never run that
+script or download the libraries. Those installs therefore say nothing about
+what an npm user gets. Section 6 item 7 covers that separately.
+
 **Docs.** Update the README and getting-started requirements, add the platform
 to `docs/reference/limitations.md`, and correct `docs/reference/storage.md`,
 which names `~/.cache/ai-cortex/models/` as the model location. Models are
 cached inside the installed transformers package, so they download again after
-this upgrade.
+this upgrade. The install instructions and `limitations.md` also describe the
+Linux x64 download and give the `ONNXRUNTIME_NODE_INSTALL=skip` command.
 
-## 5. Costs the operator accepted
+## 5. Costs
+
+**Accepted by the operator**
 
 - **Intel Macs lose most of the memory layer, not only semantic search.**
   `recall_memory` loads the model for every query with candidates. Recording a
@@ -99,6 +121,23 @@ this upgrade.
 - **Larger install.** The ONNX runtime packages grow from about 158 MB to 427
   MB on disk.
 - **One model download** after upgrading, which needs network access.
+
+**Added in review, not yet seen by the operator (my call)**
+
+- **Linux x64 installs download GPU libraries they do not use.** A default
+  `npm install ai-cortex` on Linux x64 fetches a 236 MB package from nuget.org
+  and keeps 273 MB of CUDA and TensorRT libraries from it. This is on top of
+  the install size above, which was measured on macOS.
+- **Linux x64 installs fail when nuget.org is unreachable.** The script does
+  not catch a failed download, and the runtime is a required dependency, so
+  the whole install fails. Offline and firewalled machines must set
+  `ONNXRUNTIME_NODE_INSTALL=skip`. The old runtime, `onnxruntime-node` 1.14.0,
+  had no install script and was an optional dependency, so this failure is
+  new.
+
+Both points come from reading the published 1.30.0 install script and the
+NuGet package listing. Neither was run on Linux. Other platforms have nothing
+to download.
 
 ## 6. Testing
 
@@ -115,13 +154,28 @@ Write the failing tests first.
    the number of stored vectors grows by one and the old ones are unchanged.
 6. Manual: install the `npm pack` tarball in an empty directory, run one
    semantic query, and confirm `npm audit` lists neither sharp nor protobufjs.
-7. CI covers Linux x64. Check that the runtime's install script does not fail
-   or download GPU files there. Windows is not tested.
+7. A new CI job on `ubuntu-latest` (x64) checks the install an npm user gets.
+   The existing job cannot, because pnpm skips the runtime's install script.
+   The job builds, runs `npm pack`, and installs the tarball with npm into
+   two empty directories:
+   - **Default settings.** The install succeeds, the three downloaded files
+     (`libonnxruntime_providers_cuda.so`, `libonnxruntime_providers_shared.so`
+     and `libonnxruntime_providers_tensorrt.so`) exist under
+     `node_modules/onnxruntime-node/bin/napi-v6/linux/x64/`, one semantic
+     query succeeds, and `npm audit` lists neither sharp nor protobufjs. The
+     file check proves the script ran, so the job cannot pass by skipping it.
+   - **With `ONNXRUNTIME_NODE_INSTALL=skip`.** The install succeeds, those
+     three files are absent, and one semantic query succeeds. This proves the
+     documented opt-out works and that ai-cortex does not need the files.
+
+   The job downloads 236 MB per run. The install failure without network
+   access is not tested. Windows is not tested.
 
 ## 7. Release
 
 Ships as v0.20.0, because it drops a platform **(my call)**. The changelog
-leads with the Intel Mac change and the larger install.
+leads with the Intel Mac change and the larger install, including the Linux
+x64 download and how to skip it.
 
 ## 8. Left to the builder
 
