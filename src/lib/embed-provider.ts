@@ -8,7 +8,21 @@ export type EmbedProvider = {
 	embed(texts: string[]): Promise<Float32Array[]>;
 };
 
-let providerPromise: Promise<EmbedProvider> | null = null;
+export function modelLoadFailureMessage(
+	modelName: string,
+	err: unknown,
+	platform: string = process.platform,
+	arch: string = process.arch,
+): string {
+	const msg = err instanceof Error ? err.message : String(err);
+	const base = `failed to load embedding model ${modelName}: `;
+	if (platform === "darwin" && arch === "x64") {
+		return `${base}Intel Macs (darwin x64) are not supported from ai-cortex 0.20.0. The last release line that supports them is 0.19.x (npm install -g ai-cortex@0.19). On an Apple Silicon Mac, this means Node.js is an x64 build running under Rosetta: install an arm64 build of Node.js. Original error: ${msg}`;
+	}
+	return `${base}${msg}`;
+}
+
+let providerPromise:Promise<EmbedProvider> | null = null;
 
 export async function getProvider(): Promise<EmbedProvider> {
 	if (!providerPromise) providerPromise = _loadProvider();
@@ -25,9 +39,7 @@ async function _loadProvider(): Promise<EmbedProvider> {
 			dtype: "q8",
 		})) as typeof pipe;
 	} catch (err) {
-		throw new ModelLoadError(
-			`failed to load embedding model ${MODEL_NAME}: ${err instanceof Error ? err.message : String(err)}`,
-		);
+		throw new ModelLoadError(modelLoadFailureMessage(MODEL_NAME, err));
 	}
 
 	return {
@@ -98,9 +110,7 @@ async function _loadPooledProvider(modelName: string): Promise<EmbedProvider> {
 			dtype: "q8",
 		})) as typeof pipe;
 	} catch (err) {
-		throw new ModelLoadError(
-			`failed to load embedding model ${modelName}: ${err instanceof Error ? err.message : String(err)}`,
-		);
+		throw new ModelLoadError(modelLoadFailureMessage(modelName, err));
 	}
 	return {
 		async embed(texts: string[]): Promise<Float32Array[]> {

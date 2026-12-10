@@ -113,6 +113,117 @@ describe("embed-provider", () => {
 		await expect(getProvider()).rejects.toThrow(FreshModelLoadError);
 	});
 
+	describe("modelLoadFailureMessage", () => {
+		it("other platforms keep the current message", async () => {
+			const { modelLoadFailureMessage } =
+				await import("../../../src/lib/embed-provider.js");
+			for (const [platform, arch] of [
+				["linux", "x64"],
+				["darwin", "arm64"],
+				["win32", "x64"],
+			] as const) {
+				expect(
+					modelLoadFailureMessage("m", new Error("boom"), platform, arch),
+				).toBe("failed to load embedding model m: boom");
+			}
+		});
+
+		it("darwin x64 gets the Intel Mac message", async () => {
+			const { modelLoadFailureMessage } =
+				await import("../../../src/lib/embed-provider.js");
+			const msg = modelLoadFailureMessage(
+				"m",
+				new Error("boom"),
+				"darwin",
+				"x64",
+			);
+			expect(msg).toContain("failed to load embedding model m");
+			expect(msg).toContain("Intel Macs");
+			expect(msg).toContain("not supported");
+			expect(msg).toContain("0.19.x");
+		});
+
+		it("intel message tells Apple Silicon users to install arm64 Node", async () => {
+			const { modelLoadFailureMessage } =
+				await import("../../../src/lib/embed-provider.js");
+			const msg = modelLoadFailureMessage(
+				"m",
+				new Error("boom"),
+				"darwin",
+				"x64",
+			);
+			expect(msg).toContain("Apple Silicon");
+			expect(msg).toContain("arm64");
+		});
+
+		it("intel message keeps the original error text", async () => {
+			const { modelLoadFailureMessage } =
+				await import("../../../src/lib/embed-provider.js");
+			expect(
+				modelLoadFailureMessage("m", new Error("fetch failed"), "darwin", "x64"),
+			).toContain("fetch failed");
+		});
+
+		it("non-Error failures are stringified", async () => {
+			const { modelLoadFailureMessage } =
+				await import("../../../src/lib/embed-provider.js");
+			expect(modelLoadFailureMessage("m", "plain", "linux", "x64")).toBe(
+				"failed to load embedding model m: plain",
+			);
+			expect(modelLoadFailureMessage("m", "plain", "darwin", "x64")).toContain(
+				"plain",
+			);
+		});
+	});
+
+	describe("on darwin x64", () => {
+		const platformDesc = Object.getOwnPropertyDescriptor(process, "platform")!;
+		const archDesc = Object.getOwnPropertyDescriptor(process, "arch")!;
+
+		beforeEach(() => {
+			Object.defineProperty(process, "platform", {
+				value: "darwin",
+				configurable: true,
+			});
+			Object.defineProperty(process, "arch", {
+				value: "x64",
+				configurable: true,
+			});
+		});
+
+		afterEach(() => {
+			Object.defineProperty(process, "platform", platformDesc);
+			Object.defineProperty(process, "arch", archDesc);
+		});
+
+		it("getProvider reports the Intel Mac message on darwin x64", async () => {
+			const { pipeline } = await import("@huggingface/transformers");
+			(pipeline as ReturnType<typeof vi.fn>).mockRejectedValue(
+				new Error("boom"),
+			);
+			const { getProvider } = await import("../../../src/lib/embed-provider.js");
+			const { ModelLoadError: FreshModelLoadError } =
+				await import("../../../src/lib/models.js");
+			const result = getProvider();
+			await expect(result).rejects.toThrow(FreshModelLoadError);
+			await expect(result).rejects.toThrow(/Intel Macs/);
+		});
+
+		it("getPooledProvider reports the Intel Mac message on darwin x64", async () => {
+			const { pipeline } = await import("@huggingface/transformers");
+			(pipeline as ReturnType<typeof vi.fn>).mockRejectedValue(
+				new Error("boom"),
+			);
+			const { getPooledProvider } =
+				await import("../../../src/lib/embed-provider.js");
+			const { ModelLoadError: FreshModelLoadError } =
+				await import("../../../src/lib/models.js");
+			const result = getPooledProvider("Xenova/gte-small");
+			await expect(result).rejects.toThrow(FreshModelLoadError);
+			await expect(result).rejects.toThrow(/Intel Macs/);
+		});
+	});
+
 	it("wraps inference failure in EmbeddingInferenceError", async () => {
 		const { pipeline } = await import("@huggingface/transformers");
 		const mockEmbed = vi
