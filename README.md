@@ -64,7 +64,7 @@ The system stores, indexes, retrieves, and surfaces developer-controlled project
 
 ## Quick Start
 
-Requires Node.js 20.9 or newer and a git repository to analyze. Intel Macs (x64) are not supported from 0.20.0; 0.19.x is the last line that supports them.
+Requires Node.js 20.9 or newer and a git repository to analyze. Intel Macs (x64) are not supported from 0.20.0; 0.19.x is the last line that supports them: `npm install -g ai-cortex@0.19`. An Apple Silicon Mac running an x64 Node.js under Rosetta is treated as Intel and needs an arm64 build of Node.js.
 
 ```bash
 npm install -g ai-cortex

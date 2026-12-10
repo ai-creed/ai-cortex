@@ -2,14 +2,14 @@
 
 Use this page when you need to know where ai-cortex stores data, what is canonical, and what can be rebuilt.
 
-The short version: ai-cortex stores project knowledge outside target repositories under `~/.cache/ai-cortex/`.
+The short version: ai-cortex stores project knowledge outside target repositories under `~/.cache/ai-cortex/`. Downloaded embedding models are the exception (see [Local Models](#local-models)).
 
 ## Storage Contract
 
 ai-cortex follows three storage rules:
 
 - Target repositories are read, not modified.
-- Tool-owned state lives under `~/.cache/ai-cortex/`.
+- Tool-owned state lives under `~/.cache/ai-cortex/`. Downloaded embedding models are the exception: the embedding runtime caches them inside the install (see Local Models).
 - Memory markdown records are canonical; indexes and vectors are derived.
 
 The explicit exception is agent hook installation. Commands such as `ai-cortex history install-hooks` can modify user-level agent configuration files such as `~/.claude/settings.json` and `~/.codex/config.toml`. Those files are not inside the target repository, and the installer creates backups.
@@ -185,17 +185,20 @@ ai-cortex memory reconcile --report
 
 ## Local Models
 
-Some features use local embedding models. The first semantic call downloads the model files, about 23 MB. They are not stored under `~/.cache/ai-cortex/`. The embedding runtime, `@huggingface/transformers`, caches them in a `.cache/` folder inside its own installed package:
+Some features use local embedding models. They are downloaded on first use and are not stored under `~/.cache/ai-cortex/`. The embedding runtime, `@huggingface/transformers`, caches them in a `.cache/` folder inside its own installed package. For example, the semantic ranking model file is at:
 
 ```text
 <ai-cortex install>/node_modules/@huggingface/transformers/.cache/Xenova/all-MiniLM-L6-v2/onnx/model_quantized.onnx
 ```
 
-For a global install, `<ai-cortex install>` is under the folder printed by `npm root -g`. The exact folder depends on your npm setup, so search that folder for `@huggingface/transformers` if the path does not match.
+For a global npm install, `<ai-cortex install>` is `$(npm root -g)/ai-cortex`. The exact folder depends on your npm setup, so look for `@huggingface/transformers` under `$(npm root -g)` if the path does not match.
 
-The default semantic ranker uses `Xenova/all-MiniLM-L6-v2`.
+Two models can be stored there:
 
-Because the models live inside the installed package, they download again after upgrading to 0.20.0 and after any reinstall of ai-cortex.
+- `Xenova/all-MiniLM-L6-v2`: the default semantic ranker, also used for memory. About 23 MB.
+- `Xenova/gte-small`: used for library search.
+
+Because the models live inside the installed package, they download again after every upgrade or reinstall of ai-cortex, since each upgrade replaces the package folder.
 
 ## Clearing Data
 
@@ -205,7 +208,13 @@ Clear all ai-cortex state:
 rm -rf ~/.cache/ai-cortex/
 ```
 
-Downloaded models are not part of this cache. They are removed when you uninstall ai-cortex. To force a fresh download, reinstall ai-cortex.
+Downloaded models are not part of this cache. They are removed when you uninstall ai-cortex. To force a fresh download, delete the `.cache` folder inside the installed `@huggingface/transformers` package. For a global npm install:
+
+```bash
+rm -rf "$(npm root -g)/ai-cortex/node_modules/@huggingface/transformers/.cache"
+```
+
+The path differs for other install methods. The next semantic call downloads the model again.
 
 For normal use, prefer targeted commands over deleting the cache:
 

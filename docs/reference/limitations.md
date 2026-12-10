@@ -16,7 +16,7 @@ On Linux x64, `npm install` runs an install script from `onnxruntime-node` that 
 
 - 236 MB is downloaded and 273 MB is kept on disk.
 - If nuget.org cannot be reached, the whole install fails. This affects offline and firewalled machines.
-- These figures come from reading the runtime's published install script. They have not been run on Linux.
+- These figures come from reading the runtime's published install script. The install has not been run on Linux.
 
 To skip the download:
 
