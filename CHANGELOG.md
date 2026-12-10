@@ -31,7 +31,7 @@ This is a security maintenance release. It clears the open Dependabot alerts tha
 - **js-yaml raised to 4.3.2.** Memory frontmatter goes through `yaml.load`, and two advisories allowed crafted YAML to burn CPU through merge keys and `!!omap`. 4.3.2 bounds both.
 
 ### Fixed
-- **Patched transitive runtime dependencies through pnpm overrides.** fast-uri 3.1.9, hono 4.13.11, ip-address 10.7.1, proxy-addr 2.0.8, qs 6.16.0, body-parser 2.4.0, and @hono/node-server 2.1.3 all come in through the MCP SDK's HTTP stack. sharp 0.35.5 comes in through `@xenova/transformers`, which pins an older line, so the override is what keeps the patched native build.
+- **Patched transitive runtime dependencies through pnpm overrides.** fast-uri 3.1.9, hono 4.13.11, ip-address 10.7.1, proxy-addr 2.0.8, qs 6.16.0, body-parser 2.4.0, and @hono/node-server 2.1.3 all come in through the MCP SDK's HTTP stack. sharp 0.35.5 comes in through `@xenova/transformers`, which pins an older line. **Correction (2026-12-11):** pnpm overrides apply only inside this repository, and npm ignores them when ai-cortex is installed as a package. A fresh install still gets sharp 0.32.6 and protobufjs 6.11.6, both of which have open advisories, until `@xenova/transformers` is replaced.
 - **Patched development dependencies.** vite 7.3.7, source-map-js 1.2.2, brace-expansion 1.1.21 and 5.0.12, and @humanfs/node 0.16.8 are now forced through overrides. These are only used by tests and lint and are not published.
 
 ### Known limitations
