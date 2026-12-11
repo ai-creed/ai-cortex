@@ -3,8 +3,9 @@
 - **Date:** 2026-12-11
 - **Repo:** ai-cortex
 - **Status:** Approved by the operator on 2026-12-11, without Intel Mac support.
-  Revised in review the same day: the Linux x64 install cost in section 5 was
-  added after that approval and the operator has not seen it.
+  Revised the same day: the Linux x64 install cost in section 5 was added after
+  that approval. After a CI install failed on it, the operator chose to make
+  `ONNXRUNTIME_NODE_INSTALL=skip` part of the standard Linux x64 command.
 - **Author:** Vu Phan (with Claude)
 
 Lines marked **(my call)** were chosen by the author of this document, not by
@@ -81,7 +82,7 @@ folder first, and when it is not writable they set the cache folder to
 when that is set. The fallback never leaves the cache folder, because the
 variable can name any path. A writable install behaves exactly as described
 above. This is the one exception to "nothing else in the embedding path
-changes". The operator has not seen it.
+changes". It was reported to the operator after the build.
 
 **Model names stay the same.** `MODEL_NAME` and `LIBRARY_EMBED_MODEL` must not
 change. `readVectorIndex` returns null when the name differs, and
@@ -104,7 +105,8 @@ someone who installs ai-cortex with npm. Only the installing user can, by
 setting `ONNXRUNTIME_NODE_INSTALL=skip` for the install. ai-cortex runs on the
 CPU and never loads those libraries, so skipping loses nothing.
 
-The design accepts the default and documents the opt-out. ai-cortex adds no
+The design accepts that the default exists and makes the opt-out the standard
+install command for Linux x64 in the README and getting-started guide. ai-cortex adds no
 install script of its own and does not patch or fork the runtime. The cost is
 in section 5.
 
@@ -133,22 +135,24 @@ Linux x64 download and give the `ONNXRUNTIME_NODE_INSTALL=skip` command.
   MB on disk.
 - **One model download** after upgrading, which needs network access.
 
-**Added in review, not yet seen by the operator (my call)**
+**Added in review**
 
 - **Linux x64 installs download GPU libraries they do not use.** A default
   `npm install ai-cortex` on Linux x64 fetches a 236 MB package from nuget.org
   and keeps 273 MB of CUDA and TensorRT libraries from it. This is on top of
   the install size above, which was measured on macOS.
-- **Linux x64 installs fail when nuget.org is unreachable.** The script does
-  not catch a failed download, and the runtime is a required dependency, so
-  the whole install fails. Offline and firewalled machines must set
+- **Linux x64 installs fail when the connection to nuget.org fails.** The
+  script does not catch or retry a failed download, and the runtime is a
+  required dependency, so the whole install fails. A brief network problem is
+  enough. Offline and firewalled machines must set
   `ONNXRUNTIME_NODE_INSTALL=skip`. The old runtime, `onnxruntime-node` 1.14.0,
   had no install script and was an optional dependency, so this failure is
   new.
 
-Both points come from reading the published 1.30.0 install script and the
-NuGet package listing. Neither was run on Linux. Other platforms have nothing
-to download.
+The sizes come from the published 1.30.0 install script and the NuGet package
+listing. The failure was seen in CI on Linux x64: the first default install
+timed out connecting to nuget.org, and an unchanged rerun passed. Other
+platforms have nothing to download.
 
 ## 6. Testing
 
@@ -179,8 +183,11 @@ Write the failing tests first.
      three files are absent, and one semantic query succeeds. This proves the
      documented opt-out works and that ai-cortex does not need the files.
 
-   The job downloads 236 MB per run. The install failure without network
-   access is not tested. Windows is not tested.
+   The default install is tried up to three times, but only when the runtime's
+   script fails on a connection error, so a network problem does not block
+   unrelated pull requests. Each failed try is logged as a warning.
+
+   The default run downloads 236 MB. Windows is not tested.
 
 ## 7. Release
 

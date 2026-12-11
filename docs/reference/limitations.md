@@ -19,10 +19,10 @@ The runtime's Apple Silicon binaries are built for macOS 14.0 or newer. Older ma
 On Linux x64, `npm install` runs an install script from `onnxruntime-node` that downloads GPU libraries (CUDA and TensorRT) from nuget.org. ai-cortex runs on the CPU and does not use them.
 
 - 236 MB is downloaded and 273 MB is kept on disk.
-- If nuget.org cannot be reached, the whole install fails. This affects offline and firewalled machines.
-- These figures come from reading the runtime's published install script. The install has not been run on Linux.
+- If the connection to nuget.org fails, the whole install fails. The script does not retry, so a brief network problem is enough. Offline and firewalled machines fail every time.
+- In CI on Linux x64, one default install failed with a connection timeout and an unchanged rerun passed. That is too few runs to say how often it happens.
 
-To skip the download:
+Use this command on Linux x64. It skips the download, and semantic search was checked with it in CI:
 
 ```bash
 ONNXRUNTIME_NODE_INSTALL=skip npm install -g ai-cortex
