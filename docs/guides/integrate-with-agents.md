@@ -25,6 +25,8 @@ npm install -g ai-cortex
 ai-cortex --version
 ```
 
+On Linux x64, use `ONNXRUNTIME_NODE_INSTALL=skip npm install -g ai-cortex` instead. It skips a download of GPU libraries that ai-cortex does not use.
+
 ### Claude Code
 
 Register ai-cortex once at user scope:

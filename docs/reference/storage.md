@@ -2,14 +2,14 @@
 
 Use this page when you need to know where ai-cortex stores data, what is canonical, and what can be rebuilt.
 
-The short version: ai-cortex stores project knowledge outside target repositories under `~/.cache/ai-cortex/`.
+The short version: ai-cortex stores project knowledge outside target repositories under `~/.cache/ai-cortex/`. Downloaded embedding models are the exception (see [Local Models](#local-models)).
 
 ## Storage Contract
 
 ai-cortex follows three storage rules:
 
 - Target repositories are read, not modified.
-- Tool-owned state lives under `~/.cache/ai-cortex/`.
+- Tool-owned state lives under `~/.cache/ai-cortex/`. Downloaded embedding models are the exception: the embedding runtime caches them inside the install, unless that folder is not writable (see Local Models).
 - Memory markdown records are canonical; indexes and vectors are derived.
 
 The explicit exception is agent hook installation. Commands such as `ai-cortex history install-hooks` can modify user-level agent configuration files such as `~/.claude/settings.json` and `~/.codex/config.toml`. Those files are not inside the target repository, and the installer creates backups.
@@ -83,7 +83,7 @@ Important directories:
 | `memory/trash/` | Soft-deleted memories |
 | `memory/index.sqlite` | Derived memory index, FTS, audit, and lookup data |
 | `global/memory/` | Cross-project memory store |
-| `models/` | Downloaded local embedding models |
+| `models/` | Downloaded embedding models, used only when the install folder is not writable |
 
 ## Repository Identity
 
@@ -187,13 +187,22 @@ ai-cortex memory reconcile --report
 
 ## Local Models
 
-Some features use local embedding models. The first semantic call can download model files under:
+Some features use local embedding models. They are downloaded on first use and are normally not stored under `~/.cache/ai-cortex/`. The embedding runtime, `@huggingface/transformers`, caches them in a `.cache/` folder inside its own installed package. For example, the semantic ranking model file is at:
 
 ```text
-~/.cache/ai-cortex/models/
+<ai-cortex install>/node_modules/@huggingface/transformers/.cache/Xenova/all-MiniLM-L6-v2/onnx/model_quantized.onnx
 ```
 
-The default semantic ranker uses `Xenova/all-MiniLM-L6-v2`.
+For a global npm install, `<ai-cortex install>` is `$(npm root -g)/ai-cortex`. The exact folder depends on your npm setup, so look for `@huggingface/transformers` under `$(npm root -g)` if the path does not match.
+
+Two models can be stored there:
+
+- `Xenova/all-MiniLM-L6-v2`: the default semantic ranker, also used for memory. About 23 MB.
+- `Xenova/gte-small`: used for library search.
+
+Because the models live inside the installed package, they download again after every upgrade or reinstall of ai-cortex, since each upgrade replaces the package folder.
+
+When the folder inside the install cannot be written (for example a global install owned by root), ai-cortex stores models in `~/.cache/ai-cortex/models/` instead. If `AI_CORTEX_CACHE_HOME` is set, that folder is `models/` inside the folder it names. Models in this folder are kept across upgrades. This fallback has not been tested with a real root-owned global install.
 
 ## Clearing Data
 
@@ -203,11 +212,13 @@ Clear all ai-cortex state:
 rm -rf ~/.cache/ai-cortex/
 ```
 
-Clear only downloaded models:
+Normally, downloaded models are not part of this cache and are removed when you uninstall ai-cortex. To force a fresh download, delete the `.cache` folder inside the installed `@huggingface/transformers` package. For a global npm install:
 
 ```bash
-rm -rf ~/.cache/ai-cortex/models/
+rm -rf "$(npm root -g)/ai-cortex/node_modules/@huggingface/transformers/.cache"
 ```
+
+The path differs for other install methods. If the install folder is not writable, the models are in `~/.cache/ai-cortex/models/` instead, and `rm -rf ~/.cache/ai-cortex/` above removes them too. To clear only the models there, delete that folder. The next semantic call downloads the model again.
 
 For normal use, prefer targeted commands over deleting the cache:
 

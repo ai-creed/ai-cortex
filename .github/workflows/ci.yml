@@ -23,4 +23,34 @@ jobs:
 
       - run: pnpm build
 
+      - name: Warm the embedding model cache
+        run: node -e "import('./dist/src/lib/embed-provider.js').then((m) => m.getProvider()).then((p) => p.embed(['warm']))"
+
       - run: pnpm test
+
+  consumer-install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm build
+
+      - name: Pack
+        run: |
+          mkdir "$RUNNER_TEMP/pack"
+          npm pack --pack-destination "$RUNNER_TEMP/pack"
+
+      - name: npm install with default settings
+        run: bash scripts/consumer-install-check.sh "$RUNNER_TEMP"/pack/ai-cortex-*.tgz default "$GITHUB_WORKSPACE"
+
+      - name: npm install with ONNXRUNTIME_NODE_INSTALL=skip
+        run: bash scripts/consumer-install-check.sh "$RUNNER_TEMP"/pack/ai-cortex-*.tgz skip "$GITHUB_WORKSPACE"

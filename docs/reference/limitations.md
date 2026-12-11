@@ -4,6 +4,32 @@ Use this page to understand where ai-cortex is intentionally bounded or incomple
 
 ai-cortex is designed as a local project knowledge substrate for coding agents. It is not a general code intelligence platform, hosted memory service, or autonomous assistant.
 
+## Platforms
+
+Intel Macs (darwin x64) are not supported from ai-cortex 0.20.0. 0.19.x is the last line that supports them.
+
+The embedding runtime has no Intel Mac build, so the model fails to load there. This affects more than semantic search. `recall_memory` fails for any query with candidates. Recording a memory writes it and then reports an error. History capture with embedding fails before the session record is saved. This follows from the code and has not been run on an Intel Mac. The error message begins `failed to load embedding model ...: Intel Macs (darwin x64) are not supported from ai-cortex 0.20.0.`
+
+Intel Mac users who stay on 0.19.x will keep being told to upgrade, because the 0.19.x update notice does not know about this change. Set `AI_CORTEX_NO_UPDATE_CHECK=1` to silence it. Any non-empty value turns the update check off.
+
+On an Apple Silicon Mac, an x64 Node.js running under Rosetta is treated as Intel. Install an arm64 build of Node.js to fix this.
+
+The runtime's Apple Silicon binaries are built for macOS 14.0 or newer. Older macOS versions were not tested and may fail to load the model.
+
+On Linux x64, `npm install` runs an install script from `onnxruntime-node` that downloads GPU libraries (CUDA and TensorRT) from nuget.org. ai-cortex runs on the CPU and does not use them.
+
+- 236 MB is downloaded and 273 MB is kept on disk.
+- If the connection to nuget.org fails, the whole install fails. The script does not retry, so a brief network problem is enough. Offline and firewalled machines fail every time.
+- In CI on Linux x64, one default install failed with a connection timeout and an unchanged rerun passed. That is too few runs to say how often it happens.
+
+Use this command on Linux x64. It skips the download, and semantic search was checked with it in CI:
+
+```bash
+ONNXRUNTIME_NODE_INSTALL=skip npm install -g ai-cortex
+```
+
+Windows is not tested.
+
 ## Language Support
 
 The structural index supports more than one language, but call graph quality varies.

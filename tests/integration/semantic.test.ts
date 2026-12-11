@@ -5,9 +5,15 @@
 // ~/.cache/ai-cortex/v1/<worktreeKey>/ after the suite — test 6 depends on
 // the cached vectors, and subsequent CI runs reuse them as expected.
 import path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { getProvider } from "../../src/lib/embed-provider.js";
 import { suggestRepo } from "../../src/lib/suggest.js";
 import type { SemanticSuggestResult } from "../../src/lib/suggest.js";
+
+// Opt out of the global embed-provider mock declared in
+// tests/helpers/mock-embed-provider.ts: this suite exists to load the real
+// model through the real runtime.
+vi.unmock("../../src/lib/embed-provider.js");
 
 const RUN_SEMANTIC = process.env["AI_CORTEX_SEMANTIC_INTEGRATION"] === "1";
 const THIS_REPO = path.resolve(import.meta.dirname, "../..");
@@ -30,6 +36,10 @@ describe.skipIf(!RUN_SEMANTIC)(
 			if (r.mode !== "semantic") throw new Error(`unexpected mode: ${r.mode}`);
 			result = r;
 		}, 120_000); // 2-minute timeout for model download + embed
+
+		it("runs against the real embedding provider, not the suite mock", () => {
+			expect(vi.isMockFunction(getProvider)).toBe(false);
+		});
 
 		it("returns SemanticSuggestResult with mode='semantic'", () => {
 			expect(result.mode).toBe("semantic");
