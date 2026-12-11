@@ -39,7 +39,21 @@ unset ONNXRUNTIME_NODE_INSTALL ONNXRUNTIME_NODE_INSTALL_CUDA \
 if [ "$mode" = "skip" ]; then
 	ONNXRUNTIME_NODE_INSTALL=skip npm install "$tarball" || fail "npm install failed (skip)"
 else
-	npm install "$tarball" || fail "npm install failed (default)"
+	# The runtime's install script downloads from nuget.org and does not retry, so
+	# a brief network problem fails the install. Retry that case only.
+	log="$workdir/install.log"
+	attempt=1
+	until npm install "$tarball" 2>&1 | tee "$log"; do
+		if [ "$attempt" -ge 3 ] ||
+			! grep -q 'npm error path .*/onnxruntime-node$' "$log" ||
+			! grep -qE 'ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|ENOTFOUND|socket hang up' "$log"; then
+			fail "npm install failed (default)"
+		fi
+		echo "::warning::npm install try $attempt of 3 failed: onnxruntime-node could not download from nuget.org"
+		attempt=$((attempt + 1))
+		rm -rf node_modules
+		sleep "${CONSUMER_INSTALL_RETRY_DELAY:-15}"
+	done
 fi
 
 # Provider files exist only on Linux x64 and only when the install script ran.
