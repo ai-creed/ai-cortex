@@ -301,6 +301,25 @@ async function withReconcileForRepoKey<R>(
 	return fn();
 }
 
+// By-id tools take no scope parameter, so an id missing from the project store
+// may be a global memory. Unknown ids resolve to the project store so callers
+// keep raising the same "memory not found" error.
+async function resolveMemoryStoreKey(repoKey: string, id: string): Promise<string> {
+	const projectRh = openRetrieve(repoKey);
+	try {
+		if (projectRh.index.getMemory(id)) return repoKey;
+	} finally {
+		projectRh.close();
+	}
+	await maybeReconcile(GLOBAL_REPO_KEY);
+	const globalRh = openRetrieve(GLOBAL_REPO_KEY);
+	try {
+		return globalRh.index.getMemory(id) ? GLOBAL_REPO_KEY : repoKey;
+	} finally {
+		globalRh.close();
+	}
+}
+
 export async function attachRelatedMemories<R extends { mode: SuggestMode; results: { path: string; score: number }[]; relatedMemories?: unknown }>(
 	result: R,
 	task: string,
@@ -889,11 +908,12 @@ export function createServer(): McpServer {
 			NO_STATS_RESULT,
 			async (p) => withRepoIdentity(p.worktreePath, (repoKey) =>
 				withReconcileForRepoKey(repoKey, async () => {
-					const rh = openRetrieve(repoKey);
+					const storeKey = await resolveMemoryStoreKey(repoKey, p.id);
+					const rh = openRetrieve(storeKey);
 					try {
 						const record = await getMemory(rh, p.id);
 						try {
-							appendGetEvent(repoKey, {
+							appendGetEvent(storeKey, {
 								ts: Date.now(),
 								session_id: resolveLoggedSessionId(),
 								memoryId: p.id,
@@ -1008,7 +1028,8 @@ export function createServer(): McpServer {
 			NO_STATS_RESULT,
 			async (p) => withRepoIdentity(p.worktreePath, (repoKey) =>
 				withReconcileForRepoKey(repoKey, async () => {
-					const rh = openRetrieve(repoKey);
+					const storeKey = await resolveMemoryStoreKey(repoKey, p.id);
+					const rh = openRetrieve(storeKey);
 					try {
 						const rows = auditMemory(rh, p.id);
 						return {
@@ -1100,7 +1121,8 @@ export function createServer(): McpServer {
 			NO_STATS_RESULT,
 			async (p) => withRepoIdentity(p.worktreePath, (repoKey) =>
 				withReconcileForRepoKey(repoKey, async () => {
-					const lc = await openLifecycle(repoKey, { agentId: "mcp" });
+					const storeKey = await resolveMemoryStoreKey(repoKey, p.id);
+					const lc = await openLifecycle(storeKey, { agentId: "mcp" });
 					try {
 						await updateMemory(lc, p.id, {
 							body: p.body,
@@ -1135,7 +1157,8 @@ export function createServer(): McpServer {
 			NO_STATS_RESULT,
 			async (p) => withRepoIdentity(p.worktreePath, (repoKey) =>
 				withReconcileForRepoKey(repoKey, async () => {
-					const lc = await openLifecycle(repoKey, { agentId: "mcp" });
+					const storeKey = await resolveMemoryStoreKey(repoKey, p.id);
+					const lc = await openLifecycle(storeKey, { agentId: "mcp" });
 					try {
 						await updateScope(lc, p.id, {
 							files: p.scopeFiles,
@@ -1169,7 +1192,8 @@ export function createServer(): McpServer {
 			NO_STATS_RESULT,
 			async (p) => withRepoIdentity(p.worktreePath, (repoKey) =>
 				withReconcileForRepoKey(repoKey, async () => {
-					const lc = await openLifecycle(repoKey, { agentId: "mcp" });
+					const storeKey = await resolveMemoryStoreKey(repoKey, p.id);
+					const lc = await openLifecycle(storeKey, { agentId: "mcp" });
 					try {
 						await deprecateMemory(lc, p.id, p.reason);
 						return { content: [{ type: "text" as const, text: "ok\n" }] };
@@ -1198,7 +1222,8 @@ export function createServer(): McpServer {
 			NO_STATS_RESULT,
 			async (p) => withRepoIdentity(p.worktreePath, (repoKey) =>
 				withReconcileForRepoKey(repoKey, async () => {
-					const lc = await openLifecycle(repoKey, { agentId: "mcp" });
+					const storeKey = await resolveMemoryStoreKey(repoKey, p.id);
+					const lc = await openLifecycle(storeKey, { agentId: "mcp" });
 					try {
 						await restoreMemory(lc, p.id);
 						return { content: [{ type: "text" as const, text: "ok\n" }] };
@@ -1471,7 +1496,8 @@ export function createServer(): McpServer {
 			NO_STATS_RESULT,
 			async (p) => withRepoIdentity(p.worktreePath, (repoKey) =>
 				withReconcileForRepoKey(repoKey, async () => {
-					const lc = await openLifecycle(repoKey, { agentId: "mcp" });
+					const storeKey = await resolveMemoryStoreKey(repoKey, p.id);
+					const lc = await openLifecycle(storeKey, { agentId: "mcp" });
 					try {
 						await confirmMemory(lc, p.id);
 						return { content: [{ type: "text" as const, text: "ok\n" }] };

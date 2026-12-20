@@ -855,3 +855,174 @@ describe("MCP tool description regression guards", () => {
 		expect(list!.description).not.toContain("accessed via get_memory");
 	});
 });
+
+describe("MCP by-id tools fall back to global store", () => {
+	async function createGlobalMemory(
+		source: "explicit" | "extracted" = "explicit",
+	): Promise<string> {
+		const lc = await openLifecycle("global", { agentId: "test" });
+		try {
+			return await createMemory(lc, {
+				type: "decision",
+				title: "Global rule",
+				body: "## Body\nglobal before",
+				scope: { files: [], tags: [] },
+				source,
+			});
+		} finally {
+			lc.close();
+		}
+	}
+
+	function globalRow(id: string) {
+		const rh = openRetrieve("global");
+		try {
+			return rh.index.getMemory(id);
+		} finally {
+			rh.close();
+		}
+	}
+
+	async function call(
+		client: any,
+		name: string,
+		args: Record<string, unknown>,
+	): Promise<{ isError?: boolean; text: string }> {
+		const result = await client.callTool({
+			name,
+			arguments: { worktreePath: repoRoot, ...args },
+		});
+		return { isError: result.isError, text: (result.content[0] as any).text };
+	}
+
+	it("get_memory returns a global record and bumps its get_count", async () => {
+		const id = await createGlobalMemory();
+		expect(globalRow(id)?.get_count).toBe(0);
+
+		const client = await makeClient();
+		const result = await call(client, "get_memory", { id });
+		expect(result.isError).toBeFalsy();
+		expect(JSON.parse(result.text).frontmatter.id).toBe(id);
+		expect(globalRow(id)?.get_count).toBe(1);
+	});
+
+	it("get_memory logs the get event against the global store", async () => {
+		const id = await createGlobalMemory();
+		const client = await makeClient();
+		await call(client, "get_memory", { id });
+
+		const eventsUnder = (key: string): string => {
+			const dir = path.join(tmp, key);
+			if (!fs.existsSync(dir)) return "";
+			return (fs.readdirSync(dir, { recursive: true }) as string[])
+				.map((rel) => path.join(dir, rel))
+				.filter((p) => fs.statSync(p).isFile() && p.endsWith(".jsonl"))
+				.map((p) => fs.readFileSync(p, "utf8"))
+				.join("\n");
+		};
+		expect(eventsUnder("global")).toContain(id);
+		expect(eventsUnder(repoKey)).not.toContain(id);
+	});
+
+	it("get_memory still prefers the project store", async () => {
+		const lc = await openLifecycle(repoKey, { agentId: "test" });
+		let id: string;
+		try {
+			id = await createMemory(lc, {
+				type: "decision",
+				title: "Project rule",
+				body: "## Body\nproject",
+				scope: { files: [], tags: [] },
+				source: "explicit",
+			});
+		} finally {
+			lc.close();
+		}
+
+		const client = await makeClient();
+		const result = await call(client, "get_memory", { id: id! });
+		expect(result.isError).toBeFalsy();
+		const rh = openRetrieve(repoKey);
+		try {
+			expect(rh.index.getMemory(id!)?.get_count).toBe(1);
+		} finally {
+			rh.close();
+		}
+	});
+
+	it("get_memory with an unknown id still returns isError", async () => {
+		const client = await makeClient();
+		const result = await call(client, "get_memory", { id: "mem-nope" });
+		expect(result.isError).toBe(true);
+		expect(result.text).toContain("memory not found: mem-nope");
+	});
+
+	it("update_memory changes the global record", async () => {
+		const id = await createGlobalMemory();
+		const client = await makeClient();
+		const result = await call(client, "update_memory", {
+			id,
+			body: "## Body\nglobal after",
+			reason: "test",
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.text.trim()).toBe("ok");
+
+		const record = JSON.parse((await call(client, "get_memory", { id })).text);
+		expect(record.body).toContain("global after");
+	});
+
+	it("update_scope changes the global record", async () => {
+		const id = await createGlobalMemory();
+		const client = await makeClient();
+		const result = await call(client, "update_scope", {
+			id,
+			scopeFiles: ["src/a.ts"],
+			scopeTags: ["tag-a"],
+		});
+		expect(result.isError).toBeFalsy();
+		expect(result.text.trim()).toBe("ok");
+
+		const record = JSON.parse((await call(client, "get_memory", { id })).text);
+		expect(record.frontmatter.scope).toEqual({
+			files: ["src/a.ts"],
+			tags: ["tag-a"],
+		});
+	});
+
+	it("deprecate_memory then restore_memory flip the global status", async () => {
+		const id = await createGlobalMemory();
+		const client = await makeClient();
+
+		const deprecated = await call(client, "deprecate_memory", {
+			id,
+			reason: "test",
+		});
+		expect(deprecated.isError).toBeFalsy();
+		expect(globalRow(id)?.status).toBe("deprecated");
+
+		const restored = await call(client, "restore_memory", { id });
+		expect(restored.isError).toBeFalsy();
+		expect(globalRow(id)?.status).toBe("active");
+	});
+
+	it("confirm_memory promotes a global candidate", async () => {
+		const id = await createGlobalMemory("extracted");
+		expect(globalRow(id)?.status).toBe("candidate");
+
+		const client = await makeClient();
+		const result = await call(client, "confirm_memory", { id });
+		expect(result.isError).toBeFalsy();
+		expect(globalRow(id)?.status).toBe("active");
+	});
+
+	it("audit_memory returns the global audit trail", async () => {
+		const id = await createGlobalMemory();
+		const client = await makeClient();
+		const result = await call(client, "audit_memory", { id });
+		expect(result.isError).toBeFalsy();
+		const rows = JSON.parse(result.text);
+		expect(Array.isArray(rows)).toBe(true);
+		expect(rows.length).toBeGreaterThan(0);
+	});
+});
