@@ -8,6 +8,10 @@ import path from "node:path";
 // user's real ~/.cache/ai-cortex/v1/. Tests that assert the real
 // homedir-based default path must `delete process.env.AI_CORTEX_CACHE_HOME`
 // in their own beforeEach (they mock os.homedir and want the fallback).
+//
+// os.tmpdir() here resolves inside the per-run TMPDIR set by
+// global-setup-tmpdir.ts, whose teardown is the cleanup guaranteed to run.
+// The exit handler below is a best-effort extra: it often never fires.
 const sessionTmp = fs.mkdtempSync(
 	path.join(os.tmpdir(), "ai-cortex-test-cache-"),
 );
