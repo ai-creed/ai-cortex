@@ -8,6 +8,7 @@ export default defineConfig({
 			"benchmarks/eval/fixtures/**",
 			".worktrees/**",
 		],
+		globalSetup: ["./tests/helpers/global-setup-tmpdir.ts"],
 		setupFiles: [
 			"./tests/helpers/isolate-cache-home.ts",
 			"./tests/helpers/mock-embed-provider.ts",
