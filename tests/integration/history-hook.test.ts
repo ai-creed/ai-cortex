@@ -75,6 +75,29 @@ function setupGitRepo(): string {
 	return repo;
 }
 
+function writeIgnorePrefixes(prefixes: string[]): void {
+	const dir = path.join(home, ".config", "ai-cortex");
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(
+		path.join(dir, "config.json"),
+		JSON.stringify({ memory: { ignoreWorktreePrefixes: prefixes } }),
+	);
+}
+
+function sessionJsonPath(repoCwd: string, sessionId: string): string {
+	return path.join(
+		home,
+		".cache",
+		"ai-cortex",
+		"v1",
+		resolveRepoIdentity(repoCwd).repoKey,
+		"history",
+		"sessions",
+		sessionId,
+		"session.json",
+	);
+}
+
 function placeTranscriptForHookSim(repoCwd: string, sessionId: string): void {
 	// Use realpath so encoding matches what process.cwd() returns inside the CLI subprocess.
 	const real = fs.realpathSync(repoCwd);
@@ -103,6 +126,10 @@ describe("hook install simulation", () => {
 	});
 
 	it("installed command captures via stdin hook JSON + git repoKey auto-discovery", () => {
+		// The default ignore prefixes cover /tmp/, which is os.tmpdir() on Linux,
+		// so without this the hook would skip the temp repo.
+		writeIgnorePrefixes([]);
+
 		// 1. Install the hook to read what the command actually contains.
 		runCli(["history", "install-hooks", "--yes"]);
 		const settings = JSON.parse(
@@ -126,21 +153,44 @@ describe("hook install simulation", () => {
 		expect(JSON.parse(out)).toEqual({ continue: true });
 
 		// 4. Verify capture wrote to the git-identity-derived cache path.
-		const repoKey = resolveRepoIdentity(repoCwd).repoKey;
-		const sessionJson = path.join(
-			home,
-			".cache",
-			"ai-cortex",
-			"v1",
-			repoKey,
-			"history",
-			"sessions",
-			sessionId,
-			"session.json",
-		);
+		const sessionJson = sessionJsonPath(repoCwd, sessionId);
 		expect(fs.existsSync(sessionJson)).toBe(true);
 
 		fs.rmSync(repoCwdRaw, { recursive: true, force: true });
+	});
+
+	it("hook capture outside a git repo exits 0 quietly", () => {
+		const dir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "ai-cortex-history-hook-nonrepo-"),
+		);
+		try {
+			const out = runCli(["history", "capture"], {
+				cwd: dir,
+				input: JSON.stringify({ session_id: "nonrepo-sess" }),
+			});
+			expect(JSON.parse(out)).toEqual({ continue: true });
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("hook capture skips a worktree matching memory.ignoreWorktreePrefixes", () => {
+		const repoCwdRaw = setupGitRepo();
+		try {
+			const repoCwd = fs.realpathSync(repoCwdRaw);
+			const sessionId = "ignored-sess";
+			writeIgnorePrefixes([repoCwd]);
+			placeTranscriptForHookSim(repoCwd, sessionId);
+
+			const out = runCli(["history", "capture"], {
+				cwd: repoCwd,
+				input: JSON.stringify({ session_id: sessionId }),
+			});
+			expect(JSON.parse(out)).toEqual({ continue: true });
+			expect(fs.existsSync(sessionJsonPath(repoCwd, sessionId))).toBe(false);
+		} finally {
+			fs.rmSync(repoCwdRaw, { recursive: true, force: true });
+		}
 	});
 
 	it("history off blocks hook capture (CLI returns disabled status)", () => {
@@ -156,18 +206,7 @@ describe("hook install simulation", () => {
 		});
 		expect(out).toContain('"status":"disabled"');
 
-		const repoKey = resolveRepoIdentity(repoCwd).repoKey;
-		const sessionJson = path.join(
-			home,
-			".cache",
-			"ai-cortex",
-			"v1",
-			repoKey,
-			"history",
-			"sessions",
-			sessionId,
-			"session.json",
-		);
+		const sessionJson = sessionJsonPath(repoCwd, sessionId);
 		expect(fs.existsSync(sessionJson)).toBe(false);
 
 		fs.rmSync(repoCwdRaw, { recursive: true, force: true });
