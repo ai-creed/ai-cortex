@@ -774,8 +774,33 @@ async function main(): Promise<void> {
 							const identity = resolveRepoIdentity(cwd);
 							repoKey = identity.repoKey;
 							worktreePath = identity.worktreePath;
-						} catch {
+						} catch (err) {
+							// Ending a session outside a repo is normal; a failing
+							// hook only adds noise to the agent's logs.
+							if (hookMode && !(err instanceof ProjectAliasError)) {
+								if (process.env.AI_CORTEX_DEBUG) {
+									process.stderr.write(
+										"ai-cortex: history capture skipped: not in a git repo\n",
+									);
+								}
+								process.stdout.write(
+									JSON.stringify({ continue: true }) + "\n",
+								);
+								break;
+							}
 							repoKey = await resolveRepoKeyFromFlagOrCwd(rest, cwd);
+						}
+					}
+					if (hookMode) {
+						const { loadMemoryConfig } =
+							await import("./lib/memory/config.js");
+						const cfg = await loadMemoryConfig(repoKey);
+						const origin = worktreePath ?? cwd;
+						if (cfg.ignoreWorktreePrefixes.some((p) => origin.startsWith(p))) {
+							process.stdout.write(
+								JSON.stringify({ continue: true }) + "\n",
+							);
+							break;
 						}
 					}
 					if (!sessionId || !transcript) {
