@@ -253,10 +253,51 @@ outer function e -`
 
 	it("reads names from the source where the parsed text is masked", async () => {
 		const a = await analyze({
-			"src/lib.rs":
-				'fn raw() {}\nstatic R: &u8 = &raw;\nfn f() { format!("{}", 1); }',
+			"src/lib.rs": "struct raw; impl Tr for &raw { fn m(&self) {} }",
 		});
-		expect(a.symbols.map((s) => s.name)).toEqual(["raw", "R", "f"]);
+		expect(a.symbols.map((s) => s.qualifiedName)).toEqual(["raw", "raw.m"]);
+	});
+
+	it.each([
+		[
+			"a pub fn",
+			'use x::y; fn q() {} unsafe extern "C" { pub fn a(x: u8) -> i32; pub fn b(x: u8); } fn z() {}',
+			[
+				"q function - -",
+				"a function ed -",
+				"b function ed -",
+				"z function - -",
+			],
+		],
+		[
+			"a safe fn",
+			'mod ffi { unsafe extern "C" { pub safe fn a(); safe fn b(); pub unsafe fn c(); } }',
+			[
+				"ffi namespace - -",
+				"ffi.a function ed ffi",
+				"ffi.b function d ffi",
+				"ffi.c function ed ffi",
+			],
+		],
+		[
+			"a static",
+			"unsafe extern { pub safe static X: u8; static mut Y: u8; }",
+			["X variable e -", "Y variable - -"],
+		],
+	])("reads an unsafe extern block with %s", async (_n, source, expected) => {
+		expect(await rows(source)).toEqual(expected);
+	});
+
+	it("keeps the whole function around an unsafe extern block", async () => {
+		const a = await analyze({
+			"src/lib.rs":
+				'pub fn fill() {\n\tunsafe extern "C" {\n\t\tfn g(x: u8);\n\t}\n\tg(1);\n}\npub fn u32() {}\npub fn u64() {}\n',
+		});
+		expect(a.symbols.map((s) => [s.name, s.range.endLine])).toEqual([
+			["fill", 6],
+			["u32", 7],
+			["u64", 8],
+		]);
 	});
 });
 

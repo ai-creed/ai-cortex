@@ -412,6 +412,26 @@ describe("callTokens", () => {
 	});
 });
 
+describe("unsafe extern blocks", () => {
+	it("blanks the words that the grammar does not know", () => {
+		const source =
+			'unsafe extern "C" {\n\tpub safe fn a();\n\tsafe static B: u8;\n\tpub unsafe fn c();\n}';
+		expect(mask(source)).toBe(
+			'       extern "C" {\n\tpub      fn a();\n\t     static B: u8;\n\tpub unsafe fn c();\n}',
+		);
+		expect(parse(mask(source)).rootNode.hasError).toBe(false);
+	});
+
+	it.each([
+		'unsafe extern "C" fn x() {}',
+		"fn safe() {} struct safe; static safe: u8 = 0;",
+		'unsafe extern "C" { fn safe(); static safe: u8; }',
+		'extern "C" { fn a(); } fn f() { let safe = 1; unsafe { safe }; }',
+	])("keeps %s", (source) => {
+		expect(mask(source).replace(/^ {6}/u, "unsafe")).toBe(source);
+	});
+});
+
 describe("repoMacroNames", () => {
 	it("lists the names defined with macro_rules", () => {
 		const source =

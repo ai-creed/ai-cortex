@@ -163,6 +163,21 @@ export function maskRust(
 		)
 			return;
 
+		// The grammar knows neither `unsafe extern` blocks nor the `safe` items in them. The ABI string gives no token.
+		if (
+			token.text === "unsafe" &&
+			tokens[i + 1]?.text === "extern" &&
+			tokens[i + 2]?.text === "{"
+		) {
+			blank(token.start, token.end);
+			const end = pairs.get(i + 2) ?? tokens.length;
+			for (let j = i + 3; j < end; j++) {
+				const item = tokens[j + 1]?.text;
+				if (tokens[j].text === "safe" && (item === "fn" || item === "static"))
+					blank(tokens[j].start, tokens[j].end);
+			}
+		}
+
 		// The grammar reads `&raw` only as the start of `&raw const` or `&raw mut`.
 		const next = tokens[i + 1]?.text;
 		if (
