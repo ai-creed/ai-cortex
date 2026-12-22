@@ -28,8 +28,9 @@ Source is tree-sitter `startPosition`/`endPosition`, converted as: line/column =
 
 Within one index snapshot the canonical symbol identifier is
 `${file}::${qualifiedName}`, the form used in `CallEdge.from`, `CallEdge.to`,
-`symbols.key`, `refs.to_key`, and `refs.from_key`. NOT stable across file
-rename, symbol rename, or refactor. Consumers needing cross-session stable
+`symbols.key`, `refs.to_key`, `refs.from_key`, `module_calls.to_key`,
+`trait_impls.method_key`, and `trait_impls.trait_method_key`. NOT stable across
+file rename, symbol rename, or refactor. Consumers needing cross-session stable
 references must track separately.
 
 `qualified_name` is the container path joined with `.` in every language. It
@@ -87,7 +88,8 @@ CREATE TABLE symbols (
   qualified_name      TEXT    NOT NULL,  -- container path joined with '.'
   name                TEXT    NOT NULL,  -- identifier text of the name node
   kind                TEXT    NOT NULL,  -- Appendix A
-  container_key       TEXT,              -- key of enclosing symbol, NULL at module scope
+  container_key       TEXT,              -- key of enclosing symbol, NULL at module scope.
+                                         -- Rust: also NULL for a method whose type is not declared in the same file
   exported            INTEGER NOT NULL,  -- 0 | 1
   is_default_export   INTEGER NOT NULL,  -- 0 | 1
   is_declaration_only INTEGER NOT NULL,  -- 0 | 1
@@ -131,11 +133,13 @@ For one Rust call site, `refs.to_key` equals the `to_key` in `calls` or
 
 All three are nullable and are NULL for every language other than Rust.
 
-| Column | Meaning |
-|---|---|
-| `from_def` | Which definition under `from_key` makes the call (see below). |
-| `to_def` | Which definition under `to_key` receives the call (see below). |
-| `trait_dispatch` | `1` when the call links to a trait's method and the source does not say which type runs. |
+| Column | Type | Meaning |
+|---|---|---|
+| `from_def` | INTEGER | Which definition under `from_key` makes the call (see below). |
+| `to_def` | INTEGER | Which definition under `to_key` receives the call (see below). |
+| `trait_dispatch` | INTEGER | `1` when the call links to a trait's method and the source does not say which type runs. |
+
+`calls.kind`, and `module_calls.kind` with it, is one of `call`, `new`, or `method`.
 
 `trait_dispatch` is NULL otherwise, including when a known type uses the trait's
 default body, so that call is never shown under another type's implementation.
@@ -313,6 +317,11 @@ Rust is the exception to these rules in three ways:
 - A call known to leave the repo has no `calls` row. Its `refs` row stays, with
   `to_key` NULL.
 
+Rust method calls are also resolved by the receiver's tracked type, so a call can
+link to a trait's default body, which step 1's rule on inherited members does not
+describe. A call to a local `fn`, a closure, a function parameter or a function
+stored in a field has no `calls` row.
+
 Invariants and limits consumers should rely on:
 
 - A non-null `refs.to_key`, and any `calls.to_key` or `module_calls.to_key` not
@@ -331,8 +340,9 @@ Invariants and limits consumers should rely on:
 - `refs` kinds `read` and `write` are not emitted.
 - Writers keep every table consistent in one snapshot: `symbols`, `refs`,
   `reexports`, `functions`, `calls`, `trait_impls`, `module_calls`, `imports`,
-  `files`, and `meta` are replaced in one transaction, and the published `indexSeq` is stamped before the
-  atomic rename, so readers of the canonical path only see whole snapshots.
+  `files`, and `meta` are replaced in one transaction, and the published
+  `indexSeq` is stamped before the atomic rename, so readers of the canonical
+  path only see whole snapshots.
 
 ## 9. CLI contract
 

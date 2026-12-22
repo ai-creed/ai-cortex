@@ -104,6 +104,7 @@ It contains:
 - import edges
 - function nodes (`functions`, one row per key)
 - call edges where supported (`calls`)
+- Rust only: trait implementations (`trait_impls`) and calls at module scope with no symbol around them (`module_calls`)
 - `symbols`: navigation declarations (functions, methods, classes, interfaces, types, enums, variables, properties, namespaces, and for C-family code structs and macros), each with a declaration range and an identifier (name) range
 - `refs`: identifier occurrences (call, new, type, heritage, import, export, member, JSX, decorator) with a resolved `to_key` where the syntactic resolver can determine it
 - `reexports`: writer-internal named re-exports that keep one-hop resolution correct across incremental indexes; consumers can ignore it

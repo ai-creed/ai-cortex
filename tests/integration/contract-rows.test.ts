@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ensureFreshDb } from "../../src/lib/cache-coordinator.js";
 import {
 	readFromDb,
@@ -181,10 +181,8 @@ describe("contract 3.3", () => {
 		const repo = await indexRust("b");
 		execSql(
 			repo.dbPath,
-			`UPDATE calls SET from_def = 1, to_def = 0, trait_dispatch = 1
-			  WHERE rowid = (SELECT min(rowid) FROM calls WHERE from_key LIKE '%.rs::%');
-			UPDATE calls SET to_def = 2
-			  WHERE rowid = (SELECT max(rowid) FROM calls WHERE from_key LIKE '%.rs::%');
+			`INSERT INTO calls (from_key, to_key, kind, from_def, to_def, trait_dispatch)
+			  VALUES ('a.rs::f', 'a.rs::T.m', 'method', 1, 0, 1);
 			INSERT INTO trait_impls VALUES ('a.rs::S.fmt', NULL, 'Display', NULL);
 			INSERT INTO module_calls VALUES ('a.rs', '::h', 0, 'call', 1, 3, 2, 3, 9);`,
 		);
@@ -197,6 +195,9 @@ describe("contract 3.3", () => {
 			moduleCalls: query(repo.dbPath, "SELECT * FROM module_calls"),
 		});
 		const before = rustRows();
+		expect(before.calls).not.toEqual([]);
+		expect(before.traitImpls).not.toEqual([]);
+		expect(before.moduleCalls).not.toEqual([]);
 		fs.appendFileSync(
 			path.join(repo.dir, "web/top.ts"),
 			"\nexport function touched() {}\n",
@@ -226,12 +227,20 @@ describe("contract 3.3", () => {
 			UPDATE meta SET value = '3.2' WHERE key = 'schemaVersion';`,
 		);
 
-		const { cacheStatus, dbPath: rebuilt } = await ensureFreshDb(
-			resolveRepoIdentity(repo.dir),
-			{},
-		);
+		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		try {
+			const { cacheStatus, dbPath: rebuilt } = await ensureFreshDb(
+				resolveRepoIdentity(repo.dir),
+				{},
+			);
 
-		expect(cacheStatus).toBe("reindexed");
-		expect(columns(rebuilt, "trait_impls")).toHaveLength(4);
+			expect(cacheStatus).toBe("reindexed");
+			expect(columns(rebuilt, "trait_impls")).toHaveLength(4);
+			expect(stderr).toHaveBeenCalledWith(
+				expect.stringContaining("cache schema updated, reindexing"),
+			);
+		} finally {
+			stderr.mockRestore();
+		}
 	});
 });
