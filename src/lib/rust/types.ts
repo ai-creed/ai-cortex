@@ -459,8 +459,15 @@ function read(context: Context, node: Node): Ty {
 				childrenOf(node).some((c) => c.type === "function_modifiers")
 			)
 				return UNKNOWN;
-			const parameters = childrenOf(node.childForFieldName("parameters"))
-				.filter((p) => p.type !== "attribute_item")
+			// A bare `_` is a token without a name.
+			const parameters = (node.childForFieldName("parameters")?.children ?? [])
+				.filter(
+					(p): p is Node =>
+						p !== null &&
+						(p.isNamed || p.type === "_") &&
+						!p.type.includes("comment") &&
+						p.type !== "attribute_item",
+				)
 				.map((p) =>
 					read(
 						context,

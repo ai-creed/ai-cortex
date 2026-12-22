@@ -168,6 +168,9 @@ it.each([
 	["fn(&mut Vec<Store>)", "fn<&mut Vec<Store>,tuple>"],
 	["fn(x: &Store, y: Vec<u8>) -> u8", "fn<&Store,Vec<u8>,u8>"],
 	["fn(#[cfg(unix)] u8, u16)", "fn<u8,u16,tuple>"],
+	["fn(_)", "fn<?,tuple>"],
+	["fn(_, u8) -> u16", "fn<?,u8,u16>"],
+	["fn(x: _, u8)", "fn<?,u8,tuple>"],
 	["Vec::<Store>", "Vec<Store>"],
 	["std::vec::Vec::<Store>", "Vec<Store>"],
 	["Option<std::vec::Vec::<u8>>", "Option<Vec<u8>>"],
@@ -413,6 +416,20 @@ it.each([
 ])("says only what std promises: %s.%s", (on, method, want) => {
 	expect(printTy(stdMethod(parse(on), method, UNKNOWN).result)).toBe(want);
 });
+
+it.each([
+	["or_else", "Result<u32,u16>", "Result<Store,u16>"],
+	["or_else", "?", "Result<Store,?>"],
+	["and_then", "Result<u32,u16>", "Result<u32,u8>"],
+	["and_then", "?", "Result<?,u8>"],
+])(
+	"keeps the receiver's part of a Result through %s with %s",
+	(method, closure, want) => {
+		const receiver = parse("Result<Store,u8>");
+		const result = closure === "?" ? UNKNOWN : parse(closure);
+		expect(printTy(stdMethod(receiver, method, result).result)).toBe(want);
+	},
+);
 
 it.each([
 	["Option<&Store>", "map_or"],

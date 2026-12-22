@@ -469,3 +469,28 @@ it("keeps `::` where an expression needs it, also beside a type that does not", 
 		tree.rootNode.descendantsOfType("generic_function").map((n) => n!.text),
 	).toEqual(["parse::<u8>", "PhantomData::<S>", "parse::<u8>"]);
 });
+
+it.each([
+	"fn p(x: Vec::<Vec::<S>>) { g(); }",
+	"fn p() { let x: Vec::<Vec::<Vec::<S>>> = y; g(); }",
+])("parses `::` before type arguments at every depth: %s", (source) => {
+	const tree = parseRust(parser, source)!;
+	expect(tree.rootNode.hasError, tree.rootNode.toString()).toBe(false);
+});
+
+it.each([
+	"fn f(S::<u8> { a }: S) { g(); }",
+	"fn f(S::<u8> { .. }: S) { g(); }",
+])("keeps the first tree when blanking makes it worse: %s", (source) => {
+	const calls = parseRust(parser, source)!
+		.rootNode.descendantsOfType("call_expression")
+		.map((node) => node!.text);
+	expect(calls).toEqual(["g()"]);
+});
+
+it("does not take quadratic time over many separators", () => {
+	const source = `fn p() { ${"let x: std::vec::Vec::<u8> = y;\n".repeat(30_000)}}`;
+	const start = performance.now();
+	expect(parseRust(parser, source)!.rootNode.hasError).toBe(false);
+	expect(performance.now() - start).toBeLessThan(4000);
+});

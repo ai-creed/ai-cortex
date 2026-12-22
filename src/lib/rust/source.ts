@@ -253,25 +253,65 @@ function refusedSeparators(text: string, error: Node): number[] {
 				: child?.type === "type_arguments"
 					? child
 					: null;
-		const separator = args && /::\s*$/u.exec(text.slice(0, args.startIndex));
-		if (separator) found.push(separator.index);
+		if (!args) continue;
+		let at = args.startIndex - 1;
+		while (/\s/u.test(text[at] ?? "")) at--;
+		if (text.startsWith("::", at - 1)) found.push(at - 1);
 	}
 	return found;
 }
 
+const errorLength = (errors: (Node | null)[]): number => {
+	let length = 0;
+	let end = 0;
+	// Errors nest, and only the outer one of a nest counts.
+	for (const error of errors) {
+		if (!error || error.startIndex < end) continue;
+		length += error.endIndex - error.startIndex;
+		end = error.endIndex;
+	}
+	return length;
+};
+
+// Each pass can free the type arguments inside which the next separator stands.
+const MAX_PASSES = 4;
+
 /**
  * Parses masked text. The grammar does not know `Vec::<T>` where a type is written, so a `::` that it could not read
- * is blanked and the text parsed again. An expression, which needs the `::`, parses and is left as it is.
+ * is blanked and the text parsed again. An expression, which needs the `::`, parses and is left as it is. Where the
+ * blank makes it worse, as in a turbofish in a pattern, the first tree stays.
  */
 export function parseRust(parser: Parser, text: string): Tree | null {
-	const tree = parser.parse(text);
-	if (!tree?.rootNode.hasError) return tree;
-	const separators = tree.rootNode
-		.descendantsOfType("ERROR")
-		.flatMap((error) => refusedSeparators(text, error!));
-	if (separators.length === 0) return tree;
-	tree.delete();
+	const first = parser.parse(text);
+	if (!first?.rootNode.hasError) return first;
+	let best = first;
+	let bestLength: number | undefined;
+	let tree = first;
 	const out = text.split("");
-	for (const at of separators) out[at] = out[at + 1] = " ";
-	return parser.parse(out.join(""));
+	for (let pass = 0; pass < MAX_PASSES && tree.rootNode.hasError; pass++) {
+		const errors = tree.rootNode.descendantsOfType("ERROR");
+		bestLength ??= errorLength(errors);
+		const separators = errors.flatMap((error) =>
+			refusedSeparators(text, error!),
+		);
+		let blanked = false;
+		for (const at of separators) {
+			if (out[at] !== ":") continue;
+			out[at] = out[at + 1] = " ";
+			blanked = true;
+		}
+		if (!blanked) break;
+		const next = parser.parse(out.join(""));
+		if (!next) break;
+		if (tree !== best) tree.delete();
+		tree = next;
+		const length = errorLength(next.rootNode.descendantsOfType("ERROR"));
+		if (length < bestLength) {
+			if (best !== tree) best.delete();
+			best = tree;
+			bestLength = length;
+		}
+	}
+	if (tree !== best) tree.delete();
+	return best;
 }
