@@ -37,9 +37,10 @@ function isConstant(
 	context: Context,
 ): boolean {
 	if (!/^[A-Z]/u.test(name)) return false;
-	if (lookupName(frame, name, "value")?.k === "item") return true;
+	if (lookupName(walk, frame, name, "value", context)?.k === "item")
+		return true;
 	const found = resolve(walk, [name], "value", frame, context);
-	return found.kind === "outside" || found.kind === "decls";
+	return ["outside", "decls", "body"].includes(found.kind);
 }
 
 /** The type of a field of the constructor in a pattern, given the value that is matched. */
@@ -150,7 +151,7 @@ export function bindPattern(
 		}
 		case "tuple_struct_pattern": {
 			const path = node.childForFieldName("type")!;
-			const constructor = constructorOf(walk, path, frame, context);
+			const constructor = constructorOf(walk, path, "value", frame, context);
 			const last =
 				path.type === "scoped_identifier"
 					? path.childForFieldName("name")!
@@ -170,7 +171,7 @@ export function bindPattern(
 		}
 		case "struct_pattern": {
 			const path = node.childForFieldName("type")!;
-			const constructor = constructorOf(walk, path, frame, context);
+			const constructor = constructorOf(walk, path, "type", frame, context);
 			for (const field of childrenOf(node)) {
 				if (field.type !== "field_pattern") continue;
 				const name = field.childForFieldName("name");

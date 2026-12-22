@@ -1,7 +1,13 @@
 import type { ImportEdge } from "../models.js";
+import { blocksAround } from "./blocks.js";
 import type { UseDecl } from "./declarations.js";
-import type { Import, Module, ModuleGraph } from "./module-graph.js";
-import { localImports } from "./module-imports.js";
+import type {
+	Import,
+	LocalBlock,
+	Module,
+	ModuleGraph,
+} from "./module-graph.js";
+import { blocksSeenBy, localBlocks } from "./module-imports.js";
 import {
 	anchor,
 	crateNamed,
@@ -23,7 +29,7 @@ function namedModules(
 	graph: ModuleGraph,
 	module: Module,
 	use: UseDecl,
-	block: readonly Import[],
+	blocks: readonly LocalBlock[],
 	exclude: Import | undefined,
 ): Module[] {
 	const segments = use.path;
@@ -37,16 +43,13 @@ function namedModules(
 	const targets = crate
 		? [crate]
 		: (start?.targets ??
-			resolveFirst(
-				graph,
-				from,
-				block,
-				segments[0],
-				"type",
-				segments.length,
+			resolveFirst(graph, from, blocks, {
+				name: segments[0],
+				ns: "type",
+				length: segments.length,
 				exclude,
-				true,
-			));
+				inUse: true,
+			}));
 	let modules = targets.flatMap((t) => (t.kind === "module" ? [t.module] : []));
 	for (let i = start?.next ?? 1; i < segments.length; i++) {
 		const deeper = modules.flatMap((m) => childModules(m, segments[i]));
@@ -71,21 +74,13 @@ export function importEdges(graph: ModuleGraph): ImportEdge[] {
 		};
 		for (const imp of module.imports)
 			reach(namedModules(graph, module, imp.use, [], imp));
-		const locals = graph.files
-			.get(module.file)!
-			.localUses.filter((use) => use.modPath.join(".") === key);
-		for (const use of locals) {
-			// The `use` lines of its own block and of the blocks around it.
-			const around = locals.filter((other) => {
-				const block = other.node.parent!;
-				return (
-					other !== use &&
-					block.startIndex <= use.node.startIndex &&
-					block.endIndex >= use.node.endIndex
-				);
-			});
-			const block = localImports(graph, module, around);
-			reach(namedModules(graph, module, use, block, undefined));
+		const file = graph.files.get(module.file)!;
+		for (const use of file.localUses) {
+			if (use.modPath.join(".") !== key) continue;
+			const around = blocksAround(file, use.node);
+			const blocks = localBlocks(graph, module, around);
+			const seen = blocksSeenBy(module, use, blocks);
+			reach(namedModules(graph, module, use, seen, undefined));
 		}
 	}
 	return [...edges.values()];

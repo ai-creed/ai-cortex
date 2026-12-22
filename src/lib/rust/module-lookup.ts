@@ -6,6 +6,7 @@ import {
 	type Doubt,
 	type Import,
 	KEYWORD_SEGMENTS,
+	type LocalBlock,
 	type Lookup,
 	memberKey,
 	type Module,
@@ -131,20 +132,22 @@ function lookup(
 	const cached = cacheKey ? graph.lookups.get(cacheKey) : undefined;
 	if (cached) return cached;
 
-	const result: Lookup = { found: [], ...noDoubt() };
+	const result: Lookup = { found: [], gated: true, ...noDoubt() };
 	let generated = false;
-	const queue: [Module, Module][] = [[module, viewer]];
+	const queue: [Module, Module, boolean][] = [[module, viewer, false]];
 	const seen = new Set([`${module.id}:${viewer.id}`]);
 	// The queue grows while it is read.
-	for (const [at, from] of queue) {
+	for (const [at, from, gated] of queue) {
 		let taken = false;
 		const take = (
 			targets: Target[],
 			visibility: Visibility,
 			conditions: readonly string[],
 		): void => {
-			if (visible(from, visibility, at)) result.found.push(...targets);
-			else result.hidden = true;
+			if (visible(from, visibility, at)) {
+				result.found.push(...targets);
+				result.gated &&= gated || isConditional(conditions, at);
+			} else result.hidden = true;
 			// An outside import may bring no name of this namespace, so the globs still count.
 			if (
 				!isConditional(conditions, at) &&
@@ -172,17 +175,20 @@ function lookup(
 		for (const imp of at.globs) {
 			if (imp === exclude || !visible(from, imp.use.visibility, at)) continue;
 			if (imp.type?.length === 0) result.unresolved = true;
+			const inDoubt = gated || isConditional(imp.conditions, at);
 			for (const source of imp.type ?? []) {
 				if (source.kind === "module") {
 					const key = `${source.module.id}:${at.id}`;
 					if (seen.has(key)) continue;
 					seen.add(key);
-					queue.push([source.module, at]);
+					queue.push([source.module, at, inDoubt]);
 				} else if (source.kind === "outside") {
 					if (outsideBrings(source.path, name, ns))
 						result.outside.push([...source.path, name]);
 				} else if (source.kind === "decl" && source.decl.kind === "enum") {
-					result.found.push(...variantsOf(graph, source.decl, name));
+					const variants = variantsOf(graph, source.decl, name);
+					result.found.push(...variants);
+					if (variants.length > 0) result.gated &&= inDoubt;
 				} else {
 					result.unresolved = true;
 				}
@@ -196,31 +202,138 @@ function lookup(
 	return result;
 }
 
-/** Whether the glob `imp` of a body may bring a value called `name`, also when what it names cannot be read. */
-export function mayBring(
-	graph: ModuleGraph,
-	viewer: Module,
-	imp: Import,
-	name: string,
-): boolean {
-	const sources = imp.type ?? [];
-	if (sources.length === 0) return true;
-	return sources.some((source) => {
-		if (source.kind === "module") {
-			const found = lookup(graph, source.module, name, "value", viewer);
-			return (
-				found.found.length > 0 ||
-				found.unresolved ||
-				(found.macros?.has(name) ?? false) ||
-				found.outside.length > 0
-			);
-		}
-		if (source.kind === "outside")
-			return outsideBrings(source.path, name, "value");
-		if (source.kind === "decl" && source.decl.kind === "enum")
-			return variantsOf(graph, source.decl, name).length > 0;
-		return true;
+/**
+ * Whether an outside path certainly names something in the namespace. The source of `use dep::parse;` does not show
+ * whether that is a function or a module, and what stands behind the name in the other namespace may be meant.
+ */
+function isCertain(path: readonly string[], ns: Namespace): boolean {
+	const last = path.at(-1)!;
+	const ofStd = STD_CRATES.has(path[0]);
+	if (ns === "type")
+		return (
+			isOutsideModule(path) ||
+			/^_*[A-Z]/u.test(last) ||
+			(ofStd && STD_MODULES.has(last))
+		);
+	return (
+		ns === "value" &&
+		ofStd &&
+		(STD_VARIANTS.get(path.at(-2)!)?.includes(last) ||
+			// Besides functions the list holds the C types and the modules of constants.
+			(path[1] !== "ffi" &&
+				last !== "consts" &&
+				STD_LOWER_NAMES.get(path[1])?.includes(last) === true))
+	);
+}
+
+/** The variant `name` of an enum of a body. */
+function variantsInBody(source: string, item: Node, name: string): Target[] {
+	const variants = item.childForFieldName("body")?.namedChildren ?? [];
+	return variants.flatMap((variant): Target[] => {
+		const written = variant?.childForFieldName("name");
+		return variant?.type === "enum_variant" &&
+			written &&
+			textIn(source, written).replace(/^r#/u, "") === name
+			? [{ kind: "body", item: variant }]
+			: [];
 	});
+}
+
+/** What one place of a scope calls a name. `sure`: it is there whatever `cfg` decides. */
+type Rank = Lookup & { sure: boolean };
+
+/**
+ * What a block calls `name`, the innermost rank first: rustc takes the items and named imports of a block, then its
+ * globs, and only then looks at the block around it.
+ */
+function* ranksOf(
+	graph: ModuleGraph,
+	module: Module,
+	block: LocalBlock,
+	name: string,
+	ns: Namespace,
+): Generator<Rank> {
+	let rank: Rank;
+	const start = (): Rank => ({
+		found: [],
+		gated: true,
+		sure: false,
+		...noDoubt(),
+	});
+	const add = (targets: Target[], gated: boolean): void => {
+		if (targets.length === 0) return;
+		rank.found.push(...targets);
+		if (gated) return;
+		rank.gated = false;
+		rank.sure ||= targets.some(
+			(t) => t.kind !== "outside" || isCertain(t.path, ns),
+		);
+	};
+
+	rank = start();
+	if (ns !== "macro")
+		for (const { node, gated } of block.items.get(name)?.[ns] ?? [])
+			add([{ kind: "body", item: node }], gated);
+	// An import that is not resolved yet has no answer.
+	const imports = block.imports.filter((imp) => imp.type !== null);
+	for (const imp of imports) {
+		if (imp.name === name)
+			add(isUnresolved(imp) ? [UNKNOWN] : imp[ns]!, imp.conditions.length > 0);
+	}
+	yield rank;
+
+	rank = start();
+	for (const imp of imports) {
+		if (!imp.use.glob) continue;
+		const gated = imp.conditions.length > 0;
+		if (imp.type!.length === 0) rank.unresolved = true;
+		for (const source of imp.type!) {
+			if (source.kind === "module") {
+				const found = lookup(graph, source.module, name, ns, module);
+				add(found.found, gated || found.gated);
+				// A glob leaves out what it cannot see.
+				addDoubt(rank, { ...found, hidden: false });
+			} else if (source.kind === "outside") {
+				if (outsideBrings(source.path, name, ns))
+					rank.outside.push([...source.path, name]);
+			} else if (source.kind === "decl" && source.decl.kind === "enum") {
+				add(variantsOf(graph, source.decl, name), gated);
+			} else if (source.kind === "body" && source.item.type === "enum_item") {
+				const { source: text } = graph.files.get(module.file)!;
+				add(variantsInBody(text, source.item, name), gated);
+			} else {
+				rank.unresolved = true;
+			}
+		}
+	}
+	yield rank;
+}
+
+/** "hardly": an item macro in the source of a glob may define the name, though nothing written there holds it. */
+export type Brings = "yes" | "maybe" | "hardly" | "no";
+
+/** Whether the imports of a block bring `name`, and then hide what the blocks around it call so. */
+export function blockBrings(
+	graph: ModuleGraph,
+	module: Module,
+	{ imports }: LocalBlock,
+	name: string,
+	ns: Namespace,
+): Brings {
+	let answer: Brings = "no";
+	const block = { imports, items: new Map() };
+	for (const rank of ranksOf(graph, module, block, name, ns)) {
+		if (rank.sure) return "yes";
+		if (
+			rank.found.length > 0 ||
+			rank.unresolved ||
+			rank.outside.length > 0 ||
+			rank.macros?.has(name)
+		)
+			answer = "maybe";
+		else if (rank.macros && answer === "no") answer = "hardly";
+	}
+	return answer;
 }
 
 /** What `name` means as the name of a crate; null when no manifest declares it. */
@@ -260,85 +373,121 @@ function mayHide(name: string, crate: Target, doubt: Doubt): boolean {
 	return doubt.macros?.has(name) ?? false;
 }
 
-/** The first segment of a path: names in scope, then crate names, then the prelude. `block`: the body's `use` lines. */
+const leavesRepo = (targets: readonly Target[]): boolean =>
+	targets.every((t) => t.kind === "outside");
+
+/** The first name of a path. `length`: of the whole path. `exclude` and `inUse`: see `resolveSegments`. */
+type FirstName = {
+	name: string;
+	ns: Namespace;
+	length: number;
+	exclude?: Import;
+	inUse: boolean;
+};
+
+/** The first segment of a path: the blocks around it from the inside out, the module, crate names, then the prelude. */
 export function resolveFirst(
 	graph: ModuleGraph,
 	module: Module,
-	block: readonly Import[],
-	name: string,
-	ns: Namespace,
-	length: number,
-	exclude: Import | undefined,
-	inUse: boolean,
+	blocks: readonly LocalBlock[],
+	first: FirstName,
 ): Target[] {
+	const { name, ns, exclude, inUse } = first;
 	const declared = crateNamed(graph, module.crate, name);
 	// What comes from outside may be a macro or a function only, and then a path starts at the crate of the repo. An
 	// import of the bare name is in doubt as a whole, or its other half would hide that.
 	const mayMeanCrate = (targets: Target[]): boolean =>
 		(ns === "type" || inUse) &&
 		declared?.kind === "module" &&
+		targets.length > 0 &&
 		targets.every((t) => t.kind === "outside" && !isOutsideModule(t.path));
 
-	const settled = block.filter((imp) => imp.type !== null);
-	const named = settled.filter((imp) => imp.name === name);
-	if (named.length > 0) {
-		if (named.every(isUnresolved)) return [UNKNOWN];
-		const targets = named.flatMap((imp) => imp[ns]!);
-		if (targets.length > 0) {
-			// An outside item may have no value of this name, and then the one of the module is meant.
-			const shared =
-				ns === "value" &&
-				targets.every((t) => t.kind === "outside") &&
-				lookup(graph, module, name, ns, module, exclude).found.some(
-					(t) => t.kind !== "outside",
-				);
-			return shared || mayMeanCrate(targets) ? [UNKNOWN] : targets;
-		}
-	}
-	const body = noDoubt();
-	const globbed: Target[] = [];
-	for (const imp of settled) {
-		if (!imp.use.glob || imp === exclude) continue;
-		if (imp.type!.length === 0) body.unresolved = true;
-		for (const source of imp.type!) {
-			if (source.kind === "module") {
-				const found = lookup(graph, source.module, name, ns, module);
-				globbed.push(...found.found);
-				addDoubt(body, found);
-			} else if (source.kind === "outside") {
-				if (outsideBrings(source.path, name, ns))
-					body.outside.push([...source.path, name]);
-			} else if (source.kind === "decl" && source.decl.kind === "enum") {
-				globbed.push(...variantsOf(graph, source.decl, name));
-			} else {
-				body.unresolved = true;
+	let found: Target[] = [];
+	// What `cfg` may leave out, or what may be a name of another namespace only, lets the next place answer as well.
+	const join = (next: Target[]): Target[] => {
+		if (found.length === 0) return next;
+		const known = next.filter((t) => t.kind !== "unknown");
+		if (!leavesRepo(found)) return [...found, ...known];
+		return leavesRepo(known) ? found : [UNKNOWN];
+	};
+	const doubt = noDoubt();
+	// rustc rejects a `use` line that a glob nearer to it would make ambiguous, but not every other path.
+	const outranked = (): boolean =>
+		!inUse &&
+		(doubt.unresolved || doubt.macros !== null || doubt.outside.length > 0);
+	for (const block of blocks) {
+		for (const rank of ranksOf(graph, module, block, name, ns)) {
+			if (rank.found.length > 0) {
+				if (outranked()) return [UNKNOWN];
+				found = join(rank.found);
+				if (rank.sure) return mayMeanCrate(found) ? [UNKNOWN] : found;
 			}
+			addDoubt(doubt, rank);
 		}
 	}
-	if (globbed.length > 0) return globbed;
+	if (mayMeanCrate(found)) return [UNKNOWN];
 
 	const inModule = lookup(graph, module, name, ns, module, exclude);
 	if (inModule.found.length > 0) {
-		// A glob of the body ranks above the items of the module.
-		const outranked =
-			!inUse &&
-			(body.unresolved || body.macros !== null || body.outside.length > 0);
-		return outranked || mayMeanCrate(inModule.found)
-			? [UNKNOWN]
-			: inModule.found;
+		if (outranked() || mayMeanCrate(inModule.found)) return [UNKNOWN];
+		// Without the `cfg` of the repo's `Vec`, the name is that of the prelude.
+		if (
+			inModule.gated &&
+			!leavesRepo(inModule.found.filter((t) => t.kind !== "unknown")) &&
+			ns !== "macro" &&
+			PRELUDE[ns].has(name)
+		)
+			return [UNKNOWN];
+		return join(inModule.found);
 	}
+	addDoubt(doubt, inModule);
+	const mayBeCrate =
+		found.length === 0 &&
+		(first.length > 1 ||
+			(inUse && ns === "type" && isNothingElse(graph, module, blocks, first)));
+	return join(beyondModule(graph, module, first, doubt, mayBeCrate));
+}
+
+/** Whether a name in a `use` line has no meaning as a value or a macro. */
+function isNothingElse(
+	graph: ModuleGraph,
+	module: Module,
+	blocks: readonly LocalBlock[],
+	{ name, exclude }: FirstName,
+): boolean {
+	const names = (ns: "value" | "macro"): boolean =>
+		lookup(graph, module, name, ns, module, exclude).found.length > 0 ||
+		blocks.some((block) =>
+			[...ranksOf(graph, module, block, name, ns)].some(
+				(rank) => rank.found.length > 0,
+			),
+		);
+	return (
+		!module.crate.macros.has(name) &&
+		!PRELUDE.value.has(name) &&
+		!names("value") &&
+		!names("macro")
+	);
+}
+
+/** What a name means that neither the blocks around it nor the module have: a crate, or something of the prelude. */
+function beyondModule(
+	graph: ModuleGraph,
+	module: Module,
+	{ name, ns, length, exclude, inUse }: FirstName,
+	doubt: Doubt,
+	mayBeCrate: boolean,
+): Target[] {
 	// The bare name of a `macro_rules!` counts from its line on, in the modules below too and through `#[macro_use]`.
 	// rustc rejects a `use` of it from anywhere else, so its name in the crate is enough.
 	if (ns === "macro") return module.crate.macros.get(name) ?? [UNKNOWN];
-	const doubt = noDoubt();
-	addDoubt(doubt, body);
-	addDoubt(doubt, inModule);
 
 	if (ns === "type") {
 		// `extern crate` at the root of a crate names it for all of its modules.
 		const renamed = (module.crate.root.named.get(name) ?? [])
 			.filter((imp) => imp !== exclude && imp.externCrate)
 			.flatMap((imp) => imp.type ?? []);
+		const declared = crateNamed(graph, module.crate, name);
 		const crates = renamed.length > 0 ? renamed : declared ? [declared] : [];
 		if (crates.length > 0)
 			return !inUse && crates.some((c) => mayHide(name, c, doubt))
@@ -351,13 +500,13 @@ export function resolveFirst(
 	if (isOpen(doubt)) return [UNKNOWN];
 
 	const { outside } = doubt;
-	// Any other crate name is external. Alone in a `use` line, a name that is no macro can be nothing else.
-	const crateLike =
-		(length > 1 ||
-			(inUse && ns === "type" && !module.crate.macros.has(name))) &&
+	// Any other crate name is external.
+	if (
+		mayBeCrate &&
+		module.crate.crate &&
 		/^[a-z_]/u.test(name) &&
-		!PRIMITIVES.has(name);
-	if (crateLike && module.crate.crate)
+		!PRIMITIVES.has(name)
+	)
 		return [{ kind: "outside", path: [name] }];
 	if (outside.length > 0) {
 		const [glob] = outside;
@@ -379,12 +528,16 @@ export function resolveFirst(
 	return [UNKNOWN];
 }
 
-/** In edition 2015 a `use` path starts at the crate root. */
-export const useBase = (module: Module, segments: readonly string[]): Module =>
+/** In edition 2015 a `use` path starts at the crate root, also in a function body. */
+export const startsAtRoot = (
+	module: Module,
+	segments: readonly string[],
+): boolean =>
 	module.crate.crate?.edition === "2015" &&
-	!KEYWORD_SEGMENTS.has(segments[0] ?? "")
-		? module.crate.root
-		: module;
+	!KEYWORD_SEGMENTS.has(segments[0] ?? "");
+
+export const useBase = (module: Module, segments: readonly string[]): Module =>
+	startsAtRoot(module, segments) ? module.crate.root : module;
 
 /**
  * What the start of a path means when it is `::`, `crate`, `self` or `super`, and the index of the segment after it;
@@ -475,7 +628,7 @@ function mayBeRepoMember(graph: ModuleGraph, path: readonly string[]): boolean {
 export function resolveSegments(
 	graph: ModuleGraph,
 	module: Module,
-	block: readonly Import[],
+	blocks: readonly LocalBlock[],
 	segments: readonly string[],
 	ns: Namespace,
 	exclude: Import | undefined,
@@ -486,16 +639,13 @@ export function resolveSegments(
 	const start = anchor(graph, module, segments, ns, exclude);
 	let targets =
 		start?.targets ??
-		resolveFirst(
-			graph,
-			module,
-			block,
-			segments[0],
-			nsAt(0),
-			segments.length,
+		resolveFirst(graph, module, blocks, {
+			name: segments[0],
+			ns: nsAt(0),
+			length: segments.length,
 			exclude,
 			inUse,
-		);
+		});
 	for (let i = start?.next ?? 1; i < segments.length; i++) {
 		const steps = targets.map((target) =>
 			step(
@@ -529,7 +679,9 @@ export function unique(targets: Target[]): Target[] {
 					? target.module
 					: target.kind === "outside"
 						? target.path.join("::")
-						: target.kind;
+						: target.kind === "body"
+							? target.item.startIndex
+							: target.kind;
 		found.set(key, target);
 	}
 	return [...found.values()];
@@ -547,6 +699,11 @@ function step(
 	if (target.kind === "outside")
 		return [{ kind: "outside", path: [...target.path, name] }];
 	if (target.kind === "unknown") return [UNKNOWN];
+	if (target.kind === "body") {
+		const { source } = graph.files.get(viewer.file)!;
+		const variants = variantsInBody(source, target.item, name);
+		return variants.length > 0 ? variants : [UNKNOWN];
+	}
 	if (target.kind === "module") {
 		const member = lookup(graph, target.module, name, ns, viewer);
 		if (member.found.length > 0) return member.found;

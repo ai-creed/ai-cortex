@@ -1,28 +1,21 @@
 import type { Node } from "web-tree-sitter";
 import { rangeFromNode } from "../../adapters/_range.js";
 import type { CallEdge } from "../../models.js";
-import { isIdentifier, lexRust, type Token } from "../lexer.js";
+import { blockAt } from "../blocks.js";
 import { genericsIn } from "../lists.js";
 import type { Outcome } from "../methods.js";
+import { KEYWORD_SEGMENTS } from "../module-graph.js";
 import {
-	globMayBring,
+	type Brings,
+	innermostBrings,
 	type Resolution,
 	resolvePath,
 	type Scope,
 } from "../modules.js";
-import { words } from "../std-table.js";
-import { type Ty, typeOf } from "../types.js";
-import type { BodyItem, Context, Frame, Walk } from "./state.js";
+import { type Names, type Ty, typeOf } from "../types.js";
+import { boundIn, isLogging } from "./macro-bindings.js";
+import type { Context, Frame, Generics, Walk } from "./state.js";
 import { join, thaw, UNKNOWN } from "./types.js";
-
-// What may stand around a name that a macro takes as a pattern.
-const BEFORE_PATTERN = words("let mut ref");
-const AFTER_PATTERN = words("= => -> @ in |");
-const SEPARATORS = words("( [ { ) ] } , ; : =>");
-// The keywords that can stand beside a name in an expression.
-const EXPRESSION_WORDS = words(
-	"as async await break do dyn else if in loop match move return unsafe while yield",
-);
 
 export const childrenOf = (node: Node | null | undefined): Node[] =>
 	(node?.namedChildren ?? []).filter(
@@ -96,39 +89,32 @@ export const scopeOf = (walk: Walk, frame: Frame, context: Context): Scope => ({
 });
 
 /**
- * `context.generics` and the types that the bodies around declare, which module paths do not see: an alias stands for
- * its target, any other is not known. A name that an inner `use` line binds is left to the module paths.
+ * The generic parameters and the types of the bodies around, which module paths do not see: an alias stands for its
+ * target, any other type of a body is not known.
  */
-export function typeNames(
+export const typeNames = (
 	walk: Walk,
 	frame: Frame,
 	context: Context,
-): ReadonlyMap<string, Ty> {
-	const { generics } = context;
-	const names = new Map<string, Ty>();
-	const imported = new Set<string>();
-	let outside = false; // of the function that has the generics, which hide what stands around it
-	for (let at: Frame | null = frame; at; at = at.parent) {
-		const isFree = (name: string) =>
-			!names.has(name) &&
-			!imported.has(name) &&
-			!(outside && generics.has(name));
-		for (const name of at.uses) if (isFree(name)) imported.add(name);
-		for (const [name, { type }] of at.items)
-			if (type.length > 0 && isFree(name))
-				names.set(
-					name,
-					join(type.map((item) => aliasType(walk, item, at, context))),
+): Names => ({
+	get(name) {
+		const named = lookupName(walk, frame, name, "type", context);
+		switch (named?.k) {
+			case "generic":
+				return named.type;
+			case "item":
+				return join(
+					named.nodes.map((node) =>
+						aliasType(walk, node, named.frame, context),
+					),
 				);
-		outside ||= at.boundary;
-	}
-	if (names.size === 0 && ![...imported].some((name) => generics.has(name)))
-		return generics;
-	return new Map([
-		...[...generics].filter(([name]) => !imported.has(name)),
-		...names,
-	]);
-}
+			case "doubt":
+				return UNKNOWN;
+			default:
+				return undefined;
+		}
+	},
+});
 
 function aliasType(walk: Walk, item: Node, frame: Frame, context: Context): Ty {
 	const known = walk.aliases.get(item.startIndex);
@@ -157,15 +143,27 @@ export const written = (
 		walk.graph,
 	);
 
-export const newFrame = (parent: Frame | null, boundary = false): Frame => ({
+/** `generics`: the frame is that of an item with these parameters. */
+export const newFrame = (
+	parent: Frame | null,
+	generics: Generics | null = null,
+): Frame => ({
 	parent,
-	boundary,
+	boundary: generics !== null,
 	vars: new Map(),
-	items: new Map(),
-	uses: new Set(),
-	globs: [],
+	generics,
+	block: null,
 	locals: parent?.locals ?? [],
 });
+
+/** The frame of a block, or of the body of a module inside a function. */
+export function blockFrame(walk: Walk, node: Node, parent: Frame): Frame {
+	const frame = newFrame(parent);
+	const block = blockAt(walk.file, node);
+	return block ? { ...frame, block, locals: [block, ...parent.locals] } : frame;
+}
+
+export const NO_GENERICS: Generics = { types: new Map(), consts: new Set() };
 
 /** A type that `item`, a function or constant of the block of `frame`, writes. Of the generics it sees only its own. */
 export function writtenBy(
@@ -175,77 +173,114 @@ export function writtenBy(
 	frame: Frame,
 	context: Context,
 ): Ty {
-	const own = genericsIn(
+	const types = genericsIn(
 		item.childForFieldName("type_parameters"),
 		walk.file.source,
-	);
-	const generics = new Map(
-		own.map(({ node }): [string, Ty] => [
+	)
+		.filter(({ node }) => node.type !== "const_parameter")
+		.map(({ node }): [string, Ty] => [
 			nameOf(walk, node.childForFieldName("name") ?? node),
 			UNKNOWN,
-		]),
-	);
-	const inside = { ...context, self: UNKNOWN, generics };
-	return written(walk, type, newFrame(frame, true), inside);
+		]);
+	const generics = { types: new Map(types), consts: NO_GENERICS.consts };
+	const inside = { ...context, self: UNKNOWN };
+	return written(walk, type, newFrame(frame, generics), inside);
+}
+
+// Stands for a variable that may or may not take the place of what is no variable.
+const MAYBE_VARIABLE: Ty = { k: "unknown" };
+
+/** What a value is called so before something may bind the name. */
+function meaning(
+	walk: Walk,
+	name: string,
+	frame: Frame,
+	context: Context,
+): { before: Named; isKnown: boolean } {
+	const before = lookupName(walk, frame, name, "value", context);
+	const isKnown =
+		before !== null ||
+		resolve(walk, [name], "value", frame, context).kind !== "unknown";
+	return { before, isKnown };
 }
 
 /** Binds through `bind` something that may or may not take the place of what the names were before. */
-export function bindGated(frame: Frame, bind: (into: Frame) => void): void {
+export function bindGated(
+	walk: Walk,
+	frame: Frame,
+	context: Context,
+	bind: (into: Frame) => void,
+): void {
 	const into = newFrame(frame);
 	bind(into);
 	for (const [name, type] of into.vars) {
-		const before = lookupName(frame, name, "value");
-		frame.vars.set(
-			name,
-			before?.k === "variable" ? thaw(join([before.type, type])) : type,
-		);
+		const { before, isKnown } = meaning(walk, name, frame, context);
+		if (before?.k === "variable")
+			frame.vars.set(name, thaw(join([before.type, type])));
+		else frame.vars.set(name, isKnown ? MAYBE_VARIABLE : type);
 	}
 }
 
-/** Whether a name is a generic parameter, which module paths do not see. */
-export function isGeneric(
-	frame: Frame,
-	name: string,
-	context: Context,
-): boolean {
-	if (!context.generics.has(name)) return false;
-	for (let at: Frame | null = frame; at; at = at.parent) {
-		if (at.uses.has(name) || at.items.get(name)?.type.length) return false;
-		if (at.boundary) break;
-	}
-	return true;
-}
-
-type Named =
+export type Named =
 	| { k: "variable"; type: Ty }
-	| { k: "item"; item: BodyItem; frame: Frame } // of the block that declares it
+	| { k: "generic"; type: Ty }
+	| { k: "item"; nodes: Node[]; frame: Frame } // of the block that declares it
 	| { k: "doubt" }
-	| null; // the module decides
+	| null; // module paths decide, which see the `use` lines of the blocks
 
-/** What a name means inside the function, as a value or as the head of a path. */
+const DOUBT: Named = { k: "doubt" };
+
+/**
+ * What a name means inside a function, as a value or as a type and the head of a path. This is the one walk over the
+ * blocks for all that module paths do not see. As in rustc the innermost block wins, and in a block its variables come
+ * first, then its items and named imports, then its globs, before anything of the block around it.
+ */
 export function lookupName(
+	walk: Walk,
 	frame: Frame,
 	name: string,
 	ns: "value" | "type",
+	context: Context,
 ): Named {
 	let outside = false;
-	const globs: Frame["globs"] = [];
+	// What the inner blocks have under `cfg`, and whether their `use` lines may bring the name. After either, what a
+	// block further out has is not certain.
+	let gated: Named = null;
+	let brings: Brings = "no";
 	for (let at: Frame | null = frame; at; at = at.parent) {
-		if (ns === "value" && !outside) {
-			const type = at.vars.get(name);
-			// A glob of an inner block ranks above the variable. None brings `self`.
-			if (type)
-				return name !== "self" && globs.some((brings) => brings(name))
-					? { k: "doubt" }
-					: { k: "variable", type };
-		}
-		const item = at.items.get(name);
-		if (item && item[ns].length > 0) return { k: "item", item, frame: at };
-		if (at.uses.has(name)) return null;
-		globs.push(...at.globs);
+		const unsure = gated !== null || brings === "maybe";
+		const type = ns === "value" && !outside && at.vars.get(name);
+		if (type)
+			return unsure || type === MAYBE_VARIABLE
+				? DOUBT
+				: { k: "variable", type };
+		const generic =
+			ns === "type"
+				? at.generics?.types.get(name)
+				: at.generics?.consts.has(name) && UNKNOWN;
+		if (generic) return unsure ? DOUBT : { k: "generic", type: generic };
 		outside ||= at.boundary;
+		if (!at.block || KEYWORD_SEGMENTS.has(name)) continue;
+		const entries = at.block.items.get(name)?.[ns] ?? [];
+		if (entries.length > 0) {
+			if (unsure || brings === "hardly") return DOUBT;
+			const nodes = entries.map((entry) => entry.node);
+			const item: Named = { k: "item", nodes, frame: at };
+			if (entries.some((entry) => !entry.gated)) return item;
+			gated = item;
+		}
+		if (at.block.uses.length === 0) continue;
+		const scope = scopeOf(walk, at, context);
+		const here = innermostBrings(walk.graph, scope, name, ns);
+		if (here === "yes") return gated && DOUBT;
+		if (here === "maybe" || brings === "no") brings = here;
 	}
-	return null;
+	if (!gated) return null;
+	const module = { ...scopeOf(walk, frame, context), locals: [] };
+	const isAlone =
+		brings !== "maybe" &&
+		resolvePath(walk.graph, module, [name], ns).kind === "unknown";
+	return isAlone ? gated : DOUBT;
 }
 
 export function resolve(
@@ -273,7 +308,7 @@ export function originalName(
 	const here = context.modPath.join(".");
 	const originals = new Set(
 		[
-			...frame.locals,
+			...frame.locals.flatMap(({ uses }) => uses.map(({ use }) => use)),
 			...walk.file.uses.filter((u) => u.modPath.join(".") === here),
 		]
 			.filter((u) => u.alias === name)
@@ -310,95 +345,22 @@ export function record(
 	});
 }
 
-/** The items and `use` lines of a block, which hold in all of it, also above their line. */
-export function hoist(
+/** What the names that a macro may bind were before no longer holds in the rest of the block. */
+export function hideByMacro(
 	walk: Walk,
-	statements: Node[],
+	node: Node,
 	frame: Frame,
-	modPath: readonly string[],
+	context: Context,
 ): void {
-	const add = (name: Node, item: Partial<BodyItem>) => {
-		const key = nameOf(walk, name);
-		const known = frame.items.get(key);
-		frame.items.set(key, {
-			value: [...(known?.value ?? []), ...(item.value ?? [])],
-			type: [...(known?.type ?? []), ...(item.type ?? [])],
-		});
-	};
-	for (const node of statements) {
-		if (node.type === "use_declaration") {
-			const uses = walk.uses.get(node.startIndex) ?? [];
-			frame.locals = [...frame.locals, ...uses];
-			for (const use of uses) {
-				if (!use.glob) frame.uses.add(use.alias ?? use.path.at(-1)!);
-				else {
-					const scope = {
-						file: walk.file.file,
-						modPath,
-						locals: frame.locals,
-					};
-					frame.globs.push((name) =>
-						globMayBring(walk.graph, scope, use, name),
-					);
-				}
-			}
-			continue;
-		}
-		if (node.type === "foreign_mod_item") {
-			hoist(walk, childrenOf(node.childForFieldName("body")), frame, modPath);
-			continue;
-		}
-		const name = node.childForFieldName("name");
-		if (!name) continue;
-		switch (node.type) {
-			case "function_item":
-			case "function_signature_item":
-			case "const_item":
-			case "static_item":
-				add(name, { value: [node] });
-				break;
-			case "struct_item": {
-				const body = node.childForFieldName("body");
-				const constructs = body?.type !== "field_declaration_list";
-				add(name, { type: [node], value: constructs ? [node] : [] });
-				break;
-			}
-			case "enum_item":
-			case "union_item":
-			case "trait_item":
-			case "type_item":
-			case "mod_item":
-				add(name, { type: [node] });
-		}
-	}
-}
-
-/**
- * A macro that is a statement may bind a name that stands in its arguments where a pattern can stand, so for the rest of
- * the block what the name was before no longer holds. Hygiene keeps every other name.
- */
-export function hideByMacro(walk: Walk, node: Node, frame: Frame): void {
 	const tree = childrenOf(node).find((c) => c.type === "token_tree");
-	if (!tree) return;
-	const tokens = lexRust(textOf(walk, tree));
-	// Two words side by side are no expression, so one of them is syntax of the macro.
-	const isSyntax = (token: Token | undefined): boolean =>
-		token !== undefined &&
-		isIdentifier(token) &&
-		!EXPRESSION_WORDS.has(token.text);
-	tokens.forEach((token, i) => {
-		const [before, after] = [tokens[i - 1], tokens[i + 1]];
-		const isPattern =
-			BEFORE_PATTERN.has(before?.text) ||
-			AFTER_PATTERN.has(after?.text) ||
-			(SEPARATORS.has(before?.text) && SEPARATORS.has(after?.text)) ||
-			isSyntax(before) ||
-			isSyntax(after) ||
-			(after?.text === "<" && tokens[i + 2]?.text === "-");
-		// A receiver, a callee and the start of a path are not patterns, and neither is a field.
-		const used = before?.text === "." || [".", "(", "::"].includes(after?.text);
-		if (!isPattern || used || token.text === "self") return;
-		const named = lookupName(frame, token.text, "value");
-		if (named?.k === "variable") frame.vars.set(token.text, UNKNOWN);
-	});
+	const called = node.childForFieldName("macro");
+	const macro = called && segmentsOf(walk, called)?.at(-1);
+	if (!tree || (macro && isLogging(walk.graph, macro))) return;
+	for (const name of boundIn(textOf(walk, tree))) {
+		// A constant or a unit struct in a pattern binds nothing.
+		if (/^_*[A-Z]/u.test(name)) continue;
+		const { before, isKnown } = meaning(walk, name, frame, context);
+		if (before?.k === "variable") frame.vars.set(name, UNKNOWN);
+		else if (isKnown) frame.vars.set(name, MAYBE_VARIABLE);
+	}
 }

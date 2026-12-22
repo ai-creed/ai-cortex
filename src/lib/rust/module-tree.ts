@@ -496,9 +496,11 @@ export function buildTree(
 		frozen: false,
 		lookups: new Map(),
 		paths: new Map(),
+		blocks: new Map(),
 		inherent: null,
 		expanding: new Set(),
 		traitMembers: null,
+		macroNames: null,
 	};
 	const builder = new Builder(graph);
 	for (const crate of crates) {

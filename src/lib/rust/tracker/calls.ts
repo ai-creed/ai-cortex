@@ -24,6 +24,7 @@ import {
 	constructorOf,
 	declaredResult,
 	fieldOf,
+	isAlias,
 	made,
 	keptFor,
 	resultOfAll,
@@ -31,7 +32,6 @@ import {
 } from "./repo-decls.js";
 import {
 	childrenOf,
-	isGeneric,
 	lookupName,
 	nameOf,
 	originalName,
@@ -128,7 +128,7 @@ export function structLiteral(
 	context: Context,
 ): Ty {
 	const path = node.childForFieldName("name");
-	const constructor = path && constructorOf(walk, path, frame, context);
+	const constructor = path && constructorOf(walk, path, "type", frame, context);
 	for (const field of childrenOf(node.childForFieldName("body"))) {
 		const value =
 			field.type === "field_initializer"
@@ -166,26 +166,22 @@ export function structLiteral(
 			traitDispatch: false,
 		};
 	} else {
-		const [head] = segments ?? [""];
-		const local = lookupName(frame, head, "type");
+		const head = segments?.[0] ?? "Self";
+		const local = lookupName(walk, frame, head, "type", context);
+		const isReadable = !local || (local.k === "item" && !isAlias(local));
 		const found =
-			segments && !local && head !== "Self"
+			segments && head !== "Self" && isReadable
 				? resolve(walk, segments, "type", frame, context)
 				: null;
+		const written = nameOf(walk, name);
 		outcome =
 			found?.kind === "outside"
 				? { kind: "outside" }
-				: local && segments!.length === 1
+				: found?.kind === "body"
 					? { kind: "local" }
 					: {
 							kind: "unproved",
-							name: originalName(
-								walk,
-								nameOf(walk, name),
-								found,
-								frame,
-								context,
-							),
+							name: originalName(walk, written, found, frame, context),
 						};
 	}
 	record(walk, name, node, "new", outcome, context);
@@ -209,6 +205,13 @@ const unprovedTarget = (name: string): Target => ({
 	type: () => UNKNOWN,
 	kind: "call",
 });
+
+const localTarget: Target = {
+	outcome: { kind: "local" },
+	takes: () => [],
+	type: () => UNKNOWN,
+	kind: "call",
+};
 
 /** What a path that the module tree resolves calls. */
 function resolved(
@@ -239,6 +242,7 @@ function resolved(
 			},
 		};
 	}
+	if (found.kind === "body") return localTarget;
 	if (found.kind !== "decls") return unproved();
 	const { decls } = found;
 	const [first] = decls;
@@ -272,14 +276,7 @@ function resolved(
 			type: () => made(walk, first),
 		};
 	// A `const` or `static` holds a function.
-	return first.kind === "variable"
-		? {
-				outcome: { kind: "local" },
-				kind: "call",
-				takes: () => [],
-				type: () => UNKNOWN,
-			}
-		: unproved();
+	return first.kind === "variable" ? localTarget : unproved();
 }
 
 /** The `Fn` signature that a parameter or one of its bounds writes, as a function type. */
@@ -451,14 +448,6 @@ function pathCall(
 			type: (args) => functionResult(walk, found, type, name, explicit, args),
 		};
 	};
-	const namedPrefix = () =>
-		namedType(
-			prefix!,
-			scope,
-			context.self,
-			typeNames(walk, frame, context),
-			walk.graph,
-		);
 
 	if (prefix?.type === "bracketed_type") {
 		const [inner] = childrenOf(prefix);
@@ -470,35 +459,33 @@ function pathCall(
 	const [head] = segments;
 
 	if (segments.length === 1) {
-		const named = lookupName(frame, head, "value");
-		if (named) {
-			if (named.k === "doubt") return unprovedTarget(name);
-			const local = { outcome: { kind: "local" }, kind: "call" } as const;
-			if (named.k === "item")
-				return {
-					...local,
-					takes: () => [],
-					type: () =>
-						join(
-							named.item.value
-								.filter((item) => item.type === "function_item")
-								.map((fn) =>
-									declaredResult(fn, (type) =>
-										writtenBy(walk, fn, type, named.frame, context),
-									),
+		const named = lookupName(walk, frame, head, "value", context);
+		if (named?.k === "item")
+			return {
+				...localTarget,
+				type: () =>
+					join(
+						named.nodes
+							.filter((item) => item.type === "function_item")
+							.map((fn) =>
+								declaredResult(fn, (type) =>
+									writtenBy(walk, fn, type, named.frame, context),
 								),
-						),
-				};
+							),
+					),
+			};
+		if (named?.k === "variable") {
 			const signature =
 				named.type.k === "std" && named.type.name === "fn"
 					? named.type.args
 					: [];
 			return {
-				...local,
+				...localTarget,
 				takes: () => signature.slice(0, -1),
 				type: () => signature.at(-1) ?? UNKNOWN,
 			};
 		}
+		if (named) return unprovedTarget(name);
 		if (head === "Self")
 			return context.self.k === "repo"
 				? {
@@ -523,8 +510,12 @@ function pathCall(
 		);
 	}
 
-	if (head === "Self") {
-		const constructor = constructorOf(walk, callee, frame, context);
+	const names = typeNames(walk, frame, context);
+	const local = lookupName(walk, frame, head, "type", context);
+	const alias = isAlias(local) ? names.get(head) : undefined;
+	const type = head === "Self" ? context.self : alias;
+	if (type) {
+		const constructor = constructorOf(walk, callee, "value", frame, context);
 		if (constructor && "decl" in constructor)
 			return resolved(
 				walk,
@@ -534,31 +525,19 @@ function pathCall(
 				frame,
 				context,
 			);
-		return segments.length === 2
-			? onType(context.self, null)
-			: unprovedTarget(name);
+		return segments.length === 2 ? onType(type, null) : unprovedTarget(name);
 	}
-	// What a body declares, module paths do not see.
-	if (isGeneric(frame, head, context)) return unprovedTarget(name);
-	const local = lookupName(frame, head, "type");
-	if (local) {
-		const alias =
-			local.k === "item" &&
-			segments.length === 2 &&
-			local.item.type.every((n) => n.type === "type_item");
-		return alias
-			? onType(typeNames(walk, frame, context).get(head) ?? UNKNOWN, null)
-			: unprovedTarget(name);
-	}
+	if (local && local.k !== "item") return unprovedTarget(name);
 	const found = resolve(walk, segments, "value", frame, context);
 	const whole = () => resolved(walk, found, name, explicit, frame, context);
+	if (found.kind === "body") return whole();
 	if (found.kind === "decls" && found.decls[0].kind === "enum_member")
 		return whole();
 	if (!prefix) return whole();
 
-	const type = namedPrefix();
+	const named = namedType(prefix, scope, context.self, names, walk.graph);
 	const last = segments.at(-2)!;
-	if (type.k !== "unknown") return onType(type, last);
+	if (named.k !== "unknown") return onType(named, last);
 	const owner = resolve(walk, segments.slice(0, -1), "type", frame, context);
 	if (owner.kind === "decls") return unprovedTarget(name);
 	// A trait's method named under an owner that is not known may run as the method of an `impl`.

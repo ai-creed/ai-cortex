@@ -1,12 +1,12 @@
 import { createRequire } from "node:module";
 import { Language, Parser } from "web-tree-sitter";
 import { beforeAll, describe, expect, it } from "vitest";
+import { blocksAround } from "../../../../src/lib/rust/blocks.js";
 import { readCrates } from "../../../../src/lib/rust/cargo.js";
 import {
 	collectDeclarations,
 	type Decl,
 	type FileDecls,
-	type UseDecl,
 } from "../../../../src/lib/rust/declarations.js";
 import {
 	buildModules,
@@ -57,15 +57,15 @@ function build(input: Files) {
 	return { graph, files };
 }
 
-const scopeOf = (
-	file: string,
-	modPath = "",
-	locals: readonly UseDecl[] = [],
-): Scope => ({
-	file,
-	modPath: modPath ? modPath.split(".") : [],
-	locals,
-});
+/** `decls`: of the file, for the scope of the function whose body has its last `use` line. */
+function scopeOf(file: string, modPath = "", decls?: FileDecls): Scope {
+	const use = decls?.localUses.at(-1);
+	return {
+		file,
+		modPath: modPath ? modPath.split(".") : [],
+		locals: decls && use ? blocksAround(decls, use.node) : [],
+	};
+}
 
 function print(resolution: Resolution): string {
 	if (resolution.kind === "module") return resolution.file;
@@ -427,7 +427,7 @@ it("brings only the variants through a glob of an enum", () => {
 	expect(at(files, "src/lib.rs", "Dot")).toBe("src/lib.rs::a.Shape.Dot");
 	expect(at(files, "src/lib.rs", "helper")).toBe("unknown");
 	const { graph, files: parsed } = build(files);
-	const scope = scopeOf("src/lib.rs", "", parsed.get("src/lib.rs")!.localUses);
+	const scope = scopeOf("src/lib.rs", "", parsed.get("src/lib.rs"));
 	expect(print(resolvePath(graph, scope, ["helper"], "value"))).toBe("unknown");
 });
 
@@ -448,11 +448,9 @@ it("reads the imports of a function body before the module's", () => {
 		use a::f;
 		fn t() { use b::f; use b::*; f(); g(); }`;
 	const { graph, files } = build({ "src/lib.rs": source });
-	const locals = files.get("src/lib.rs")!.localUses;
+	const scope = scopeOf("src/lib.rs", "", files.get("src/lib.rs"));
 	const from = (name: string) =>
-		print(
-			resolvePath(graph, scopeOf("src/lib.rs", "", locals), [name], "value"),
-		);
+		print(resolvePath(graph, scope, [name], "value"));
 	expect(from("f")).toBe("src/lib.rs::b.f");
 	expect(from("g")).toBe("src/lib.rs::b.g");
 });
@@ -728,7 +726,7 @@ function inBody(
 	ns: "type" | "value" = "value",
 ): string {
 	const { graph, files } = build({ ...DEPENDENCIES, "src/lib.rs": source });
-	const scope = scopeOf("src/lib.rs", "", files.get("src/lib.rs")!.localUses);
+	const scope = scopeOf("src/lib.rs", "", files.get("src/lib.rs"));
 	const found = resolvePath(graph, scope, path.split("::"), ns);
 	return found.kind === "outside" ? found.path.join("::") : print(found);
 }
@@ -1030,8 +1028,7 @@ it.each([
 	"tells a crate from an import with its name: %s",
 	(_n, lib, source, path, want) => {
 		const { graph, files } = build(configFiles(lib, source));
-		const { localUses } = files.get("src/lib.rs")!;
-		const scope = scopeOf("src/lib.rs", "", localUses);
+		const scope = scopeOf("src/lib.rs", "", files.get("src/lib.rs"));
 		expect(print(resolvePath(graph, scope, path.split("::"), "value"))).toBe(
 			want,
 		);
@@ -1040,8 +1037,8 @@ it.each([
 
 const outsideOf = (input: Files, modPath = "") => {
 	const { graph, files } = build(input);
-	const { localUses } = files.get("src/lib.rs")!;
-	return outsideImports(graph, scopeOf("src/lib.rs", modPath, localUses)).map(
+	const scope = scopeOf("src/lib.rs", modPath, files.get("src/lib.rs"));
+	return outsideImports(graph, scope).map(
 		(entry) => entry && entry.path.join("::") + (entry.glob ? "::*" : ""),
 	);
 };
@@ -1075,11 +1072,7 @@ it.each([
 				"anyhow::anyhow",
 			]);
 			const { graph, files } = build(input);
-			const scope = scopeOf(
-				"src/lib.rs",
-				modPath,
-				files.get("src/lib.rs")!.localUses,
-			);
+			const scope = scopeOf("src/lib.rs", modPath, files.get("src/lib.rs"));
 			expect(traitScope(graph, scope, { path: ["anyhow", "Context"] })).toBe(
 				"in",
 			);

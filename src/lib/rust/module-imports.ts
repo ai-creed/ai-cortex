@@ -1,6 +1,8 @@
 import type { UseDecl } from "./declarations.js";
 import {
+	type BodyBlock,
 	type Import,
+	type LocalBlock,
 	type Module,
 	type ModuleGraph,
 	type Namespace,
@@ -12,6 +14,7 @@ import {
 	crateNamed,
 	isOutsideModule,
 	resolveSegments,
+	startsAtRoot,
 	useBase,
 } from "./module-lookup.js";
 import { conditionsOf, importOf } from "./module-tree.js";
@@ -27,7 +30,9 @@ const signature = (targets: Target[] | null): string =>
 					? `m${t.module.id}`
 					: t.kind === "outside"
 						? `o${t.path.join("::")}`
-						: "u",
+						: t.kind === "body"
+							? `b${t.item.startIndex}`
+							: "u",
 		)
 		.join(",") + (targets ? "" : "?");
 
@@ -127,22 +132,42 @@ function resolveUse(
 	return broughtBy(graph, module, imp, ns, targets);
 }
 
-/** The `use` lines of a function body, resolved in the module around it. */
-export function localImports(
+/** What the path of the `use` line `use`, in the innermost of `blocks`, can start with: the line does not see itself. */
+export function blocksSeenBy(
+	module: Module,
+	use: UseDecl,
+	[own, ...around]: readonly LocalBlock[],
+): LocalBlock[] {
+	if (startsAtRoot(module, use.path) || !own) return [];
+	const others = own.imports.filter((imp) => imp.use !== use);
+	return [{ ...own, imports: others }, ...around];
+}
+
+/** The blocks of a function body, from the inside out, with their `use` lines resolved in the module around it. */
+export function localBlocks(
 	graph: ModuleGraph,
 	module: Module,
-	locals: readonly UseDecl[],
-): Import[] {
-	if (locals.length === 0) return [];
+	locals: readonly BodyBlock[],
+): LocalBlock[] {
+	const [block, ...outer] = locals;
+	if (!block) return [];
+	const key = `${module.id}\0${locals.map(({ start }) => start)}`;
+	const known = graph.blocks.get(key);
+	if (known) return known;
+
 	const { source } = graph.files.get(module.file)!;
-	const block = locals.map((use) =>
-		importOf(use, conditionsOf(use.node, source, true)),
+	const imports = block.uses.map(({ use, gated }) =>
+		importOf(use, gated ? conditionsOf(use.node, source, true) : []),
 	);
+	const blocks = [
+		{ items: block.items, imports },
+		...localBlocks(graph, module, outer),
+	];
 	const resolve = (imp: Import, ns: Namespace): Target[] => {
 		const targets = resolveSegments(
 			graph,
 			useBase(module, imp.use.path),
-			block.filter((other) => other !== imp),
+			blocksSeenBy(module, imp.use, blocks),
 			imp.use.path,
 			ns,
 			undefined,
@@ -151,11 +176,12 @@ export function localImports(
 		return broughtBy(graph, module, imp, ns, targets);
 	};
 	// They may name each other in any order, so each round sees what the one before found.
-	for (let round = 0; round <= block.length; round++) {
+	for (let round = 0; round <= imports.length; round++) {
 		let changed = false;
-		for (const imp of block)
+		for (const imp of imports)
 			if (settle(imp, (ns) => resolve(imp, ns)).length > 0) changed = true;
 		if (!changed) break;
 	}
-	return block;
+	graph.blocks.set(key, blocks);
+	return blocks;
 }

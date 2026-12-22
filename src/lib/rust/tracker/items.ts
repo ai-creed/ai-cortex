@@ -2,67 +2,67 @@ import type { Node } from "web-tree-sitter";
 import type { Decl } from "../declarations.js";
 import { boundsOf, entriesOf, genericsIn, isReceiver } from "../lists.js";
 import { conditionsOf } from "../module-tree.js";
-import { resolvePath, type Scope, type TraitName } from "../modules.js";
+import type { TraitName } from "../modules.js";
 import { boundOf, bringsSized, type Ty } from "../types.js";
 import { block, expression } from "./expressions.js";
 import { bindPattern } from "./patterns.js";
 import {
 	bindGated,
+	blockFrame,
 	childrenOf,
-	hoist,
 	lookupName,
 	nameOf,
 	newFrame,
+	NO_GENERICS,
+	resolve,
 	scopeOf,
 	segmentsOf,
 	textOf,
+	typeNames,
 	written,
 } from "./scopes.js";
 import type { Context, Frame, Walk } from "./state.js";
 import { UNKNOWN } from "./types.js";
 
-/** The bounds of the generic parameters of an item, on top of those around it. */
-function genericsOf(
+/** The frame of a function, `impl` or trait, with its generic parameters as far as their bounds tell. */
+function itemFrame(
 	walk: Walk,
 	node: Node,
-	around: ReadonlyMap<string, Ty>,
-	self: Ty,
-	scope: Scope,
-): Map<string, Ty> {
+	around: Frame,
+	context: Context,
+): Frame {
 	const { source } = walk.file;
-	const generics = new Map(around);
-	const parameters = genericsIn(
+	const types = new Map<string, Ty>();
+	const consts = new Set<string>();
+	const frame = newFrame(around, { types, consts });
+	for (const { node: parameter } of genericsIn(
 		node.childForFieldName("type_parameters"),
 		source,
-	).map((parameter) => ({
-		type: parameter.node.type,
-		name: nameOf(
-			walk,
-			parameter.node.childForFieldName("name") ?? parameter.node,
-		),
-	}));
-	for (const { name } of parameters) generics.set(name, UNKNOWN);
-	for (const { type, name } of parameters) {
-		if (type !== "type_parameter") continue;
+	)) {
+		const name = nameOf(walk, parameter.childForFieldName("name") ?? parameter);
+		if (parameter.type === "const_parameter") consts.add(name);
+		else types.set(name, UNKNOWN);
+	}
+	const scope = scopeOf(walk, frame, context);
+	const names = typeNames(walk, frame, context);
+	for (const name of types.keys()) {
 		const bounds = boundsOf(node, name, source);
-		generics.set(
+		types.set(
 			name,
-			boundOf(bounds, false, scope, self, generics, walk.graph),
+			boundOf(bounds, false, scope, context.self, names, walk.graph),
 		);
 	}
-	return generics;
+	return frame;
 }
 
 function fn(walk: Walk, node: Node, around: Frame, context: Context): void {
 	const body = node.childForFieldName("body");
 	if (!body) return;
-	const scope = scopeOf(walk, around, context);
 	const inner = {
 		...context,
-		generics: genericsOf(walk, node, context.generics, context.self, scope),
 		poisoned: context.poisoned || node.hasError,
 	};
-	const frame = newFrame(around, true);
+	const frame = itemFrame(walk, node, around, context);
 	for (const { node: parameter, gated } of entriesOf(
 		node.childForFieldName("parameters"),
 		walk.file.source,
@@ -85,7 +85,7 @@ function fn(walk: Walk, node: Node, around: Frame, context: Context): void {
 		const type = written(walk, annotation, frame, inner);
 		const bind = (into: Frame) =>
 			bindPattern(walk, pattern, type, true, into, inner);
-		if (gated) bindGated(frame, bind);
+		if (gated) bindGated(walk, frame, inner, bind);
 		else bind(frame);
 	}
 	block(walk, body, frame, inner);
@@ -99,24 +99,18 @@ function members(
 	context: Context,
 	callerOf: (member: Node) => Decl | null,
 ): void {
-	const scope = scopeOf(walk, around, context);
 	let self: Ty = UNKNOWN;
-	let generics: Map<string, Ty>;
+	let frame: Frame;
 	let traits: readonly TraitName[] = [];
 	if (node.type === "impl_item") {
-		generics = genericsOf(walk, node, new Map(), UNKNOWN, scope);
+		frame = itemFrame(walk, node, around, { ...context, self });
 		const type = node.childForFieldName("type");
-		if (type)
-			self = written(walk, type, newFrame(around, true), {
-				...context,
-				self,
-				generics,
-			});
+		if (type) self = written(walk, type, frame, { ...context, self });
 		const path = node.childForFieldName("trait");
 		const segments = path && segmentsOf(walk, path);
 		const found =
-			segments && !lookupName(around, segments[0], "type")
-				? resolvePath(walk.graph, scope, segments, "type")
+			segments && !lookupName(walk, around, segments[0], "type", context)
+				? resolve(walk, segments, "type", around, context)
 				: null;
 		if (found?.kind === "decls") traits = [{ decl: found.decls[0] }];
 		else if (found?.kind === "outside") traits = [{ path: found.path }];
@@ -134,24 +128,13 @@ function members(
 				target: null,
 			};
 		}
-		generics = genericsOf(walk, node, new Map(), self, scope);
+		frame = itemFrame(walk, node, around, { ...context, self });
 	}
 	for (const member of childrenOf(node.childForFieldName("body"))) {
-		const inner = {
-			...context,
-			self,
-			generics,
-			traits,
-			from: callerOf(member),
-		};
-		if (member.type === "function_item") fn(walk, member, around, inner);
+		const inner = { ...context, self, traits, from: callerOf(member) };
+		if (member.type === "function_item") fn(walk, member, frame, inner);
 		else if (member.type === "const_item")
-			expression(
-				walk,
-				member.childForFieldName("value"),
-				newFrame(around, true),
-				inner,
-			);
+			expression(walk, member.childForFieldName("value"), frame, inner);
 	}
 }
 
@@ -162,7 +145,7 @@ export function bodyItem(
 	frame: Frame,
 	context: Context,
 ): void {
-	const own = { ...context, self: UNKNOWN, generics: new Map<string, Ty>() };
+	const own = { ...context, self: UNKNOWN };
 	switch (node.type) {
 		case "function_item":
 			fn(walk, node, frame, own);
@@ -176,7 +159,7 @@ export function bodyItem(
 			expression(
 				walk,
 				node.childForFieldName("value"),
-				newFrame(frame, true),
+				newFrame(frame, NO_GENERICS),
 				own,
 			);
 			return;
@@ -185,10 +168,12 @@ export function bodyItem(
 		case "mod_item": {
 			// Module paths do not reach into a module of a body.
 			const hidden = { ...own, poisoned: true };
-			const inner = newFrame(frame, true);
-			const statements = childrenOf(node.childForFieldName("body"));
-			hoist(walk, statements, inner, own.modPath);
-			for (const child of statements) bodyItem(walk, child, inner, hidden);
+			const body = node.childForFieldName("body");
+			if (!body) return;
+			const around = newFrame(frame, NO_GENERICS);
+			const inner = blockFrame(walk, body, around);
+			for (const child of childrenOf(body))
+				bodyItem(walk, child, inner, hidden);
 		}
 	}
 }
@@ -205,7 +190,6 @@ export function items(
 			modPath,
 			self: UNKNOWN,
 			traits: [],
-			generics: new Map(),
 			conditions: new Set(conditionsOf(node, walk.file.source)),
 			poisoned: false,
 		};

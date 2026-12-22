@@ -39,10 +39,13 @@ export type OwnTraits = {
 	maybe: readonly string[];
 };
 
+/** What the names stand for that module paths do not see: generic parameters and the types of a function body. */
+export type Names = Pick<ReadonlyMap<string, Ty>, "get">;
+
 type Context = {
 	scope: Scope;
 	self: Ty;
-	generics: ReadonlyMap<string, Ty>;
+	generics: Names;
 	graph: ModuleGraph;
 	aliases: ReadonlySet<Decl>; // the aliases that are being expanded
 };
@@ -56,9 +59,6 @@ const MAX_ALIASES = 16;
 /** Std traits with `Sized` as a supertrait. */
 const BRINGS_SIZED = words(
 	"Sized Clone Copy Default From Into TryFrom TryInto FromStr FromIterator Sum Product",
-);
-const BODY_ITEMS = words(
-	"struct_item enum_item union_item type_item trait_item mod_item",
 );
 const CONST_ARGUMENTS = words(
 	"block integer_literal negative_literal boolean_literal char_literal string_literal",
@@ -117,27 +117,6 @@ function pathOf(context: Context, node: Node): Path | null {
 	}
 }
 
-/** Whether a block around `node` declares the name, which module paths do not see. */
-function inBody(context: Context, node: Node, name: string): boolean {
-	// A `use` line of a block hides what the blocks around it declare, and module paths see it.
-	const imports = context.scope.locals
-		.filter((use) => !use.glob && (use.alias ?? use.path.at(-1)) === name)
-		.map((use) => use.node.startIndex);
-	for (let up = node.parent; up; up = up.parent) {
-		if (up.type !== "block") continue;
-		const children = childrenOf(up);
-		if (children.some((child) => imports.includes(child.startIndex)))
-			return false;
-		const declares = children.some((child) => {
-			const declared =
-				BODY_ITEMS.has(child.type) && child.childForFieldName("name");
-			return declared && textOf(context, declared) === name;
-		});
-		if (declares) return true;
-	}
-	return false;
-}
-
 /** The name that a `use` line may give to a type. `use std::str;` brings the module, which is no type. */
 const typeNameOf = (use: UseDecl): string | undefined =>
 	use.glob ||
@@ -169,15 +148,15 @@ function declaresType(context: Context, name: string): boolean {
 	return (
 		typeNamesIn(context.graph.files.get(file)!).has(
 			[...modPath, name].join("."),
-		) || locals.some((use) => typeNameOf(use) === name)
+		) ||
+		locals.some(({ uses }) => uses.some(({ use }) => typeNameOf(use) === name))
 	);
 }
 
 /** The path of a type or trait, resolved; null when it starts with a name that module paths cannot answer for. */
-function resolve(context: Context, node: Node, segments: string[]) {
+function resolve(context: Context, segments: string[]) {
 	const [head] = segments;
-	if (head === "Self" || context.generics.has(head)) return null;
-	if (inBody(context, node, head)) return null;
+	if (head === "Self" || context.generics.get(head)) return null;
 	return resolvePath(context.graph, context.scope, segments, "type");
 }
 
@@ -194,11 +173,7 @@ function argumentsOf(context: Context, args: Node | null): Ty[] {
 }
 
 /** The context for what is written where `decl` is. */
-const contextOf = (
-	context: Context,
-	decl: Decl,
-	generics: ReadonlyMap<string, Ty>,
-): Context => ({
+const contextOf = (context: Context, decl: Decl, generics: Names): Context => ({
 	graph: context.graph,
 	scope: { file: decl.file, modPath: decl.modPath, locals: [] },
 	self: UNKNOWN,
@@ -206,11 +181,12 @@ const contextOf = (
 	aliases: new Set([...context.aliases, decl]),
 });
 
-/** One type for each type or const parameter of `decl`: the one written, else the default. */
+/** One type for each type or const parameter of `decl`: the one written, else the default unless rustc infers it. */
 function parametersOf(
 	context: Context,
 	decl: Decl,
 	written: Ty[],
+	inferred: boolean,
 ): { args: Ty[]; generics: Map<string, Ty> } {
 	const generics = new Map<string, Ty>();
 	const args: Ty[] = [];
@@ -228,7 +204,7 @@ function parametersOf(
 			first < last
 				? UNKNOWN
 				: (written[first] ??
-					(fallback && !context.aliases.has(decl)
+					(fallback && !inferred && !context.aliases.has(decl)
 						? read(inside, fallback)
 						: UNKNOWN));
 		args.push(arg);
@@ -237,19 +213,24 @@ function parametersOf(
 	return { args, generics };
 }
 
-function fromDecl(context: Context, decl: Decl, written: Ty[]): Ty {
+function fromDecl(
+	context: Context,
+	decl: Decl,
+	written: Ty[],
+	inferred: boolean,
+): Ty {
 	if (isAssociated(decl)) return UNKNOWN;
 	if (decl.kind === "struct" || decl.kind === "enum") {
 		return {
 			k: "repo",
 			decl,
-			args: parametersOf(context, decl, written).args,
+			args: parametersOf(context, decl, written, inferred).args,
 		};
 	}
 	const body = decl.kind === "type" && decl.node.childForFieldName("type");
 	if (!body || context.aliases.has(decl) || context.aliases.size >= MAX_ALIASES)
 		return UNKNOWN;
-	const { generics } = parametersOf(context, decl, written);
+	const { generics } = parametersOf(context, decl, written, inferred);
 	return read(contextOf(context, decl, generics), body);
 }
 
@@ -305,7 +286,8 @@ function fromOutside(
 	return std(known.name, list);
 }
 
-function named(context: Context, node: Node): Ty {
+/** `inExpression`: rustc infers the type arguments of such a path when it writes none; elsewhere the defaults hold. */
+function named(context: Context, node: Node, inExpression = false): Ty {
 	const path = pathOf(context, node);
 	if (!path) return UNKNOWN;
 	const { segments, args } = path;
@@ -314,8 +296,8 @@ function named(context: Context, node: Node): Ty {
 	if (head === "Self") return alone ? context.self : UNKNOWN;
 	const generic = context.generics.get(head);
 	if (generic) return alone ? generic : UNKNOWN;
-	const found = resolve(context, node, segments);
-	if (!found) return UNKNOWN;
+	const found = resolve(context, segments);
+	if (!found || found.kind === "body") return UNKNOWN;
 	// A primitive's name stays the primitive beside a module of that name, such as after `use std::str;`, and where
 	// only an item macro or a glob could bring another type.
 	if (
@@ -327,9 +309,10 @@ function named(context: Context, node: Node): Ty {
 		return { k: "std", name: head, args: [] };
 	if (found.kind === "outside")
 		return fromOutside(context, found.path, () => argumentsOf(context, args));
-	return found.kind === "decls" && found.decls.length === 1
-		? fromDecl(context, found.decls[0], argumentsOf(context, args))
-		: UNKNOWN;
+	if (found.kind !== "decls" || found.decls.length !== 1) return UNKNOWN;
+	const written = argumentsOf(context, args);
+	const inferred = inExpression && written.length === 0;
+	return fromDecl(context, found.decls[0], written, inferred);
 }
 
 /** Whether a repo trait has `Sized` among its supertraits, also as `where Self: Sized`. */
@@ -353,7 +336,7 @@ function traitBringsSized(
 	);
 	return bounds.some((bound) => {
 		const path = pathOf(inside, bound);
-		const found = path && resolve(inside, bound, path.segments);
+		const found = path && resolve(inside, path.segments);
 		if (found?.kind === "outside") return isStdSized(found.path);
 		return (
 			found?.kind === "decls" &&
@@ -418,7 +401,7 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 			}
 		}
 		const path = pathOf(context, bound);
-		const found = path && resolve(context, bound, path.segments);
+		const found = path && resolve(context, path.segments);
 		// A bound that is not known may have any method.
 		if (found?.kind === "outside") {
 			outside.push(found.path);
@@ -533,23 +516,23 @@ export function typeOf(
 	node: Node | null,
 	scope: Scope,
 	self: Ty,
-	generics: ReadonlyMap<string, Ty>,
+	generics: Names,
 	graph: ModuleGraph,
 ): Ty {
 	const context = { scope, self, generics, graph, aliases: new Set<Decl>() };
 	return node ? read(context, node) : UNKNOWN;
 }
 
-/** The type that a path names, also a path written where a value is, such as the `Store` of `Store::open`. */
+/** The type that a path in an expression or a pattern names, such as the `Store` of `Store::open`. */
 export function namedType(
 	node: Node,
 	scope: Scope,
 	self: Ty,
-	generics: ReadonlyMap<string, Ty>,
+	generics: Names,
 	graph: ModuleGraph,
 ): Ty {
 	const context = { scope, self, generics, graph, aliases: new Set<Decl>() };
-	return named(context, node);
+	return named(context, node, true);
 }
 
 /** The type of a generic parameter from its bounds, or of `dyn` and `impl` with these bounds. */
@@ -558,7 +541,7 @@ export function boundOf(
 	dyn: boolean,
 	scope: Scope,
 	self: Ty,
-	generics: ReadonlyMap<string, Ty>,
+	generics: Names,
 	graph: ModuleGraph,
 ): Ty {
 	const context = { scope, self, generics, graph, aliases: new Set<Decl>() };

@@ -18,9 +18,11 @@ import { namedType, type Ty, typeOf } from "../types.js";
 import {
 	childrenOf,
 	lookupName,
+	type Named,
 	resolve,
 	scopeOf,
 	segmentsOf,
+	typeNames,
 } from "./scopes.js";
 import type { Constructor, Context, Frame, Walk } from "./state.js";
 import { argOf, join, NEVER, peel, std, UNIT, UNKNOWN } from "./types.js";
@@ -320,53 +322,58 @@ export const resultOfAll = (
 		}),
 	);
 
+/** Whether a name is a `type` item of a body, in one `cfg` variant at least. */
+export const isAlias = (named: Named): boolean =>
+	named?.k === "item" && named.nodes.some((n) => n.type === "type_item");
+
+/** The struct or variant that a path makes. `ns`: "value" when it is followed by `(`, and "type" for `{`. */
 export function constructorOf(
 	walk: Walk,
 	node: Node,
+	ns: "value" | "type",
 	frame: Frame,
 	context: Context,
 ): Constructor | null {
 	const segments = segmentsOf(walk, node);
 	if (!segments) return null;
 	const [head, ...rest] = segments;
-	if (head === "Self") {
-		if (context.self.k !== "repo") return null;
-		const self = context.self.decl;
-		if (rest.length === 0) return { decl: self };
-		// Under the type of the `impl`, whose name may mean something else here.
-		const key = `${self.key}.${rest.join(".")}`;
+	const isSelf = head === "Self";
+	const headNs = rest.length > 0 ? "type" : ns;
+	const named = isSelf ? null : lookupName(walk, frame, head, headNs, context);
+	if (isSelf || isAlias(named)) {
+		const type = isSelf
+			? context.self
+			: typeNames(walk, frame, context).get(head);
+		if (type?.k !== "repo") return null;
+		const { decl } = type;
+		if (rest.length === 0) return { decl };
+		// Under the type itself, whose name may mean something else here.
+		const key = `${decl.key}.${rest.join(".")}`;
 		const variant = walk.graph.files
-			.get(self.file)!
+			.get(decl.file)!
 			.decls.find((d) => d.kind === "enum_member" && d.key === key);
 		return variant ? { decl: variant } : null;
 	}
-	if (lookupName(frame, head, "type")) return null;
-	for (const ns of ["value", "type"] as const) {
-		const found = resolve(walk, segments, ns, frame, context);
-		if (found.kind === "outside") {
-			const name = found.path.at(-1);
-			if (
-				STD_CRATES.has(found.path[0]) &&
-				(name === "Some" || name === "Ok" || name === "Err")
-			)
-				return { std: name };
-			// A struct with named fields is no value, so a glob may have answered in its place.
-			continue;
-		}
-		if (found.kind !== "decls") continue;
-		const [decl] = found.decls;
-		if (!found.decls.every((d) => d.key === decl.key)) return null;
-		if (decl.kind === "struct" || decl.kind === "enum_member") return { decl };
-		if (decl.kind === "type") {
-			const type = namedType(
-				node,
-				scopeOf(walk, frame, context),
-				context.self,
-				context.generics,
-				walk.graph,
-			);
-			return type.k === "repo" ? { decl: type.decl } : null;
-		}
+	if (named) return null;
+	const found = resolve(walk, segments, ns, frame, context);
+	if (found.kind === "outside") {
+		const name = found.path.at(-1);
+		return STD_CRATES.has(found.path[0]) &&
+			(name === "Some" || name === "Ok" || name === "Err")
+			? { std: name }
+			: null;
 	}
-	return null;
+	if (found.kind !== "decls") return null;
+	const [decl] = found.decls;
+	if (!found.decls.every((d) => d.key === decl.key)) return null;
+	if (decl.kind === "struct" || decl.kind === "enum_member") return { decl };
+	if (decl.kind !== "type") return null;
+	const type = namedType(
+		node,
+		scopeOf(walk, frame, context),
+		context.self,
+		typeNames(walk, frame, context),
+		walk.graph,
+	);
+	return type.k === "repo" ? { decl: type.decl } : null;
 }

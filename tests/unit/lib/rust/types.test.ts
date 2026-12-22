@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { Language, type Node, Parser } from "web-tree-sitter";
 import { beforeAll, describe, expect, it } from "vitest";
+import { blocksAround } from "../../../../src/lib/rust/blocks.js";
 import { readCrates } from "../../../../src/lib/rust/cargo.js";
 import {
 	collectDeclarations,
@@ -89,9 +90,10 @@ function read(
 	);
 	const store = decls.decls.find((d) => d.name === "Store")!;
 	const lets = decls.tree.rootNode.descendantsOfType("let_declaration");
+	const type = lets.at(-1)!.childForFieldName("type")!;
 	return typeOf(
-		lets.at(-1)!.childForFieldName("type"),
-		{ file: "src/lib.rs", modPath: [], locals: [] },
+		type,
+		{ file: "src/lib.rs", modPath: [], locals: blocksAround(decls, type) },
 		{ k: "repo", decl: store, args: [] },
 		generics,
 		graph,

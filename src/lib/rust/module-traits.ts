@@ -1,5 +1,6 @@
-import type { Decl, UseDecl } from "./declarations.js";
+import type { Decl } from "./declarations.js";
 import {
+	type BodyBlock,
 	type Import,
 	type Module,
 	type ModuleGraph,
@@ -7,7 +8,7 @@ import {
 	type Scope,
 	type TraitName,
 } from "./module-graph.js";
-import { localImports } from "./module-imports.js";
+import { localBlocks } from "./module-imports.js";
 import { isConditional, isUnresolved, visible } from "./module-lookup.js";
 import {
 	PRELUDE_TRAIT_MODULES,
@@ -43,34 +44,19 @@ export function canSee(
 function broughtInto(
 	graph: ModuleGraph,
 	scope: Module,
-	locals: readonly UseDecl[],
+	locals: readonly BodyBlock[],
 ): Brought[] {
 	const found: Brought[] = [];
-	const seen = new Set<string>();
-	const walk = (
+	let seen = new Set<string>();
+	/** `own`: the names beside the imports, which hide those that a glob brings. */
+	const follow = (
+		imports: readonly Import[],
+		own: ReadonlySet<string>,
 		at: Module,
 		viewer: Module,
 		shadowed: ReadonlySet<string>,
 		conditional: boolean,
-		imports: Import[],
 	): void => {
-		const key = `${at.id}:${viewer.id}:${conditional}`;
-		if (seen.has(key)) return;
-		seen.add(key);
-		for (const [name, entries] of at.items) {
-			for (const entry of entries) {
-				if (
-					entry.target.kind === "decl" &&
-					entry.target.decl.kind === "interface" &&
-					!shadowed.has(name) &&
-					visible(viewer, entry.visibility, at)
-				)
-					found.push({
-						decl: entry.target.decl,
-						conditional: conditional || isConditional(entry.conditions, at),
-					});
-			}
-		}
 		for (const imp of imports) {
 			if (at !== scope && !visible(viewer, imp.use.visibility, at)) continue;
 			const uncertain = conditional || isConditional(imp.conditions, at);
@@ -108,14 +94,11 @@ function broughtInto(
 			} else {
 				for (const source of imp.type ?? []) {
 					if (source.kind === "module") {
-						const names = new Set(shadowed);
-						for (const [name, entries] of at.items) {
-							if (entries.some((e) => e.type)) names.add(name);
-						}
-						for (const other of at.imports) {
+						const names = new Set([...shadowed, ...own]);
+						for (const other of imports) {
 							if (other.name && other.type?.length) names.add(other.name);
 						}
-						walk(source.module, at, names, uncertain, source.module.imports);
+						walk(source.module, at, names, uncertain);
 					} else if (source.kind === "outside") {
 						found.push({
 							path: source.path,
@@ -128,12 +111,43 @@ function broughtInto(
 				}
 			}
 		}
+	};
+	const walk = (
+		at: Module,
+		viewer: Module,
+		shadowed: ReadonlySet<string>,
+		conditional: boolean,
+	): void => {
+		const key = `${at.id}:${viewer.id}:${conditional}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		const own = new Set<string>();
+		for (const [name, entries] of at.items) {
+			if (entries.some((e) => e.type)) own.add(name);
+			for (const entry of entries) {
+				if (
+					entry.target.kind === "decl" &&
+					entry.target.decl.kind === "interface" &&
+					!shadowed.has(name) &&
+					visible(viewer, entry.visibility, at)
+				)
+					found.push({
+						decl: entry.target.decl,
+						conditional: conditional || isConditional(entry.conditions, at),
+					});
+			}
+		}
+		follow(at.imports, own, at, viewer, shadowed, conditional);
 		if (at.unlisted) found.push({ unresolved: true, conditional });
 	};
-	walk(scope, scope, new Set(), false, [
-		...localImports(graph, scope, locals),
-		...scope.imports,
-	]);
+	// The traits of every block around are in scope, and the names of a block hide only what its own globs bring.
+	for (const { items, imports } of localBlocks(graph, scope, locals)) {
+		const own = [...items].filter(([, item]) => item.type.length > 0);
+		const names = new Set(own.map(([name]) => name));
+		follow(imports, names, scope, scope, new Set(), false);
+		seen = new Set();
+	}
+	walk(scope, scope, new Set(), false);
 	return found;
 }
 
@@ -150,7 +164,7 @@ function sameTrait(a: readonly string[], b: readonly string[]): boolean {
 function traitIn(
 	graph: ModuleGraph,
 	module: Module,
-	locals: readonly UseDecl[],
+	locals: readonly BodyBlock[],
 	trait: TraitName,
 ): "in" | "out" | "unknown" {
 	let unsure = false;

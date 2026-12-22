@@ -26,18 +26,12 @@ export function trackFile(
 		visited,
 		calls: [],
 		decls: new Map(file.decls.map((d) => [d.node.startIndex, d])),
-		uses: new Map(),
 		aliases: new Map(),
 		expected: new Map(),
 		expression,
 		closure,
 		bodyItem,
 	};
-	for (const use of file.localUses) {
-		const list = walk.uses.get(use.node.startIndex);
-		if (list) list.push(use);
-		else walk.uses.set(use.node.startIndex, [use]);
-	}
 	const root = file.tree.rootNode;
 	items(walk, root.type === "ERROR" ? [root] : childrenOf(root), []);
 	return walk.calls;

@@ -2,17 +2,29 @@ import type { Node } from "web-tree-sitter";
 import type { ImportEdge, SymbolKind } from "../models.js";
 import type { Crate } from "./cargo.js";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
+import type { Entry as ListEntry } from "./lists.js";
 
 export type Resolution =
 	| { kind: "decls"; decls: Decl[] } // more than one key = ambiguous
 	| { kind: "module"; file: string }
 	| { kind: "outside"; path: readonly string[] } // certainly not in the repo; the full path, such as std::fmt::Display
+	| { kind: "body" } // an item of a function body
 	| { kind: "unknown" };
+
+/** The declarations of a body that share a name: more than one when `cfg` picks between them. */
+export type BodyItem = Record<"type" | "value", ListEntry[]>;
+
+/** What a block of a function body declares and imports. */
+export type BodyBlock = {
+	start: number; // where it starts, which tells it from the other blocks of its file
+	uses: readonly { use: UseDecl; gated: boolean }[];
+	items: ReadonlyMap<string, BodyItem>;
+};
 
 export type Scope = {
 	file: string;
 	modPath: readonly string[];
-	locals: readonly UseDecl[]; // `use` lines inside the function
+	locals: readonly BodyBlock[]; // the blocks around, from the inside out
 };
 
 export type TraitName = { decl: Decl } | { path: readonly string[] }; // a repo trait, or the full path of another one
@@ -24,6 +36,7 @@ export type Target =
 	| { kind: "decl"; decl: Decl }
 	| { kind: "module"; module: Module }
 	| { kind: "outside"; path: readonly string[] }
+	| { kind: "body"; item: Node } // an item of a function body, or a variant of one
 	| { kind: "unknown" };
 
 export type Visibility = Decl["visibility"];
@@ -42,6 +55,12 @@ export type Import = {
 	conditions: readonly string[];
 	// null = not resolved yet, [] = nothing in this namespace
 } & Record<Namespace, Target[] | null>;
+
+/** A block of a function body with its `use` lines resolved in the module around it. */
+export type LocalBlock = {
+	items: BodyBlock["items"];
+	imports: readonly Import[];
+};
 
 export type Module = {
 	id: number;
@@ -77,9 +96,11 @@ export type ModuleGraph = {
 	frozen: boolean;
 	lookups: Map<string, Lookup>;
 	paths: Map<string, Resolution>; // answers of resolvePath
+	blocks: Map<string, LocalBlock[]>; // answers of localBlocks
 	inherent: Map<string, Decl[]> | null;
 	expanding: Set<Decl>; // the type aliases that a lookup is inside of
 	traitMembers: Set<string> | null;
+	macroNames: Set<string> | null; // of every `macro_rules!`, also those of bodies
 };
 
 /** What else may bring a name, besides what was found. */
@@ -90,7 +111,8 @@ export type Doubt = {
 	outside: (readonly string[])[]; // globs from outside the repo
 };
 
-export type Lookup = Doubt & { found: Target[] };
+/** `gated`: `cfg` may leave out all that was found. */
+export type Lookup = Doubt & { found: Target[]; gated: boolean };
 
 export const KEYWORD_SEGMENTS = new Set(["", "crate", "self", "super", "Self"]);
 export const UNKNOWN: Target = { kind: "unknown" };
@@ -98,9 +120,9 @@ export const UNKNOWN: Target = { kind: "unknown" };
 export const scopeKey = (file: string, modPath: readonly string[]): string =>
 	`${file}\0${modPath.join(".")}`;
 
-/** What tells one scope from another. The `use` lines of a body are all of the same file. */
+/** What tells one scope from another. The blocks of a body are all of the same file. */
 export const placeOf = ({ file, modPath, locals }: Scope): string =>
-	`${scopeKey(file, modPath)}\0${locals.map((use) => use.node.startIndex)}`;
+	`${scopeKey(file, modPath)}\0${locals.map((block) => block.start)}`;
 
 export const memberKey = (
 	file: string,

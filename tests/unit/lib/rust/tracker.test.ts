@@ -1371,6 +1371,399 @@ it.each([
 	expect(await probe(INNER, "", body, "hit")).toEqual(want);
 });
 
+/** Adds the file to the keys of a list, except to "none" and to an unproved name. */
+const keys = (...names: string[]): string[] =>
+	names.map((name) =>
+		name === "none" || name.startsWith("::") ? name : `src/lib.rs::${name}`,
+	);
+
+const NESTED = `${PRELUDE}
+impl Decoy { pub fn make() -> Self { Decoy } }
+pub fn free() {}
+pub fn decoy() -> Decoy { Decoy }
+pub mod deep {
+	pub struct Store;
+	impl Store { pub fn hit(&self) {} pub fn make() -> Self { Store } }
+	pub fn free() {}
+	pub fn build() -> Store { Store }
+	pub const FIXED: super::Decoy = super::Decoy;
+	fn decoy() {}
+}
+pub mod types { pub struct free {} pub struct build {} }
+pub mod kinds { pub enum Kind { Store(super::Decoy), Other } }
+`;
+
+it.each([
+	[
+		"a glob over an alias",
+		"type Store = Decoy; { use crate::deep::*; let x: Store = todo!(); x.hit(); Store::make().hit(); } let x: Store = todo!(); x.hit();",
+		"hit",
+		["deep.Store.hit", "deep.Store.hit", "Decoy.hit"],
+	],
+	[
+		"a glob over an import of a type",
+		"use crate::Decoy as Store; { use crate::deep::*; Store::make(); } Store::make();",
+		"make",
+		["deep.Store.make", "Decoy.make"],
+	],
+	[
+		"a glob over a function",
+		"fn free() {} { use crate::deep::*; free(); } free();",
+		"free",
+		["deep.free", "none"],
+	],
+	[
+		"a glob over an import of a function",
+		"use crate::decoy as build; { use crate::deep::*; build(); } build();",
+		"build",
+		["deep.build", "decoy"],
+	],
+	[
+		"a glob over a constant",
+		"const FIXED: Store = Store; { use crate::deep::*; FIXED.hit(); } FIXED.hit();",
+		"hit",
+		["Decoy.hit", "Store.hit"],
+	],
+	[
+		"a glob over a variable",
+		"let free = || Store; { use crate::deep::*; free(); } free();",
+		"free",
+		["deep.free", "none"],
+	],
+	[
+		"a glob over a generic",
+		"fn n<Store: Clone>(t: Store) { use crate::deep::*; let y: Store = todo!(); y.hit(); }",
+		"hit",
+		["deep.Store.hit"],
+	],
+	[
+		"an import over a glob of the same block",
+		"use crate::deep::*; use crate::free; free(); { use crate::deep::free; free(); }",
+		"free",
+		["free", "deep.free"],
+	],
+	[
+		"an item over a glob of the same block",
+		"fn free() {} use crate::deep::*; free(); build();",
+		"free",
+		["none"],
+	],
+	[
+		"an import over an import",
+		"use crate::free; { use crate::deep::free; free(); } free();",
+		"free",
+		["deep.free", "free"],
+	],
+	[
+		"three blocks",
+		"use crate::deep::*; free(); { use crate::free; free(); { use crate::deep::*; free(); { fn free() {} free(); } } }",
+		"free",
+		["deep.free", "free", "deep.free", "none"],
+	],
+	[
+		"a type over a function",
+		"fn free() {} { use crate::types::free; free(); }",
+		"free",
+		["none"],
+	],
+	[
+		"a type over a function of the module",
+		"{ use crate::types::*; free(); build(); }",
+		"free",
+		["free"],
+	],
+	[
+		"a type over a variable",
+		"let build = Store; { use crate::types::build; build.hit(); }",
+		"hit",
+		["Store.hit"],
+	],
+	[
+		"a module over a function",
+		"fn free() {} { use crate::deep as free; free(); free::free(); }",
+		"free",
+		["none", "deep.free"],
+	],
+	[
+		"a name that the glob may not bring",
+		"fn decoy() {} { use crate::deep::*; decoy(); } { use crate::deep::*; }",
+		"decoy",
+		["none"],
+	],
+	[
+		"an unreadable glob over a function",
+		"fn free() {} { use dep::all::*; free(); } free();",
+		"free",
+		["::free", "none"],
+	],
+	[
+		"an unreadable glob over an alias",
+		"type Store = Decoy; { use dep::all::*; let x: Store = todo!(); x.hit(); }",
+		"hit",
+		["::hit"],
+	],
+	[
+		"an unreadable glob below a readable one",
+		"use dep::all::*; { use crate::deep::*; free(); }",
+		"free",
+		["deep.free"],
+	],
+	[
+		"an unreadable glob above a readable one",
+		"use crate::deep::*; { use dep::all::*; free(); }",
+		"free",
+		["::free"],
+	],
+	[
+		"an import from a dependency over a function",
+		"fn free() {} { use dep::free; free(); }",
+		"free",
+		["::free"],
+	],
+	[
+		"a function of std over a function",
+		"fn swap() {} { use std::mem::swap; swap(); } swap();",
+		"swap",
+		["none", "none"],
+	],
+	[
+		"a glob seen from a nested function",
+		"use crate::deep::*; fn n() { free(); { use crate::free; free(); } }",
+		"free",
+		["deep.free", "free"],
+	],
+	[
+		"a glob seen from a method of the body",
+		"struct L; use crate::deep::*; impl L { fn n(&self) { free(); } }",
+		"free",
+		["deep.free"],
+	],
+	[
+		"a glob and the variables of a closure",
+		"use crate::deep::*; let f = |free: fn()| free(); free();",
+		"free",
+		["none", "deep.free"],
+	],
+	[
+		"a glob inside a closure",
+		"let free = || (); let f = || { use crate::deep::*; free(); };",
+		"free",
+		["deep.free"],
+	],
+	[
+		"variants of an enum of the module",
+		"fn free() {} { use crate::kinds::Kind::*; free(); let s = Store(Decoy); }",
+		"Store",
+		["kinds.Kind.Store"],
+	],
+	[
+		"variants of an enum of the body",
+		"enum Kind { Store(u8), Other } use Kind::*; Store(1); free();",
+		"free",
+		["free"],
+	],
+	[
+		"an enum of the body under the name of one of the module",
+		"enum Kind { Store(u8) } use Kind::Store; Store(1); { use crate::kinds::Kind; use Kind::Store; Store(Decoy); }",
+		"Store",
+		["none", "kinds.Kind.Store"],
+	],
+	[
+		"an import through an import of an outer block",
+		"use crate::deep as tools; { use tools::free; free(); { use crate::types as tools; use tools::free; free(); } }",
+		"free",
+		["deep.free", "deep.free"],
+	],
+	[
+		"a struct literal through an alias of the body",
+		"type Free = crate::types::free; { use crate::types::free as Free; } Free {};",
+		"Free",
+		["types.free"],
+	],
+	[
+		"an item under cfg over one of the module",
+		`${ON} fn free() {} free();`,
+		"free",
+		["::free"],
+	],
+	["an item under cfg alone", `${ON} fn only() {} only();`, "only", ["none"]],
+	[
+		"an import under cfg over a function of the module",
+		`{ ${ON} use crate::deep::free; free(); }`,
+		"free",
+		["::free"],
+	],
+	[
+		"an import in a block under cfg",
+		`${ON} { use crate::deep::free; free(); }`,
+		"free",
+		["deep.free"],
+	],
+	[
+		"a variable under cfg over a function of the module",
+		`{ ${ON} let free = || Store; free(); } free();`,
+		"free",
+		["::free", "free"],
+	],
+	[
+		"a variable under cfg over a glob",
+		`use crate::deep::*; { ${ON} let free = || Store; free(); }`,
+		"free",
+		["::free"],
+	],
+	[
+		"what a macro may bind over a function",
+		"{ kw!(1 free); free(); } free();",
+		"free",
+		["::free", "free"],
+	],
+	[
+		"a variant through an alias of the body",
+		"type Kind = crate::kinds::Kind; { use crate::types::*; Kind::Store(Decoy); }",
+		"Store",
+		["kinds.Kind.Store"],
+	],
+	[
+		"a pattern through an alias of the body",
+		"type Kind = crate::kinds::Kind; if let Kind::Store(x) = todo!() { x.hit(); }",
+		"hit",
+		["Decoy.hit"],
+	],
+	[
+		"a unit struct under a generic of its name",
+		"fn n<Store: Clone>(t: Store) { let s = Store; s.hit(); }",
+		"hit",
+		["Store.hit"],
+	],
+])("ranks the names of nested blocks: %s", async (_n, body, name, want) => {
+	expect(await probe(NESTED, "", body, name)).toEqual(keys(...want));
+});
+
+it("has a trait of a glob in scope beside an item of its name", async () => {
+	const items = `${ZAP}\npub struct Zap;`;
+	const body = "g.hit(); { use crate::m::*; g.hit(); }";
+	expect(await probe(items, "g: G", body, "hit")).toEqual([HIT, MISS]);
+});
+
+it("keeps a trait of an outer block in scope under an item of its name", async () => {
+	const body = "{ use crate::m::Zap; { struct Zap; g.hit(); } } g.hit();";
+	expect(await probe(ZAP, "g: G", body, "hit")).toEqual([MISS, HIT]);
+});
+
+const DEFAULTS = `${PRELUDE}
+impl Store { pub fn len(&self) {} }
+pub struct Slim<T = Decoy> { pub t: T }
+impl<T> Slim<T> {
+	pub fn new(t: T) -> Slim<T> { Slim { t } }
+	pub fn get(&self) -> &T { &self.t }
+	pub fn run(t: T, f: impl Fn(&T)) { f(&t) }
+}
+pub struct Tup<T = Decoy>(pub T);
+pub struct Two<A, B = A> { pub a: A, pub b: B }
+impl<A, B> Two<A, B> { pub fn two(a: A, b: B) -> Self { Two { a, b } } }
+pub struct List<T = Vec<u8>> { pub t: T }
+impl<T> List<T> { pub fn new(t: T) -> Self { List { t } } }
+pub enum Kind<T = Decoy> { V(T), W }
+impl<T> Kind<T> { pub fn of(t: T) -> Self { Kind::V(t) } }
+pub type Alias<T = Store> = Slim<T>;
+pub type Fixed = Slim;
+pub fn takes(s: &Slim) { s.t.hit(); }
+`;
+
+it.each([
+	["a function on a type", "Slim::new(Store).t.hit();", [MISS]],
+	[
+		"a method on the result",
+		"let x = Slim::new(Store); x.get().hit();",
+		[MISS],
+	],
+	["a closure parameter", "Slim::run(Store, |x| x.hit());", [MISS]],
+	["a struct literal", "Slim { t: Store }.t.hit();", [MISS]],
+	["a tuple constructor", "Tup(Store).0.hit();", [MISS]],
+	["a pattern", "let Slim { t } = Slim::new(Store); t.hit();", [MISS]],
+	["an enum", "if let Kind::V(x) = Kind::of(Store) { x.hit(); }", [MISS]],
+	["an alias with a default", "Alias::new(Decoy).t.hit();", [MISS]],
+	["a hole", "Slim::<_>::new(Store).t.hit();", [MISS]],
+	["only a lifetime", "Slim::<'static>::new(Store).t.hit();", [MISS]],
+	["an alias without parameters", "Fixed::new(Decoy).t.hit();", [DECOY]],
+	["a turbofish", "Slim::<Store>::new(Store).t.hit();", [HIT]],
+	[
+		"a turbofish that leaves one out",
+		"Two::<Store>::two(Store, Store).b.hit();",
+		[HIT],
+	],
+	["a written type", "let x: Slim = Slim::new(Decoy); x.t.hit();", [DECOY]],
+	["a type in brackets", "<Slim>::run(Decoy, |x| x.hit());", [DECOY]],
+	["a type in a turbofish", "Vec::<Slim>::new()[0].t.hit();", [DECOY]],
+	[
+		"an alias of the body",
+		"type A = Slim; A::new(Decoy).t.hit(); let x: A = todo!(); x.t.hit();",
+		[DECOY, DECOY],
+	],
+])("leaves a missing type argument open in %s", async (_n, body, want) => {
+	expect(await probe(DEFAULTS, "", body, "hit")).toEqual(want);
+});
+
+it("keeps the default of a parameter in a signature", async () => {
+	expect(await rowsTo(DEFAULTS, "takes", "hit")).toEqual([DECOY]);
+});
+
+it("does not call a method outside for a default that is not meant", async () => {
+	const body = "List::new(Store).t.len();";
+	expect(await probe(DEFAULTS, "", body, "len")).toEqual(["::len"]);
+});
+
+it.each([
+	[
+		"a renamed function",
+		"2021",
+		"pub fn helper() {}",
+		"use helper as h; g.hit();",
+	],
+	[
+		"a renamed static",
+		"2021",
+		"pub static helper: u8 = 0;",
+		"use helper as h; g.hit();",
+	],
+	[
+		"a function in edition 2015",
+		"2015",
+		"pub fn helper() {}",
+		"use helper; g.hit();",
+	],
+	[
+		"a function from a glob",
+		"2021",
+		"mod tools { pub fn helper() {} } use tools::*;",
+		"use helper as h; g.hit();",
+	],
+	[
+		"a function from a glob of the body",
+		"2021",
+		"mod tools { pub fn helper() {} }",
+		"use crate::tools::*; use helper as h; g.hit();",
+	],
+	[
+		"a function of the body",
+		"2021",
+		"",
+		"fn helper() {} use helper as h; g.hit();",
+	],
+])(
+	"does not take a lone name in a use line for a crate: %s",
+	async (_n, edition, items, body) => {
+		const guard = `${PRELUDE}
+pub struct G;
+impl std::ops::Deref for G { type Target = Store; fn deref(&self) -> &Store { todo!() } }`;
+		const a = await analyze({
+			"Cargo.toml": `[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "${edition}"\n`,
+			"src/lib.rs": `${guard}\n${items}\npub fn t(g: G) { ${body} }`,
+		});
+		expect(targets(a, T, "hit")).toEqual([HIT]);
+	},
+);
+
 const FREE_FNS = `${PRELUDE}
 pub fn free() {}
 pub fn swap() {}
@@ -1433,10 +1826,72 @@ it.each([
 	["a name after if", "log!(if s { 1 } else { 2 }); s.hit();", HIT],
 	["a name after return", "log!(return s); s.hit();", HIT],
 	["a name in front of as", "log!(s as u8); s.hit();", HIT],
+	["a name after as", "kw!(y as s); s.hit();", MISS],
+	["a name after in", "kw!(in s); s.hit();", MISS],
+	["a name after in of a for", "log!(for x in s {}); s.hit();", HIT],
+	["a name in angle brackets", "kw!(<s>); s.hit();", MISS],
+	["a name in a list in angle brackets", "kw!(<a, s>); s.hit();", MISS],
+	["a name between comparisons", "log!(a < s, s > b); s.hit();", HIT],
+	["a name after a generic type", "kw!(Vec<u8> s); s.hit();", MISS],
+	["a name after #", "kw!(#s); s.hit();", MISS],
+	["a name after $", "kw!($s); s.hit();", MISS],
+	["a name after ~", "kw!(~s); s.hit();", MISS],
+	["a name in front of ~", "kw!(s ~ 1); s.hit();", MISS],
+	["a name after a number", "kw!(1 s); s.hit();", MISS],
+	["a name in front of a number", "kw!(s 1); s.hit();", MISS],
+	["a name in front of if", "kw!(s if true); s.hit();", MISS],
+	["a name after a group", "kw!((1) s); s.hit();", MISS],
+	["a name in a comparison", "log!(s == 1, s != 1); s.hit();", HIT],
+	["a name behind &", "log!(1, &s); s.hit();", HIT],
+	["a name with an operator", "log!(s + 1, !s, *s, 1..s); s.hit();", HIT],
+	["a name with a question mark", "log!(s?, s?.n, s? + 1); s.hit();", HIT],
+	["a name in front of ? and a word", "kw!(s ? 1); s.hit();", MISS],
+	["a name in front of a lone operator", "kw!(s +); s.hit();", MISS],
+	["a name after a lone operator", "kw!(+ s); s.hit();", MISS],
+	["a name between strings", 'kw!("a" s "b"); s.hit();', MISS],
+	["a name after a lifetime", "kw!('a s); s.hit();", MISS],
+	["a name in a list with a string", 'log!("a", s + 1, "b"); s.hit();', HIT],
+	["a value of a break", "log!(loop { break 'a s }); s.hit();", HIT],
+	["a value of let-else", "log!(let y = s else {}); s.hit();", HIT],
 ])(
 	"hides what a macro with its own words may bind: %s",
 	async (_n, body, want) => {
 		expect(await probe(PRELUDE, "s: Store", body, "hit")).toEqual([want]);
+	},
+);
+
+it.each([
+	["a field of tracing", "", "tracing::trace!(?s, n = 1); s.hit();", HIT],
+	["a shown field", "", 'tracing::info!(%s, "x"); s.hit();', HIT],
+	["a field alone", "", 'tracing::debug!(s, "x"); s.hit();', HIT],
+	["a span", "", 'tracing::debug_span!("x", ?s); s.hit();', HIT],
+	["a macro without a path", "", "warn!(s:? = 1); s.hit();", HIT],
+	[
+		"a macro of the repo",
+		"macro_rules! trace { (? $a:ident) => { let $a = Decoy; }; }",
+		"trace!(?s); s.hit();",
+		MISS,
+	],
+	["another macro", "", "kw!(?s); s.hit();", MISS],
+])(
+	"keeps a variable that a logging macro reads: %s",
+	async (_n, items, body, want) => {
+		const code = `${items}\n${PRELUDE}`;
+		expect(await probe(code, "s: Store", body, "hit")).toEqual([want]);
+	},
+);
+
+it.each([
+	["of std", "use std::vec::Vec;", "none"],
+	["of the repo", "use crate::own::Vec;", "::new"],
+])(
+	"reads a name of the prelude beside a gated import %s and an item macro",
+	async (_n, use, want) => {
+		const items = `make_items! {}
+#[cfg(feature = "x")]
+${use}
+mod own { pub struct Vec; impl Vec { pub fn new() -> Vec { Vec } } }`;
+		expect(await probe(items, "", "Vec::new();", "new")).toEqual([want]);
 	},
 );
 

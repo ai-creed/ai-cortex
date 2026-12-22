@@ -16,11 +16,10 @@ import {
 } from "./repo-decls.js";
 import {
 	bindGated,
+	blockFrame,
 	childrenOf,
 	followsMacro,
 	hideByMacro,
-	hoist,
-	isGeneric,
 	lookupName,
 	nameOf,
 	newFrame,
@@ -256,22 +255,19 @@ function pathValue(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 	const [head] = segments;
 	if (head === "Self") {
 		if (segments.length === 1) return context.self;
-		const constructor = constructorOf(walk, node, frame, context);
+		const constructor = constructorOf(walk, node, "value", frame, context);
 		return constructor && "decl" in constructor
 			? made(walk, constructor.decl)
 			: selfConstant(walk, segments, context);
 	}
-	const named = lookupName(
-		frame,
-		head,
-		segments.length === 1 ? "value" : "type",
-	);
+	const ns = segments.length === 1 ? "value" : "type";
+	const named = lookupName(walk, frame, head, ns, context);
 	if (named) {
 		if (segments.length > 1) return UNKNOWN;
 		if (named.k === "variable") return named.type;
 		if (named.k !== "item") return UNKNOWN;
 		return join(
-			named.item.value.map((item) => {
+			named.nodes.map((item) => {
 				const type = item.childForFieldName("type");
 				return ["const_item", "static_item"].includes(item.type) && type
 					? writtenBy(walk, item, type, named.frame, context)
@@ -279,7 +275,6 @@ function pathValue(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			}),
 		);
 	}
-	if (isGeneric(frame, head, context)) return UNKNOWN;
 	const found = resolve(walk, segments, "value", frame, context);
 	if (found.kind === "outside")
 		return found.path.at(-1) === "None" && STD_CRATES.has(found.path[0])
@@ -311,7 +306,7 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 		case "scoped_identifier":
 			return pathValue(walk, node, frame, context);
 		case "self": {
-			const named = lookupName(frame, "self", "value");
+			const named = lookupName(walk, frame, "self", "value", context);
 			return named?.k === "variable" ? named.type : UNKNOWN;
 		}
 		case "string_literal":
@@ -600,14 +595,8 @@ export function block(
 ): Ty {
 	if (!node) return UNKNOWN;
 	if (node.type !== "block") return expression(walk, node, parent, context);
-	const frame = newFrame(parent);
+	const frame = blockFrame(walk, node, parent);
 	const statements = entriesOf(node, walk.file.source, context.conditions);
-	hoist(
-		walk,
-		statements.map((statement) => statement.node),
-		frame,
-		context.modPath,
-	);
 	// What may give the block its value: the last statement, and before one under `cfg` the one that may take its place.
 	const tails: { type: Ty; isValue: boolean; gated: boolean }[] = [];
 	let diverges = false;
@@ -621,7 +610,7 @@ export function block(
 				continue;
 			case "let_declaration":
 				if (gated)
-					bindGated(frame, (into) =>
+					bindGated(walk, frame, context, (into) =>
 						letStatement(walk, statement, into, context),
 					);
 				else type = letStatement(walk, statement, frame, context);
@@ -630,11 +619,12 @@ export function block(
 				const [inner] = childrenOf(statement);
 				type = expression(walk, inner, frame, context);
 				isValue = walk.file.source[statement.endIndex - 1] !== ";";
-				if (inner?.type === "macro_invocation") hideByMacro(walk, inner, frame);
+				if (inner?.type === "macro_invocation")
+					hideByMacro(walk, inner, frame, context);
 				break;
 			}
 			case "macro_invocation":
-				hideByMacro(walk, statement, frame);
+				hideByMacro(walk, statement, frame, context);
 				isValue = true;
 				type = UNKNOWN;
 				break;
