@@ -16,16 +16,21 @@ import {
 	type Form,
 	type Method,
 	type MethodIndex,
+	type TraitImpl,
 	UNKNOWN,
 } from "./method-index.js";
 import { derefOf } from "./steps.js";
-import { stdRef } from "./trait-refs.js";
+import { stdRef, type TraitRef } from "./trait-refs.js";
 import {
 	chainsOf,
 	closureOf,
 	core,
+	deepBase,
+	type Env,
 	envOf,
 	fits,
+	implsFor,
+	isPointer,
 	newLookup,
 	ref,
 } from "./traits.js";
@@ -207,6 +212,8 @@ function walk(
 ): Found {
 	const passed = passedNothing();
 	let step: Ty | null = receiver;
+	// rustc does not take by value what only unsizing gives: an array as its slice.
+	let isUnsized = false;
 	for (let i = 0; step; i++) {
 		if (
 			i === MAX_STEPS ||
@@ -219,12 +226,14 @@ function walk(
 				? found({ kind: "outside" })
 				: unproved(query.name);
 		passed.repoReceiver ||= isRepo(step);
-		for (const place of [step, ref(step, false), ref(step, true)]) {
+		const borrowed = [ref(step, false), ref(step, true)];
+		for (const place of isUnsized ? borrowed : [step, ...borrowed]) {
 			const here = candidatesAt(query, place);
 			for (const c of here) candidates.add(c.target);
 			const decided = decide(query, passed, here);
 			if (decided) return decided;
 		}
+		isUnsized = step.k === "std" && step.name === "array";
 		step = derefOf(query.env, step);
 	}
 	return conclude(query, passed);
@@ -283,41 +292,62 @@ export function markSelfForms(
 	type: Ty,
 	found: Found,
 	byPath: boolean,
+	refs = 0,
 ): Found {
 	const { outcome } = found;
 	if (outcome.kind !== "linked") return found;
 	const inherent = implMethods(query, type, null)
 		.filter(({ method }) => method.decl.key === outcome.key)
 		.map(({ method }) => method.form);
-	const traits = traitForms(query, type, outcome.key, byPath);
 	// Only two methods can differ: where one of the two takes no `self`, a call names one of them alone.
-	const isMixed = inherent.some(
-		(own) =>
-			own !== null &&
-			traits.some((form) => form !== null && (own === "other" || form !== own)),
+	const own = inherent.filter((form) => form !== null);
+	if (own.length === 0) return found;
+	const traits = traitForms(query, type, outcome.key, byPath, refs);
+	const isMixed = own.some((mine) =>
+		traits.some(
+			(forms) =>
+				forms[0] !== null && (mine === "other" || !forms.includes(mine)),
+		),
 	);
 	return isMixed
 		? { ...found, outcome: { ...outcome, mixedSelf: true } }
 		: found;
 }
 
-/** How the trait methods under `key` take `self`, the references of the target of their `impl` included. */
+/** The impls of a trait that may cover the type itself or a reference to it. */
+const implsBehind = (env: Env, trait: TraitRef, type: Ty): TraitImpl[] => [
+	...implsFor(env, trait, type),
+	...(env.index.traitImpls.byTrait.get(trait.id)?.byTarget.get("&") ?? []),
+];
+
+/** The most references that a receiver of this type may stand behind, pointers around them passed over. */
+function referencesOf(t: Ty): number {
+	if (t.k === "maybeRef" || deepBase(t)) return Infinity;
+	if (t.k === "ref") return 1 + referencesOf(t.to);
+	return isPointer(t) ? referencesOf(t.args[0] ?? UNKNOWN) : 0;
+}
+
+/**
+ * The ways in which each trait method under `key` can be said to take `self`: with the references of the target of its
+ * `impl`, and as written when a receiver behind `refs` references cannot be the type that the `impl` is for.
+ */
 function traitForms(
 	query: Query,
 	type: Ty,
 	key: string,
 	byPath: boolean,
-): Form[] {
+	refs: number,
+): Form[][] {
 	const { env, name } = query;
 	const { index } = env;
 	const own = (methods: Method[] = []) =>
 		methods.filter((method) => method.decl.key === key);
 	if (type.k === "bound")
 		return [...closureOf(index, type).repo].flatMap((trait) =>
-			own(index.traits.get(trait)?.methods.get(name)).map((m) => m.form),
+			own(index.traits.get(trait)?.methods.get(name)).map((m) => [m.form]),
 		);
 	return traitsFor(query).flatMap(({ ref: trait }) =>
-		(index.traitImpls.byTrait.get(trait.id)?.all ?? []).flatMap((impl) => {
+		implsBehind(env, trait, type).flatMap((impl) => {
 			const methods = own(impl.written.get(name));
 			if (methods.length === 0) return [];
 			let { target } = impl;
@@ -331,11 +361,12 @@ function traitForms(
 				fits(env, { ...impl, target }, type) === "no"
 			)
 				return [];
-			return methods.map(({ form }) =>
-				form === null || form === "other"
-					? form
-					: (form.replace("Self", `${references}Self`) as Form),
-			);
+			const count = references.split("&").length - 1;
+			return methods.map(({ form }) => {
+				if (form === null || form === "other") return [form];
+				const whole = form.replace("Self", `${references}Self`) as Form;
+				return count > 0 && refs <= count ? [whole, form] : [whole];
+			});
 		}),
 	);
 }
@@ -353,7 +384,13 @@ export function findMethod(
 		receiver.k === "maybeRef"
 			? anyReferences(query, receiver.to)
 			: walk(query, receiver, new Set());
-	return markSelfForms(query, core(result.owner ?? receiver), result, false);
+	return markSelfForms(
+		query,
+		core(result.owner ?? receiver),
+		result,
+		false,
+		referencesOf(receiver),
+	);
 }
 
 export const lookupMethod = (

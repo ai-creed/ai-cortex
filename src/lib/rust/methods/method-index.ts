@@ -396,7 +396,7 @@ function addInherent(
 	const { target } = entry;
 	if (target.k === "bound" && target.dyn) {
 		const [trait] = target.traits;
-		if (trait && target.traits.length === 1 && target.outside.length === 0)
+		if (trait && target.traits.length === 1)
 			addTo(index.dynInherent, `r:${trait.key}`, entry);
 		return;
 	}
@@ -608,7 +608,7 @@ function addTrait(index: MethodIndex, file: FileDecls, decl: Decl): void {
 		.filter((c) => c?.type === "where_clause")
 		.flatMap((clause) => entriesOf(clause, file.source))
 		.filter(({ node }) => {
-			const left = node.childForFieldName("left");
+			const left = subjectOf(node);
 			return left && textIn(file.source, left) === "Self";
 		})
 		.map(({ node }) => node);

@@ -32,6 +32,7 @@ import {
 	fitsDeep,
 	hasTraitRef,
 	implsFor,
+	match,
 	isPointer,
 	type Known,
 	least,
@@ -211,11 +212,11 @@ export function implMethods(
 	const impls =
 		type.k === "repo"
 			? (index.inherent.get(type.decl.key) ?? [])
-			: type.k === "bound" &&
-				  type.dyn &&
-				  type.traits.length === 1 &&
-				  type.outside.length === 0
-				? (index.dynInherent.get(`r:${type.traits[0].key}`) ?? [])
+			: type.k === "bound" && type.dyn && type.traits.length === 1
+				? // `dyn Port` and `dyn Port + Send` are two types, each with its own impls.
+					(index.dynInherent.get(`r:${type.traits[0].key}`) ?? []).filter(
+						(impl) => match(impl.target, type, new Map()) === "yes",
+					)
 				: [];
 	return impls.flatMap((impl) => {
 		const methods = impl.methods.get(name);

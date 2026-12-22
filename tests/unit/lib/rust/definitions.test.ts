@@ -101,8 +101,8 @@ pub fn named(x: X, y: X) { <X as Tr>::go(x); Tr::go(y); }
 it.each([
 	[
 		"the trait is not in scope",
-		"pub mod a { pub struct X; impl X { pub fn go(&self) {} }\npub mod b { pub trait Tr { fn go(self); } impl Tr for super::X { fn go(self) {} } } }\npub fn call(x: a::X) { x.go(); }",
-		"a.X.go",
+		"pub mod a { pub struct X; impl X { pub fn go(&self) {} }\nimpl b::Tr for X { fn go(self) {} }\npub mod b { pub trait Tr { fn go(self); } } }\npub fn call(x: a::X) { x.go(); }",
+		"a.X.go#1",
 	],
 	[
 		"the trait impl does not cover the type",
@@ -130,7 +130,7 @@ it.each([
 		"tuple.go#2",
 	],
 ])("records the definition when %s", async (_n, source, want) => {
-	expect(await calls(source, "go")).toEqual([expect.stringContaining(want)]);
+	expect(await calls(source, "go")).toEqual([want]);
 });
 
 it("records no definition for different self forms behind a pointer or unseen references", async () => {
@@ -311,4 +311,72 @@ it("records the definition that makes an unproved call", async () => {
 	expect(all.calls).toHaveLength(1);
 	expect(all.calls[0]).toMatchObject({ to: "::gone", fromDef: 1 });
 	expect(all.calls[0].toDef).toBeUndefined();
+});
+
+const AUTO = `
+pub trait P {}
+pub trait Tr { fn go(&self); }
+impl dyn P + Send { pub fn go(&self) {} }
+`;
+
+it.each([
+	[
+		"an impl of the trait for that type",
+		"impl Tr for dyn P + Send { fn go(&self) {} }",
+		["P.go#1", "P.go#1", "P.go#1"],
+	],
+	[
+		"a blanket impl of the trait",
+		"impl<T: ?Sized> Tr for T { fn go(&self) {} }",
+		// A `Box` of the type is itself a `T`, which rustc reaches first.
+		["P.go", "T.go", "P.go"],
+	],
+])(
+	"finds the inherent method of a dyn type with an auto trait before %s",
+	async (_n, impl, want) => {
+		const source = `${AUTO}${impl}
+pub fn call(x: &'static (dyn P + Send), b: Box<dyn P + Send>) { x.go(); b.go(); <dyn P + Send>::go(x); }
+`;
+		expect(await calls(source, "go")).toEqual(want);
+	},
+);
+
+it("keeps the inherent method of a dyn type with an auto trait from the type without it", async () => {
+	const source = `${AUTO}impl<T: ?Sized> Tr for T { fn go(&self) {} }
+pub fn call(x: &dyn P) { x.go(); }
+`;
+	expect(await calls(source, "go")).toEqual(["T.go"]);
+});
+
+it("takes self written the same way as the same form, whatever the target of the impl", async () => {
+	const source = `
+pub struct St;
+impl St { pub fn save(&self) {} }
+pub trait Sg { fn save(&self); }
+impl Sg for St { fn save(&self) {} }
+impl Sg for &St { fn save(&self) {} }
+pub fn call(s: &St, t: St) { s.save(); t.save(); }
+pub fn twice(s: &&St) { s.save(); }
+`;
+	expect(await calls(source, "save")).toEqual(["St.save#1", "St.save#1"]);
+	expect(await calls(source, "save", "twice")).toEqual(["St.save#0"]);
+});
+
+it("reads a supertrait that stands after where with a lifetime", async () => {
+	const source = `
+pub mod m { pub trait C<'a> { fn go(&self) {} } }
+pub trait Tz where for<'a> Self: m::C<'a> { fn z(&self) { self.go(); } }
+`;
+	expect(await calls(source, "go", "Tz.z")).toEqual(["m.C.go+trait"]);
+});
+
+it("does not take an array by value as the slice that it unsizes to", async () => {
+	const source = `
+pub struct A;
+pub trait Tr { fn go(self) where Self: Sized {} }
+impl Tr for [A] {}
+impl Tr for &[A] { fn go(self) {} }
+pub fn call(x: [A; 2]) { x.go(); }
+`;
+	expect(await calls(source, "go")).toEqual(["slice.go"]);
 });
