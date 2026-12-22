@@ -19,15 +19,18 @@ File discovery can still return unsupported-language files by path and content s
 
 ## Navigation index (3.2)
 
-Besides the call graph, the index records `symbols` (declarations with a declaration range and an identifier range) and `refs` (identifier occurrences with resolved targets). TypeScript and JavaScript are complete; Python and C-family are best effort, so omissions there are not a contract violation. The union of kinds is advertised in `meta.navCapabilities`.
+Besides the call graph, the index records `symbols` (declarations with a declaration range and an identifier range) and `refs` (identifier occurrences with resolved targets). TypeScript and JavaScript are complete; Python, C-family and Rust are best effort, so omissions there are not a contract violation. The union of kinds is advertised in `meta.navCapabilities`.
 
 | Language | Symbol kinds | Reference kinds | Coverage |
 |---|---|---|---|
 | TypeScript / JavaScript | `function`, `method`, `class`, `interface`, `type`, `enum`, `enum_member`, `variable`, `property`, `namespace` | `call`, `new`, `type`, `extends`, `implements`, `import`, `export`, `member`, `jsx`, `decorator` | complete |
 | Python | `function`, `method`, `class`, `variable` | `call`, `import`, `extends` | best effort |
 | C / C++ | `function`, `method`, `class`, `struct`, `enum`, `enum_member`, `type`, `macro`, `variable`, `property` | `call`, `new` | best effort |
+| Rust | `function`, `method`, `struct`, `enum`, `enum_member`, `interface`, `type`, `variable`, `property`, `namespace`, `macro` | none yet | best effort |
 
 C-family `qualified_name` values use `.` as the container separator (`ns.Foo.bar`), not `::`, matching every other language. Keys for C and C++ repos changed accordingly in 3.2. Struct and class fields are emitted as `property`.
+
+Rust names use `.` as well. A trait is an `interface`, a union a `struct`, a `const` or `static` a `variable`, a named field a `property`, and an inline `mod` a `namespace`. Items inside function bodies and items that a macro generates are not listed.
 
 ## TypeScript And JavaScript
 
@@ -156,6 +159,8 @@ type LanguageAdapter = {
 	};
 	extractImports(...): Promise<RawImportSite[]>;
 	extractCallGraph?(...): Promise<RawCallData>;
+	/** For a language whose files cannot be resolved one at a time. `contents` is keyed by repo-relative path. */
+	analyzeRepo?(contents: ReadonlyMap<string, string>): RepoAnalysis;
 };
 ```
 

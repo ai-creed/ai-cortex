@@ -1114,10 +1114,12 @@ function resolveFirst(
 				? [UNKNOWN]
 				: crates;
 	}
+	const prelude = PRELUDE[ns].get(name);
+	// Many modules have an item macro, and hardly any defines `Vec`, so here it must hold the name to count.
+	if (prelude && !doubt.macros?.has(name)) doubt.macros = null;
 	if (isOpen(doubt)) return [UNKNOWN];
 
 	const { outside } = doubt;
-	const prelude = PRELUDE[ns].get(name);
 	// Any other crate name is external.
 	const crateLike =
 		length > 1 && /^[a-z_]/u.test(name) && !PRIMITIVES.has(name);

@@ -722,10 +722,14 @@ const DEPENDENCIES: Files = {
 };
 
 /** What `path` means in a function of src/lib.rs, with the `use` lines of its body. */
-function inBody(source: string, path: string): string {
+function inBody(
+	source: string,
+	path: string,
+	ns: "type" | "value" = "value",
+): string {
 	const { graph, files } = build({ ...DEPENDENCIES, "src/lib.rs": source });
 	const scope = scopeOf("src/lib.rs", "", files.get("src/lib.rs")!.localUses);
-	const found = resolvePath(graph, scope, path.split("::"), "value");
+	const found = resolvePath(graph, scope, path.split("::"), ns);
 	return found.kind === "outside" ? found.path.join("::") : print(found);
 }
 
@@ -815,6 +819,59 @@ it.each([
 ])("doubts a crate name by what may hide it: %s %s", (source, path, want) => {
 	expect(inBody(source, path)).toBe(want);
 });
+
+const LOCALS = "thread_local! {}";
+
+it.each<[string, string, string, ("type" | "value")?]>([
+	[LOCALS, "Vec", "std::vec::Vec", "type"],
+	[LOCALS, "Option", "std::option::Option", "type"],
+	[LOCALS, "Clone", "std::clone::Clone", "type"],
+	[LOCALS, "Some", "std::option::Option::Some"],
+	[LOCALS, "drop", "std::mem::drop"],
+	[LOCALS, "Vec::new", "std::vec::Vec::new"],
+	[`mod m { ${LOCALS} } use m::*;`, "Vec", "std::vec::Vec", "type"],
+	[
+		`mod m { ${LOCALS} } fn t() { use crate::m::*; }`,
+		"Vec",
+		"std::vec::Vec",
+		"type",
+	],
+	["mk!(Vec);", "Vec", "unknown", "type"],
+	["mk!(Vec);", "Option", "std::option::Option", "type"],
+	["mk!(drop);", "drop", "unknown"],
+	["mod m { mk!(Vec); } use m::*;", "Vec", "unknown", "type"],
+	["macro_rules! m { () => { struct Vec; }; } m!();", "Vec", "unknown", "type"],
+	[
+		"macro_rules! m { () => { inner!(); }; } macro_rules! inner { () => { struct Vec; }; } m!();",
+		"Vec",
+		"unknown",
+		"type",
+	],
+	["use crate::nope::*;", "Vec", "unknown", "type"],
+	[`${LOCALS} use crate::nope::*;`, "Vec", "unknown", "type"],
+	[`${LOCALS} use crate::nope::Vec;`, "Vec", "unknown", "type"],
+	[`${LOCALS} ${DEP_GLOB}`, "Vec", "dep::prelude::Vec", "type"],
+	[`${LOCALS} use std::fmt::*;`, "Result", "std::fmt::Result", "type"],
+	[LOCALS, "foo::x", "unknown"],
+	[LOCALS, "u8", "unknown", "type"],
+])(
+	"doubts a prelude name by what may hide it: %s %s",
+	(source, path, want, ns) => {
+		expect(inBody(source, path, ns)).toBe(want);
+	},
+);
+
+it.each([LOCALS, "mk!(Clone);"])(
+	"keeps the prelude traits in scope beside an item macro: %s",
+	(source) => {
+		const { graph } = build({ "src/lib.rs": source });
+		const trait = (path: string) =>
+			traitScope(graph, scopeOf("src/lib.rs"), { path: path.split("::") });
+		expect(trait("std::clone::Clone")).toBe("in");
+		expect(trait("std::string::ToString")).toBe("in");
+		expect(trait("std::fmt::Write")).toBe("unknown");
+	},
+);
 
 it.each([
 	["String::mk", "unknown"],

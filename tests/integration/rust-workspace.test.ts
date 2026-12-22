@@ -98,14 +98,15 @@ it("never runs a Rust tool and writes nothing into the repo", async () => {
 	}
 	vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
 	try {
-		const status = () =>
-			execFileSync("git", ["-C", dir, "status", "--porcelain", "--ignored"], {
-				encoding: "utf8",
-			});
-		const before = status();
 		await buildIndex(resolveRepoIdentity(dir));
 		expect(fs.existsSync(marker)).toBe(false);
-		expect(status()).toBe(before);
+		// The repo was committed before its first indexing, so whatever indexing leaves behind shows here.
+		const status = execFileSync(
+			"git",
+			["-C", dir, "status", "--porcelain", "--ignored"],
+			{ encoding: "utf8" },
+		);
+		expect(status).toBe("");
 	} finally {
 		vi.unstubAllEnvs();
 	}

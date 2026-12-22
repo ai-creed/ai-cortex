@@ -39,7 +39,8 @@ The structural index supports more than one language, but call graph quality var
 | TypeScript / JavaScript | File index, imports, functions, call graph |
 | Python | File index, imports, functions, partial call graph |
 | C / C++ | File index, functions, partial call graph |
-| Go / Rust | File indexing only; no call graph |
+| Go | File indexing only; no call graph |
+| Rust | File index, imports, functions, methods and types; no call graph yet |
 | Other languages | No parser-backed structural analysis |
 
 Python limitations:
