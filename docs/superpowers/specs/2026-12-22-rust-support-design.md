@@ -1,0 +1,440 @@
+# Rust support: symbols, type-tracked calls, and honest blast radius
+
+Status: approved 2026-12-22
+
+## Goal and why
+
+ai-cortex indexes `.rs` files by path and text only. Agents working in Rust
+repos get no symbols, no imports, no call graph and no `blast_radius`. The
+owner now writes Rust and wants the same support the other languages have.
+
+The owner set the rule that shapes this work: missing a real caller and listing
+a caller that is not real are equally bad. So:
+
+> Every caller listed as a caller is proved. Anything that cannot be proved is
+> shown as unproved, never hidden and never mixed in.
+
+This guarantee is for Rust. C and C++ calls can still be linked by a unique name
+across the repo, as they are today, and changing that is out of scope
+**(my call)**.
+
+A decision marked **(my call)** was made by the agent that wrote this spec, not
+by the owner. The details added after the builder check, listed at the end of
+the decision log, are also the agent's.
+
+### What was measured
+
+A throwaway prototype was run on desmondos, the owner's Rust project (commit
+`27efaef`, 198 files, about 78,600 lines), and scored against rust-analyzer's
+index.
+
+| Approach | Real calls linked | Wrong |
+| --- | --- | --- |
+| `self.method()` only | 9% of method calls | not measured |
+| Guess by unique function name | 33% of method calls | more than half of all links were invented |
+| Track types from the source | 95% of method calls, 96.5% of all calls | 0 invented, 0.04% wrong target |
+
+- Parsing and tracking took about 1 s. rust-analyzer took 24 s and 1.6 GB.
+- 61% of methods that implement one of the repo's own traits have no direct
+  callers. All of those are called through the trait.
+- On ripgrep there were no exact answers to score against. Forty random method
+  links were read by hand and all looked right.
+
+This is one scored repo, so it is evidence and not proof.
+
+## Non-goals
+
+- rust-analyzer as an engine. See "Dogfooding" for what would bring it back.
+- Running `cargo`, `rustc`, build scripts or any project code, ever.
+- Code inside external crates, and code that macros generate.
+- `callersViaTrait` for other languages, such as TypeScript interfaces.
+- Type tracking for other languages, and changing how C and C++ calls link.
+- Go support.
+
+## Behavior
+
+### 1. Symbols
+
+A new adapter handles `.rs` using the WASM grammar shipped in
+`tree-sitter-rust` 0.24. It is registered like the existing ones.
+
+| Rust | Symbol kind |
+| --- | --- |
+| `fn` at module scope | `function` |
+| `fn` in an `impl` or `trait`, with or without `self` | `method` |
+| `struct`, `union` | `struct` |
+| `enum` / variant | `enum` / `enum_member` |
+| `trait` | `interface` |
+| `type` alias, associated type | `type` |
+| `const`, `static`, associated `const` | `variable` |
+| named field of a struct or a struct variant | `property` |
+| `mod name { ... }` | `namespace` |
+| `macro_rules!` | `macro` |
+
+- Qualified names use `.`: `Store.save`, and `tests.helper` for a function in an
+  inline `mod tests`. The module path of the file is not included.
+- A method is keyed by the file that holds its `impl` block, which can differ
+  from the file that declares the type. Generic arguments are dropped, so
+  `impl From<A> for X` and `impl From<B> for X` share the key `X.from`, the way
+  overloads already do.
+- Other definitions can share a key too: `fmt` for `Display` and `Debug`, an
+  inherent `save` and a trait's `save` on one type, or `cfg` variants. They count
+  as one candidate, a call links to the shared key, and `trait_impls` gets a row
+  for each trait. This mixes their callers, and the limitations page says so.
+- `impl` blocks for types outside the repo use the bare type name: `str.shout`,
+  `Vec.total`, `slice.total`, `tuple.total`. References are dropped, and a
+  blanket `impl<T> Ext for T` gives `T.shout`. `container_key` is NULL when the
+  type is not declared in the same file.
+- `r#type` is stored as `type`. Tuple fields and `const _` are not emitted.
+- Items inside a function body are not emitted, matching the index contract. A
+  call to such an item must not be linked to a same-named item outside it.
+- A trait method without a body and a function in an `extern` block have
+  `is_declaration_only = 1`.
+- Every `pub` form counts as `exported`. A trait's methods take the trait's
+  visibility, and variants take the enum's. `macro_rules!` is `exported` when it
+  has `#[macro_export]`. Methods in `impl Trait for Type` are `exported`
+  **(my call)**.
+- Reference kinds emitted, best effort like Python and C-family: `call`, `new`,
+  `type`, `implements`, `extends` (supertraits), `import`, `export` (`pub use`)
+  and the new kind `value` from section 4.
+- Struct literals and tuple-struct or variant constructors are recorded with
+  kind `new`, in `refs` and in `calls` **(my call)**.
+
+### 2. Modules and imports
+
+- Crates are found by reading the `Cargo.toml` files in the repo: workspace
+  members, package and library names, explicit target paths, and Cargo's default
+  target locations (`src/lib.rs`, `src/main.rs`, `src/bin/`, `tests/`,
+  `examples/`, `benches/`, `build.rs`).
+- A crate can name another repo crate only when it declares a path dependency on
+  it, directly or through `workspace = true`, under the renamed name if there is
+  one. Binaries, tests, examples and benches can also name their own package's
+  library. Any other crate name is external.
+- Files are found from each crate root by following `mod name;` to `name.rs` or
+  `name/mod.rs`, and `#[path = "..."]` when present.
+- Paths starting with `crate`, `self`, `super`, a usable crate name or an
+  imported name are resolved through that module tree, including `pub use`
+  re-exports and glob imports. Both chains of re-exports and nested globs are
+  followed until they end or repeat.
+- `imports` gets one edge per distinct repo file that a file reaches by `use` or
+  `mod name;`. The edge points at the module named in the path, not at the file
+  behind a re-export. A file never has an edge to itself.
+- All `cfg` branches are read. No platform or feature is assumed.
+- One file can belong to several crates, which is common for shared test
+  helpers. Crates where a path does not resolve are ignored. If two crates give
+  two different targets, the result is ambiguous and therefore unproved.
+- A `.rs` file no crate reaches still gets symbols and same-file resolution.
+
+### 3. Type tracking
+
+The tracker needs the declarations of the whole repo, so it runs after all Rust
+files are parsed. Types come from what the source writes down:
+
+- parameter, `let`, field, `const` and `static` types, and return types;
+- struct literals, constructors, and associated functions that return `Self`;
+- generic bounds, `impl Trait` and `dyn Trait`.
+
+They flow through `let` and every pattern form, `if let`, `let ... else`,
+`match`, `for`, closures, blocks, `?`, `.await`, references, field access,
+indexing and method chains. Smart pointers and guards such as `Box`, `Rc`,
+`Arc`, `Cow`, `MutexGuard` and `Ref` are looked through, and so is a repo type's
+own `Deref` target. A built-in table gives the result types of common standard
+library methods on `Option`, `Result`, `Vec`, slices, iterators, maps, `Mutex`
+and `RefCell`. A binding whose type is unknown hides any outer binding with the
+same name.
+
+Each call then has exactly one of these outcomes:
+
+| What is known | Outcome |
+| --- | --- |
+| Path or bare call that resolves to one repo function | Linked |
+| Receiver is a repo type with one matching method | Linked to that method |
+| Receiver is a repo type that relies on a trait's default body | Linked to the trait's method |
+| Receiver is `dyn Trait`, `impl Trait` or a bounded generic, one bound or its supertrait has the method | Linked to the trait's method |
+| Receiver is an external type, one repo trait in scope adds the method to it, and the type is known to have no such method itself | Linked to that `impl`'s method |
+| Callee is a local `fn`, a closure, a function parameter or a function stored in a field | No row in `calls` |
+| Target is certainly outside the repo | No row in `calls`; its `refs` row stays unresolved |
+| Anything else, including two or more candidates | Unproved: `calls.to_key = '::name'` |
+
+- When a repo type has no matching method, the call is outside the repo only if
+  the method belongs to a standard library trait that the type visibly derives or
+  implements, or to a standard blanket implementation such as `to_string` or
+  `into`. Otherwise it is unproved. That includes methods from third-party
+  derives.
+- Matching by name alone never creates a link.
+- A call inside a closure, a nested `fn` or a local `impl` belongs to the
+  outermost function that has a symbol. A call in a `const` or `static`
+  initializer belongs to that symbol. A call at module scope with no symbol
+  around it gets a `refs` row only, and `blast_radius` picks it up from there.
+- An unproved call made through an alias (`use a::parse as p; p()`) stores the
+  original name, `::parse`. Its `refs` row keeps the written name.
+
+**Macros.** The arguments of these macros are read as normal code, nested uses
+included, with source positions unchanged: the `assert` and `debug_assert`
+families, `format`, the `print` and `write` families, `panic`, `todo`,
+`unimplemented`, `unreachable`, `dbg`, `vec`, `anyhow`, `bail`, `ensure`, and
+the first argument of `matches`. A repo macro with one of these names is treated
+as an unknown macro. In every other macro call, and in `macro_rules!` bodies,
+each `name(` whose name is a repo function or method becomes an unproved call,
+with kind `method` when it follows a `.` **(my call)**. It gets rows in both
+`calls` and `refs`, and its range runs from the name to the closing parenthesis.
+
+### 4. Index contract 3.3
+
+`schemaVersion` becomes `3.3`. ai-cortex's own readers require an exact match,
+so existing caches are rebuilt once and Rust repos pick up their symbols without
+a new commit. All changes are additions, so consumers on major version 3 keep
+working. `user_version` stays `2`, because raising it would break them.
+
+```sql
+CREATE TABLE trait_impls (
+  method_key       TEXT NOT NULL,  -- symbols.key of a method in `impl Trait for Type`
+  trait_name       TEXT NOT NULL,  -- last segment of the trait path, e.g. 'Display'
+  trait_method_key TEXT            -- symbols.key of the trait's method, NULL when it is not found in the repo
+);
+-- indexes: method_key, trait_method_key
+```
+
+- New nullable column `calls.trait_dispatch`. It is `1` when the call links to a
+  trait's method and the source does not say which type runs. It is NULL
+  otherwise, including when a known type uses the trait's default body, so that
+  call is never shown under another type's implementation.
+- New `refs` kind `value`: a repo function or method named without being called,
+  such as `.map(parse)`, or named by a string in an attribute, such as
+  `#[serde(default = "default_limit")]`. Import lines are not `value`. When more
+  than one function fits, `to_key` is NULL. Rust only.
+- `navCapabilities` lists the new kind.
+- For one Rust call site, `refs.to_key` equals `calls.to_key` whenever the call is
+  linked.
+- The contract document gains the Rust exceptions to its resolution rules:
+  re-exports are followed past one hop, glob re-exports are followed, and calls
+  known to leave the repo have no `calls` row.
+- `scripts/acceptance-v3.2.sh` checks for version `3.2`. It changes to `3.3` and
+  stays a release gate for the ai-14all side.
+
+**Refresh.** When a `.rs` file or a `Cargo.toml` is added, changed or removed,
+every Rust file is parsed and resolved again. A changed return type can affect
+files that never import the changed file, so the importer-based refresh used for
+other languages is not enough **(my call)**. Other languages refresh as before.
+
+### 5. `blast_radius`
+
+Existing fields keep their names and meaning. For Rust, `tiers` holds proved
+calls only. The new fields appear in the MCP tool and in `queryBlastRadiusDb`.
+The in-memory `queryBlastRadius` takes the extra data as an optional argument;
+without it, the new fields are left out and the rest is as today.
+
+```jsonc
+{
+  // existing: target, totalAffected, unresolvedEdges, confidence, tiers, overloadCount
+  "unprovedCallers": {
+    "total": 27,
+    "entries": [
+      {
+        "qualifiedName": "sync_all",
+        "file": "src/sync.rs",
+        "callSite": { "line": 40, "column": 9, "endLine": 40, "endColumn": 22 },
+        "text": "store.save(&item)?;",
+        "reason": "unknown target"
+      }
+    ]
+  },
+  // Rust only, omitted when empty
+  "callersViaTrait": {
+    "totalAffected": 3,
+    "tiers": [
+      {
+        "hop": 1,
+        "label": "direct callers via trait",
+        "hits": [{ "qualifiedName": "run", "file": "src/run.rs", "hop": 1, "exported": true, "via": "Storage.save" }]
+      }
+    ]
+  },
+  "implementations": [{ "qualifiedName": "DiskStorage.save", "file": "src/disk.rs" }],
+  "externalTraits": ["Display"]
+}
+```
+
+**`unprovedCallers`, all languages.** One entry per call site that could reach
+the target.
+
+- `reason` is one of:
+  - `"unknown target"`: a `::name` row that matches the target the way
+    `unresolvedEdges` matches today;
+  - `"passed by name"`: a `value` ref that resolves to the target or to the trait
+    method it implements, or an ambiguous one with the target's name;
+  - `"module scope"`: a call to the target with no symbol around it. This entry
+    has no `qualifiedName`.
+- At most 20 entries are returned. `total` is the full count and always equals
+  `unresolvedEdges`, which for Rust therefore also counts the last two reasons.
+- Entries in files that import the target's file come first, then by path and
+  line **(my call)**.
+- `callSite` keeps the contract's range, which starts at the receiver. `text` is
+  the line inside that range that holds the called name, trimmed and cut at 160
+  characters. It is left out when the file is gone or the name is no longer
+  there.
+- Rust call sites count only for Rust targets, and other languages' call sites
+  only for non-Rust targets. `x.name()` never counts for a Rust function that is
+  not a method. An associated function without `self` counts as a method here.
+- Unproved callers are never followed to further callers **(my call)**.
+
+**`callersViaTrait`, Rust only.** When the walk reaches a method that implements
+a repo trait, it also continues to the calls on the trait's method that have
+`trait_dispatch = 1`. This applies at every hop, not only at the target, so a helper called from
+`DiskStorage.save` still reaches the code that calls `Storage.save`
+**(my call)**.
+
+- Callers found this way go here. `via` names the trait method nearest the target
+  on the shortest path, with ties broken by file and then name. Stepping from a
+  method to its trait costs no hop, and `maxHops` applies as usual.
+- Labels are `direct callers via trait` and `transitive callers via trait (N hops)`.
+- A caller that is also reachable without a trait appears only in `tiers`.
+
+**`implementations`** is present when the target is a trait's method. It lists
+every repo method that implements it.
+
+**`externalTraits`** is present when the target implements a method of a trait
+that is not found in the repo, such as `Display`, `Add` or `Iterator`. Outside
+code, operators and `for` loops can call it where the index cannot see
+**(my call)**.
+
+**`confidence`** is `full` only when `unprovedCallers.total` is 0 and both
+`callersViaTrait` and `externalTraits` are absent. Otherwise it is `partial`. A
+method reached only through its trait therefore never reports "0 affected, full".
+
+The tool description must say that `tiers` is proved for Rust, that `callersViaTrait`
+means "may run this implementation", and that each unproved entry must be
+checked before relying on it.
+
+### 6. `suggest_files`
+
+No ranking change. Rust files gain function names and import edges, which the
+ranker already uses.
+
+### Order of work
+
+One release, in three steps that are each reviewed and tested:
+
+1. Symbols, modules and imports.
+2. Type tracking, macros, contract 3.3 and refresh.
+3. The `blast_radius` sections.
+
+Docs change with the step they describe: `docs/reference/language-support.md`,
+`docs/reference/limitations.md`, `docs/reference/mcp-tools.md`,
+`docs/reference/library-api.md`,
+`docs/architecture/cortex-index-contract.md` and `CHANGELOG.md`.
+
+### Dogfooding
+
+After release the owner uses it on desmondos. rust-analyzer is reconsidered when
+fixing the tracker cannot solve either of these:
+
+- 3 confirmed real callers that appeared in no section; or
+- 1 confirmed invented caller.
+
+Each case is recorded as an ai-cortex memory tagged `rust-dogfood`
+**(my call)**.
+
+## Decision log
+
+| # | Decision | Options considered | Choice | Reason |
+| --- | --- | --- | --- | --- |
+| 1 | How to find a receiver's type | Track types in ai-cortex; use rust-analyzer; `self` only (rejected: misses 91% of method calls); guess by name (rejected: over half invented) | Track types | Nothing to install, runs no project code, fast enough to refresh in a session. rust-analyzer needs an install, runs build scripts, and stalled on 2 of 3 repos for a reason not found. |
+| 2 | How to show unproved calls | Always return a separate list; return it on request; mix into `tiers` with a flag (rejected: one missed flag is a false caller); count only (rejected: hides them) | Always return a separate list | An agent that does not know to ask would miss real callers. |
+| 3 | How calls through a trait appear | Link to the trait's method with its own section; link to every implementation; trait's method only (rejected: "0 affected, full confidence" on implementations) | Trait's method with its own section | Every listed link stays true. |
+| 4 | Languages for trait sections | Rust only; TypeScript too | Rust only at first | Owner's choice. |
+| 5 | When to add rust-analyzer | The release gate and dogfooding limits; score every project against it (rejected: it stalled on 2 of 3); a review date (rejected: no criterion) | Gate and limits | Proposed by the agent, approved by the owner with the closing proposal. |
+| 6 | Languages for `unprovedCallers` | All; Rust only | All (my call) | The tool is shared and the gap exists in every language. |
+| 7 | Where the rust-analyzer answers live | Commit the file; generate it when needed | Generate it (my call) | It is 16 MB, tied to one commit, and takes about 25 s to make. |
+
+Details settled after the builder check, all the agent's calls: shared keys, names
+for `impl` blocks on outside types, which crate names resolve, files in several
+crates, calls to local functions, module-scope calls, aliases, the
+`trait_dispatch` column, `value` refs from attributes, `text` for chained calls,
+the optional argument of `queryBlastRadius`, and staying on a minor contract
+version.
+
+## Acceptance criteria
+
+Release gate, on desmondos at commit `27efaef`, scored as described under
+Verification. The builder also tests the script on the CI fixture. The gate runs
+before the release:
+
+1. At least 95% of real calls are linked to the right function.
+2. No invented callers.
+3. At most 0.1% of real calls are linked to a wrong target.
+4. At most 0.1% of real calls are silent, meaning neither linked nor recorded as
+   unproved **(my call)**.
+5. `ai-cortex index --refresh` takes at most 5 s, median of three runs, on the
+   owner's Mac.
+
+In CI, on a small Rust workspace fixture written for this work:
+
+6. Every row of the symbol table in section 1 and the outcome table in section 3
+   has a test, and so does each macro group and each `reason`.
+7. Module lookup is tested for `mod.rs`, `#[path]`, a workspace dependency, a
+   renamed path dependency, an undeclared crate name, a `pub use` chain, a glob import, and a helper file
+   shared by two test crates.
+8. A method in an `impl` block in another file than its type is linked.
+9. Changing a return type in one file updates the calls in a file that does not
+   import it, and gives the same rows as a full index.
+10. `blast_radius` on an implementation called only through its trait returns
+    those callers in `callersViaTrait`, none in `tiers`, and `partial`. The same
+    holds one hop further down. A call where a known type uses the trait's default
+    body does not appear there.
+11. `blast_radius` on a trait's method lists its implementations.
+12. `blast_radius` on a `Display` implementation reports `externalTraits` and
+    `partial`.
+13. With more than 20 unproved call sites, 20 entries are returned and `total`
+    is the full count.
+14. A TypeScript target returns `unprovedCallers`, and its existing fields are
+    unchanged.
+15. A 3.2 cache is rebuilt on first use.
+16. `suggest_files` for a task naming a Rust function returns the file that
+    defines it with a function-name reason.
+17. Rows for TypeScript, Python and C-family fixtures are unchanged from 3.2.
+
+## Verification
+
+- `CI=true pnpm test`, `pnpm typecheck`, `pnpm lint` and `pnpm build` all pass,
+  along with every other check in `.github/workflows/ci.yml`.
+- `scripts/acceptance-rust.sh <repo> <answers.scip>` checks criteria 1 to 5 and
+  exits non-zero on any failure. It uses a throwaway cache folder and writes
+  nothing into the repo it reads.
+
+The answers file comes from `rust-analyzer scip .`, run by hand on a clean clone
+of the same commit, with the standard library source available. That command
+always runs the project's build scripts and proc macros, so use it only on a
+trusted repo.
+
+On the owner's Mac the file for `27efaef` already exists, made with rust-analyzer
+0.3.3162: `~/.cache/ai-cortex-rust-acceptance/desmondos-27efaef.scip`. The
+desmondos checkout is `~/Dev/desmondos`. Its HEAD may have moved, so run the
+gate on a temporary clone at that commit.
+
+Scoring rules:
+
+- A call token is a name directly followed by `(` or by `::<...>(` in code, but
+  not in a definition, comment or string. The script finds these itself and never
+  takes them from the index under test.
+- A real call is a call token whose rust-analyzer target is a function or method
+  written in the repo. Derived methods have no source, so they do not count.
+- A link is right when any `symbols` row with its key starts its name on the line
+  where the target is defined.
+- Links at a token where rust-analyzer has no answer, for example in inactive
+  `cfg` code, are printed and not scored.
+- A helper file shared by several test crates is defined under only one of their
+  crate names. Match it without the crate name when the exact name has no
+  definition, or correct links are scored as wrong.
+- An invented caller is a call linked to a repo function when rust-analyzer says
+  the target is outside the repo. Rows of kind `new` are not scored.
+
+## Left to the builder
+
+- How `Cargo.toml` is read: a small reader or a dependency.
+- Where the tracker lives and how the adapter hands it whole-repo declarations,
+  as long as other adapters keep their current interface.
+- How macro arguments are read as code. The prototype replaced `!` with a
+  same-length character before parsing, which kept positions intact.
+- The exact contents of the standard library table. A missing entry must lead to
+  "unproved", never to a wrong link.
