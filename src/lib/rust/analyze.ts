@@ -8,6 +8,7 @@ import { lexRust, repoMacroNames, type Token } from "./lexer.js";
 import { buildMethodIndex, type Outcome, traitImplRows } from "./methods.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
 import { maskRust, parseRust } from "./source.js";
+import { sweepCalls } from "./sweep.js";
 import { type TrackedCall, trackFile } from "./tracker.js";
 
 type NumberOf = ReturnType<typeof definitionNumbers>;
@@ -53,15 +54,30 @@ export function analyzeRust(
 		);
 		setContainers(graph);
 		const index = buildMethodIndex(graph.files, graph);
-		const tracked = files.flatMap((file) => {
-			try {
-				return trackFile(file, graph, index);
-			} catch {
-				// The rows of the other files are still good.
-				return [];
-			}
-		});
 		const symbols = files.flatMap((f) => f.decls.map((decl) => decl.symbol));
+		const repoNames = new Set(
+			symbols
+				.filter((s) => s.kind === "function" || s.kind === "method")
+				.map((s) => s.name),
+		);
+		const tokensOf = new Map(lexed.map((l) => [l.file, l.tokens]));
+		const tracked = files.flatMap((file) => {
+			let visited = new Set<number>();
+			let calls: TrackedCall[] = [];
+			try {
+				calls = trackFile(file, graph, index, visited);
+			} catch {
+				// The calls of the file are lost, so the sweep has to see all of them again.
+				visited = new Set();
+			}
+			const rest = sweepCalls(
+				file,
+				tokensOf.get(file.file)!,
+				visited,
+				repoNames,
+			);
+			return [calls, rest].flat();
+		});
 		return {
 			symbols,
 			...rowsOf(tracked, definitionNumbers(symbols)),
@@ -103,7 +119,7 @@ function rowsOf(
 			name: call.writtenName,
 			kind: kind === "new" ? "new" : "call",
 			range: call.nameRange,
-			...(outcome.kind === "linked" ? { to: outcome.key } : {}),
+			to: outcome.kind === "linked" ? outcome.key : undefined,
 			...(from ? { from } : {}),
 		});
 		if (outcome.kind !== "linked" && outcome.kind !== "unproved") continue;
