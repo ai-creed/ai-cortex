@@ -11,6 +11,7 @@ import {
 	stringValue,
 	type UseDecl,
 } from "./declarations.js";
+import { isIdentifier, lexRust } from "./lexer.js";
 
 export type Resolution =
 	| { kind: "decls"; decls: Decl[] } // more than one key = ambiguous
@@ -65,7 +66,8 @@ type Module = {
 	conditions: ReadonlySet<string>;
 	items: Map<string, Entry[]>;
 	imports: Import[];
-	incomplete: boolean; // something here may define names that are not listed
+	// null when every name defined here is listed; otherwise the words that an unlisted one may be taken from
+	unlisted: ReadonlySet<string> | null;
 };
 
 /** One crate, or a file that no crate reaches. */
@@ -86,13 +88,35 @@ export type ModuleGraph = {
 	lookups: Map<string, Lookup>;
 	inherent: Map<string, Decl[]> | null;
 	expanding: Set<Decl>; // the type aliases that a lookup is inside of
+	traitMembers: Set<string> | null;
 };
 
-type Lookup = {
-	found: Target[];
-	open: boolean; // something that may bring the name is not known
-	outside: (readonly string[])[]; // globs from outside the repo that may bring the name
+/** What else may bring a name, besides what was found. */
+type Doubt = {
+	unresolved: boolean; // a glob whose source is not known
+	hidden: boolean; // the name is there, but private
+	macros: Set<string> | null; // item macros that may define it, by the words they were given
+	outside: (readonly string[])[]; // globs from outside the repo
 };
+
+type Lookup = Doubt & { found: Target[] };
+
+const noDoubt = (): Doubt => ({
+	unresolved: false,
+	hidden: false,
+	macros: null,
+	outside: [],
+});
+
+function addDoubt(to: Doubt, from: Doubt): void {
+	to.unresolved ||= from.unresolved;
+	to.hidden ||= from.hidden;
+	if (from.macros) to.macros = new Set([...(to.macros ?? []), ...from.macros]);
+	to.outside.push(...from.outside);
+}
+
+const isOpen = (doubt: Doubt): boolean =>
+	doubt.unresolved || doubt.hidden || doubt.macros !== null;
 
 /** An import in effect in a scope that can matter for traits or leads out of the repo. */
 type Brought = { conditional: boolean } & (
@@ -162,6 +186,12 @@ const PRIMITIVES = new Set(
 );
 
 const STD_CRATES = new Set(["std", "core", "alloc"]);
+// The public modules of std 1.100, at any depth: what a glob from std can bring under the name of a crate.
+const STD_MODULES = new Set(
+	"aix alloc android any arch arm array ascii assert_matches async_iter atomic autodiff aarch64 backtrace binary_heap borrow boxed bstr btree_map btree_set c_str cell char clone cmp collections convert cygwin darwin default dragonfly emscripten env error espidf f128 f16 f32 f64 fd ffi field fmt fortanix_sgx freebsd from fs fuchsia future gpu haiku hash hash_map hash_set hermit hint horizon hurd i128 i16 i32 i64 i8 illumos intrinsics io ios isize iter l4re linked_list linux macos marker mem motor mpmc mpsc net netbsd nonpoison nto num nuttx offload oneshot openbsd ops option os os_str panic pat path pattern pin pipe poison prelude primitive process ptr random range raw rc redox result riscv32 riscv64 rtems rust_2015 rust_2018 rust_2021 rust_2024 simd slice solaris solid str string sync task thread time u128 u16 u32 u64 u8 uefi unix unsafe_binder unstable usize v1 vec vec_deque view vita vxworks wasi wasip2 wasm32 windows x86 x86_64 xous".split(
+		" ",
+	),
+);
 const BUILT_IN_CRATES = new Set([...STD_CRATES, "proc_macro"]);
 const KEYWORD_SEGMENTS = new Set(["", "crate", "self", "super", "Self"]);
 const UNKNOWN: Target = { kind: "unknown" };
@@ -242,15 +272,65 @@ function conditionsOf(
 	return found;
 }
 
-/** Whether the items of `container` can include names that the index does not list. */
-function isIncomplete(container: Node): boolean {
-	return container.namedChildren.some(
-		(child) =>
-			child?.type === "ERROR" ||
-			child?.type === "macro_invocation" ||
-			(child?.type === "expression_statement" &&
-				child.namedChildren[0]?.type === "macro_invocation"),
-	);
+const wordsIn = (text: string): string[] =>
+	lexRust(text)
+		.filter(isIdentifier)
+		.map((token) => token.text.replace(/^r#/u, ""));
+
+/** The words of every `macro_rules!` of the repo, by the name of the macro. */
+function macroBodies(
+	files: ReadonlyMap<string, FileDecls>,
+): Map<string, string[]> {
+	const bodies = new Map<string, string[]>();
+	for (const file of files.values()) {
+		for (const decl of file.decls) {
+			if (decl.kind !== "macro") continue;
+			const words = wordsIn(textIn(file.source, decl.node));
+			bodies.set(decl.name, [...(bodies.get(decl.name) ?? []), ...words]);
+		}
+	}
+	return bodies;
+}
+
+/**
+ * The words from which the items that `container` holds but the index does not list can take their names: those of
+ * its item macros and of what they expand to, and those of what does not parse. Null when there are none.
+ */
+function unlistedNames(
+	container: Node,
+	source: string,
+	bodies: ReadonlyMap<string, string[]>,
+): Set<string> | null {
+	if (container.type === "ERROR")
+		return new Set(wordsIn(textIn(source, container)));
+	let names: Set<string> | null = null;
+	for (const child of container.namedChildren) {
+		const item =
+			child?.type === "expression_statement" ? child.namedChildren[0] : child;
+		if (item?.type === "ERROR") {
+			names ??= new Set();
+			for (const word of wordsIn(textIn(source, item))) names.add(word);
+		} else if (item?.type === "macro_invocation") {
+			names ??= new Set();
+			const called = item.childForFieldName("macro");
+			const given = item.namedChildren.find((c) => c?.type === "token_tree");
+			const queue = given ? wordsIn(textIn(source, given)) : [];
+			for (const word of queue) names.add(word);
+			if (called) queue.push(...wordsIn(textIn(source, called)).slice(-1));
+			const expanded = new Set<string>();
+			// The queue grows while it is read.
+			for (const word of queue) {
+				const body = bodies.get(word);
+				if (!body || expanded.has(word)) continue;
+				expanded.add(word);
+				for (const inner of body) {
+					names.add(inner);
+					queue.push(inner);
+				}
+			}
+		}
+	}
+	return names;
 }
 
 /** The segments of a type that is a path, with generic arguments dropped. */
@@ -287,32 +367,36 @@ function typeSegments(node: Node | null, source: string): string[] | null {
 type Block = {
 	items: Decl[];
 	namespaces: Decl[];
-	incomplete: boolean;
+	unlisted: Set<string> | null;
 };
 
 function blocksOf(
 	file: FileDecls,
 	members: Map<string, Decl[]>,
+	bodies: ReadonlyMap<string, string[]>,
 ): Map<string, Block> {
 	const blocks = new Map<string, Block>();
 	const blockAt = (modPath: readonly string[]): Block => {
 		const key = modPath.join(".");
 		let block = blocks.get(key);
 		if (!block) {
-			block = { items: [], namespaces: [], incomplete: false };
+			block = { items: [], namespaces: [], unlisted: null };
 			blocks.set(key, block);
 		}
 		return block;
 	};
 	const root = file.tree.rootNode;
-	blockAt([]).incomplete = root.type === "ERROR" || isIncomplete(root);
+	blockAt([]).unlisted = unlistedNames(root, file.source, bodies);
 	for (const decl of file.decls) {
 		const qualified = decl.symbol.qualifiedName;
 		if (decl.kind === "namespace") {
 			blockAt(decl.modPath).namespaces.push(decl);
 			const body = decl.node.childForFieldName("body");
-			if (body && isIncomplete(body))
-				blockAt([...decl.modPath, decl.name]).incomplete = true;
+			const names = body && unlistedNames(body, file.source, bodies);
+			if (names) {
+				const block = blockAt([...decl.modPath, decl.name]);
+				block.unlisted = new Set([...(block.unlisted ?? []), ...names]);
+			}
 		} else if (qualified === [...decl.modPath, decl.name].join(".")) {
 			if (decl.kind !== "macro") blockAt(decl.modPath).items.push(decl);
 		} else {
@@ -360,6 +444,7 @@ class Builder {
 	private crate!: CrateContext;
 	private ancestors = new Set<string>();
 	private instances = new Map<string, number>();
+	private bodies: Map<string, string[]> | undefined;
 
 	constructor(readonly graph: ModuleGraph) {}
 
@@ -395,7 +480,8 @@ class Builder {
 		const file = this.graph.files.get(at.file)!;
 		let blocks = this.blocks.get(at.file);
 		if (!blocks) {
-			blocks = blocksOf(file, this.graph.members);
+			this.bodies ??= macroBodies(this.graph.files);
+			blocks = blocksOf(file, this.graph.members, this.bodies);
 			this.blocks.set(at.file, blocks);
 		}
 		const key = at.modPath.join(".");
@@ -410,7 +496,7 @@ class Builder {
 			conditions: at.conditions,
 			items: new Map(),
 			imports: [],
-			incomplete: block?.incomplete ?? false,
+			unlisted: block?.unlisted ?? null,
 		};
 		this.crate.root ??= module;
 		this.graph.modules.push(module);
@@ -602,6 +688,7 @@ export function buildModules(
 		lookups: new Map(),
 		inherent: null,
 		expanding: new Set(),
+		traitMembers: null,
 	};
 	const builder = new Builder(graph);
 	for (const crate of crates) {
@@ -618,21 +705,21 @@ export function buildModules(
 	return graph;
 }
 
+const signature = (targets: Target[] | null): string =>
+	(targets ?? [])
+		.map((t) =>
+			t.kind === "decl"
+				? `d${t.decl.file}:${t.decl.node.startIndex}`
+				: t.kind === "module"
+					? `m${t.module.id}`
+					: t.kind === "outside"
+						? `o${t.path.join("::")}`
+						: "u",
+		)
+		.join(",") + (targets ? "" : "?");
+
 /** Imports depend on each other in any order and in cycles, so they are resolved again until nothing changes. */
 function resolveImports(graph: ModuleGraph): void {
-	const signature = (targets: Target[] | null): string =>
-		(targets ?? [])
-			.map((t) =>
-				t.kind === "decl"
-					? `d${t.decl.file}:${t.decl.node.startIndex}`
-					: t.kind === "module"
-						? `m${t.module.id}`
-						: t.kind === "outside"
-							? `o${t.path.join("::")}`
-							: "u",
-			)
-			.join(",") + (targets ? "" : "?");
-
 	let unsettled: Import[] = [];
 	for (let round = 0; round < MAX_ROUNDS; round++) {
 		unsettled = [];
@@ -660,7 +747,6 @@ function resolveUse(
 	ns: Namespace,
 ): Target[] {
 	const { path: segments } = imp.use;
-	let from = module;
 	if (imp.externCrate && segments[0] === "") {
 		const found = crateNamed(graph, module.crate, segments[1]);
 		return [
@@ -670,13 +756,15 @@ function resolveUse(
 					: UNKNOWN),
 		];
 	}
-	// In edition 2015 a `use` path starts at the crate root.
-	if (
-		module.crate.crate?.edition === "2015" &&
-		!KEYWORD_SEGMENTS.has(segments[0] ?? "")
-	)
-		from = module.crate.root;
-	const targets = resolveSegments(graph, from, [], segments, ns, imp);
+	const targets = resolveSegments(
+		graph,
+		useBase(module, segments),
+		[],
+		segments,
+		ns,
+		imp,
+		true,
+	);
 	return targets.every((t) => t.kind === "unknown") ? [] : targets;
 }
 
@@ -739,9 +827,8 @@ function lookup(
 	const cached = cacheKey ? graph.lookups.get(cacheKey) : undefined;
 	if (cached) return cached;
 
-	const result: Lookup = { found: [], open: false, outside: [] };
+	const result: Lookup = { found: [], ...noDoubt() };
 	let generated = false;
-	let hidden = false;
 	const queue: [Module, Module][] = [[module, viewer]];
 	const seen = new Set([`${module.id}:${viewer.id}`]);
 	// The queue grows while it is read.
@@ -753,7 +840,7 @@ function lookup(
 			conditions: readonly string[],
 		): void => {
 			if (visible(from, visibility, at)) result.found.push(...targets);
-			else hidden = true;
+			else result.hidden = true;
 			// An outside import may bring no name of this namespace, so the globs still count.
 			if (
 				!isConditional(conditions, at) &&
@@ -777,8 +864,8 @@ function lookup(
 				take(targets, imp.use.visibility, imp.conditions);
 		}
 		if (taken) continue;
-		if (at.incomplete) {
-			result.open = true;
+		if (at.unlisted) {
+			result.macros = new Set([...(result.macros ?? []), ...at.unlisted]);
 			generated = true;
 		}
 		for (const imp of at.imports) {
@@ -788,7 +875,7 @@ function lookup(
 				!visible(from, imp.use.visibility, at)
 			)
 				continue;
-			if (imp.type?.length === 0) result.open = true;
+			if (imp.type?.length === 0) result.unresolved = true;
 			for (const source of imp.type ?? []) {
 				if (source.kind === "module") {
 					const key = `${source.module.id}:${at.id}`;
@@ -800,14 +887,14 @@ function lookup(
 				} else if (source.kind === "decl" && source.decl.kind === "enum") {
 					result.found.push(...variantsOf(graph, source.decl, name));
 				} else {
-					result.open = true;
+					result.unresolved = true;
 				}
 			}
 		}
 	}
 	// A macro may define the name, and then it would win over what a glob brings.
 	if (generated && result.found.length > 0) result.found.push(UNKNOWN);
-	if (hidden && result.found.length === 0) result.open = true;
+	result.hidden &&= result.found.length === 0;
 	if (cacheKey) graph.lookups.set(cacheKey, result);
 	return result;
 }
@@ -830,64 +917,101 @@ function crateNamed(
 	return BUILT_IN_CRATES.has(name) ? { kind: "outside", path: [name] } : null;
 }
 
-/** The first segment of a path: names in scope, then crate names, then the prelude. */
+/**
+ * Whether what is not known can hide the crate that a path in an expression or a type names. rustc rejects a `use`
+ * line that such a thing would make ambiguous, but not every other path.
+ */
+function mayHide(name: string, crate: Target, doubt: Doubt): boolean {
+	if (doubt.unresolved) return true;
+	// A repo crate would become a link, so any item macro or dependency glob is enough.
+	if (crate.kind === "module")
+		return (
+			doubt.macros !== null ||
+			doubt.outside.some(
+				([from]) => !STD_CRATES.has(from) || STD_MODULES.has(name),
+			)
+		);
+	// Another crate leaves the repo whether or not a glob from outside brings the name. Limit: a dependency prelude
+	// that exports a module named `std`, `core` or `alloc` is taken not to exist.
+	return doubt.macros?.has(name) ?? false;
+}
+
+/** The first segment of a path: names in scope, then crate names, then the prelude. `block`: the body's `use` lines. */
 function resolveFirst(
 	graph: ModuleGraph,
 	module: Module,
-	locals: readonly UseDecl[],
+	block: readonly Import[],
 	name: string,
 	ns: Namespace,
 	length: number,
-	exclude?: Import,
+	exclude: Import | undefined,
+	inUse: boolean,
 ): Target[] {
-	let open = false;
-	const outside: (readonly string[])[] = [];
-
-	const blockImports = localImports(graph, module, locals);
-	const named = blockImports.filter((imp) => imp.name === name);
+	const settled = block.filter((imp) => imp.type !== null);
+	const named = settled.filter((imp) => imp.name === name);
 	if (named.length > 0) {
 		if (named.every((imp) => !imp.type!.length && !imp.value!.length))
 			return [UNKNOWN];
 		const targets = named.flatMap((imp) => imp[ns]!);
-		if (targets.length > 0) return targets;
+		if (targets.length > 0) {
+			// An outside item may have no value of this name, and then the one of the module is meant.
+			const shared =
+				ns === "value" &&
+				targets.every((t) => t.kind === "outside") &&
+				lookup(graph, module, name, ns, module, exclude).found.some(
+					(t) => t.kind !== "outside",
+				);
+			return shared ? [UNKNOWN] : targets;
+		}
 	}
+	const body = noDoubt();
 	const globbed: Target[] = [];
-	for (const imp of blockImports) {
-		if (!imp.use.glob) continue;
-		if (imp.type!.length === 0) open = true;
+	for (const imp of settled) {
+		if (!imp.use.glob || imp === exclude) continue;
+		if (imp.type!.length === 0) body.unresolved = true;
 		for (const source of imp.type!) {
 			if (source.kind === "module") {
 				const found = lookup(graph, source.module, name, ns, module);
 				globbed.push(...found.found);
-				open ||= found.open;
-				outside.push(...found.outside);
+				addDoubt(body, found);
 			} else if (source.kind === "outside") {
-				outside.push([...source.path, name]);
+				body.outside.push([...source.path, name]);
 			} else if (source.kind === "decl" && source.decl.kind === "enum") {
 				globbed.push(...variantsOf(graph, source.decl, name));
 			} else {
-				open = true;
+				body.unresolved = true;
 			}
 		}
 	}
 	if (globbed.length > 0) return globbed;
 
 	const inModule = lookup(graph, module, name, ns, module, exclude);
-	if (inModule.found.length > 0) return inModule.found;
-	open ||= inModule.open;
-	outside.push(...inModule.outside);
+	if (inModule.found.length > 0) {
+		// A glob of the body ranks above the items of the module.
+		const outranked =
+			!inUse &&
+			(body.unresolved || body.macros !== null || body.outside.length > 0);
+		return outranked ? [UNKNOWN] : inModule.found;
+	}
+	const doubt = noDoubt();
+	addDoubt(doubt, body);
+	addDoubt(doubt, inModule);
 
 	if (ns === "type") {
 		// `extern crate` at the root of a crate names it for all of its modules.
 		const renamed = module.crate.root.imports
 			.filter((imp) => imp !== exclude && imp.externCrate && imp.name === name)
 			.flatMap((imp) => imp.type ?? []);
-		if (renamed.length > 0) return renamed;
-		const crate = crateNamed(graph, module.crate, name);
-		if (crate) return [crate];
+		const declared = crateNamed(graph, module.crate, name);
+		const crates = renamed.length > 0 ? renamed : declared ? [declared] : [];
+		if (crates.length > 0)
+			return !inUse && crates.some((c) => mayHide(name, c, doubt))
+				? [UNKNOWN]
+				: crates;
 	}
-	if (open) return [UNKNOWN];
+	if (isOpen(doubt)) return [UNKNOWN];
 
+	const { outside } = doubt;
 	const prelude = PRELUDE[ns].get(name);
 	// Any other crate name is external.
 	const crateLike =
@@ -922,80 +1046,153 @@ function localImports(
 ): Import[] {
 	if (locals.length === 0) return [];
 	const { source } = graph.files.get(module.file)!;
-	return locals.map((use) => {
-		const imp = importOf(use, conditionsOf(use.node, source, true));
-		const others = locals.filter((other) => other !== use);
-		const resolve = (ns: Namespace): Target[] => {
-			const targets = resolveSegments(
-				graph,
-				module,
-				others,
-				use.path,
-				ns,
-				undefined,
-			);
-			return targets.every((t) => t.kind === "unknown") ? [] : targets;
-		};
-		imp.type = resolve("type");
-		imp.value = use.glob ? [] : resolve("value");
-		return imp;
-	});
+	const block = locals.map((use) =>
+		importOf(use, conditionsOf(use.node, source, true)),
+	);
+	const resolve = (imp: Import, ns: Namespace): Target[] => {
+		const targets = resolveSegments(
+			graph,
+			useBase(module, imp.use.path),
+			block.filter((other) => other !== imp),
+			imp.use.path,
+			ns,
+			undefined,
+			true,
+		);
+		return targets.every((t) => t.kind === "unknown") ? [] : targets;
+	};
+	// They may name each other in any order, so each round sees what the one before found.
+	for (let round = 0; round <= block.length; round++) {
+		let changed = false;
+		for (const imp of block) {
+			const before = `${signature(imp.type)};${signature(imp.value)}`;
+			imp.type = resolve(imp, "type");
+			imp.value = imp.use.glob ? [] : resolve(imp, "value");
+			changed ||= before !== `${signature(imp.type)};${signature(imp.value)}`;
+		}
+		if (!changed) break;
+	}
+	return block;
 }
 
-/** `exclude` is the import being resolved, which must not answer for itself. */
-function resolveSegments(
+/** In edition 2015 a `use` path starts at the crate root. */
+const useBase = (module: Module, segments: readonly string[]): Module =>
+	module.crate.crate?.edition === "2015" &&
+	!KEYWORD_SEGMENTS.has(segments[0] ?? "")
+		? module.crate.root
+		: module;
+
+/**
+ * What the start of a path means when it is `::`, `crate`, `self` or `super`, and the index of the segment after it;
+ * null when the path starts with a name.
+ */
+function anchor(
 	graph: ModuleGraph,
 	module: Module,
-	locals: readonly UseDecl[],
 	segments: readonly string[],
 	ns: Namespace,
 	exclude: Import | undefined,
-): Target[] {
+): { targets: Target[]; next: number } | null {
 	const [head] = segments;
-	const nsAt = (i: number): Namespace =>
-		i === segments.length - 1 ? ns : "type";
-	let targets: Target[];
-	let next = 1;
-	if (head === undefined || head === "Self") return [UNKNOWN];
+	if (head === undefined || head === "Self")
+		return { targets: [UNKNOWN], next: segments.length };
 	if (head === "") {
 		const name = segments[1];
-		if (name === undefined) return [UNKNOWN];
+		if (name === undefined) return { targets: [UNKNOWN], next: 1 };
 		const inRoot =
 			module.crate.crate?.edition === "2015"
-				? lookup(graph, module.crate.root, name, nsAt(1), module, exclude).found
+				? lookup(
+						graph,
+						module.crate.root,
+						name,
+						segments.length === 2 ? ns : "type",
+						module,
+						exclude,
+					).found
 				: [];
-		const found = crateNamed(graph, module.crate, name);
-		targets = inRoot.length
-			? inRoot
-			: [
-					found ??
-						(module.crate.crate ? { kind: "outside", path: [name] } : UNKNOWN),
-				];
-		next = 2;
-	} else if (head === "crate") {
-		targets = module.crate.crate
-			? [{ kind: "module", module: module.crate.root }]
-			: [UNKNOWN];
-	} else if (head === "self" || head === "super") {
-		let at: Module | null = module;
-		next = head === "self" ? 1 : 0;
-		while (at && segments[next] === "super") {
-			at = at.parent;
-			next++;
+		const found =
+			crateNamed(graph, module.crate, name) ??
+			(module.crate.crate
+				? { kind: "outside" as const, path: [name] }
+				: UNKNOWN);
+		return { targets: inRoot.length ? inRoot : [found], next: 2 };
+	}
+	if (head === "crate") {
+		return {
+			targets: module.crate.crate
+				? [{ kind: "module", module: module.crate.root }]
+				: [UNKNOWN],
+			next: 1,
+		};
+	}
+	if (head !== "self" && head !== "super") return null;
+	let at: Module | null = module;
+	let next = head === "self" ? 1 : 0;
+	while (at && segments[next] === "super") {
+		at = at.parent;
+		next++;
+	}
+	return { targets: at ? [{ kind: "module", module: at }] : [UNKNOWN], next };
+}
+
+/** The names that a repo trait, or a repo `impl` of any trait, gives to a type. */
+function traitMembers(graph: ModuleGraph): Set<string> {
+	if (graph.traitMembers) return graph.traitMembers;
+	const names = new Set<string>();
+	for (const file of graph.files.values()) {
+		for (const impl of file.impls) {
+			if (impl.trait) for (const member of impl.members) names.add(member.name);
 		}
-		targets = at ? [{ kind: "module", module: at }] : [UNKNOWN];
-	} else {
-		targets = resolveFirst(
+		for (const decl of file.decls) {
+			if (decl.kind !== "interface") continue;
+			const key = memberKey(decl.file, decl.modPath, decl.symbol.qualifiedName);
+			for (const member of graph.members.get(key) ?? []) names.add(member.name);
+		}
+	}
+	graph.traitMembers = names;
+	return names;
+}
+
+/** Whether a path that leads out of the repo may still end in repo code: a repo trait on an outside type. */
+function mayBeRepoMember(graph: ModuleGraph, path: readonly string[]): boolean {
+	const owner = path.at(-2);
+	return (
+		owner !== undefined &&
+		// By convention a module is lower case and a type is not.
+		(/^[A-Z]/u.test(owner) || PRIMITIVES.has(owner)) &&
+		traitMembers(graph).has(path.at(-1)!)
+	);
+}
+
+/**
+ * `exclude` is the import being resolved, which must not answer for itself. `inUse`: the path is that of a `use`
+ * line.
+ */
+function resolveSegments(
+	graph: ModuleGraph,
+	module: Module,
+	block: readonly Import[],
+	segments: readonly string[],
+	ns: Namespace,
+	exclude: Import | undefined,
+	inUse: boolean,
+): Target[] {
+	const nsAt = (i: number): Namespace =>
+		i === segments.length - 1 ? ns : "type";
+	const start = anchor(graph, module, segments, ns, exclude);
+	let targets =
+		start?.targets ??
+		resolveFirst(
 			graph,
 			module,
-			locals,
-			head,
+			block,
+			segments[0],
 			nsAt(0),
 			segments.length,
 			exclude,
+			inUse,
 		);
-	}
-	for (let i = next; i < segments.length; i++) {
+	for (let i = start?.next ?? 1; i < segments.length; i++) {
 		const steps = targets.map((target) =>
 			step(
 				graph,
@@ -1012,7 +1209,10 @@ function resolveSegments(
 		);
 		targets = found.length > 0 ? unique(found.flat()) : [UNKNOWN];
 	}
-	return targets;
+	if (inUse) return targets;
+	return targets.map((t) =>
+		t.kind === "outside" && mayBeRepoMember(graph, t.path) ? UNKNOWN : t,
+	);
 }
 
 function unique(targets: Target[]): Target[] {
@@ -1044,17 +1244,11 @@ function step(
 		return [{ kind: "outside", path: [...target.path, name] }];
 	if (target.kind === "unknown") return [UNKNOWN];
 	if (target.kind === "module") {
-		const { found, open, outside } = lookup(
-			graph,
-			target.module,
-			name,
-			ns,
-			viewer,
-		);
-		if (found.length > 0) return found;
+		const member = lookup(graph, target.module, name, ns, viewer);
+		if (member.found.length > 0) return member.found;
 		// A glob from outside may bring the last name of a path, but not a module on the way to it.
-		return last && !open && outside.length === 1
-			? [{ kind: "outside", path: outside[0] }]
+		return last && !isOpen(member) && member.outside.length === 1
+			? [{ kind: "outside", path: member.outside[0] }]
 			: [UNKNOWN];
 	}
 	const { decl } = target;
@@ -1100,7 +1294,7 @@ function aliased(graph: ModuleGraph, decl: Decl): Target[] {
 	const segments = typeSegments(decl.node.childForFieldName("type"), source);
 	if (!segments) return [UNKNOWN];
 	return modulesAt(graph, decl.file, decl.modPath).flatMap((module) =>
-		resolveSegments(graph, module, [], segments, "type", undefined),
+		resolveSegments(graph, module, [], segments, "type", undefined, false),
 	);
 }
 
@@ -1130,7 +1324,7 @@ function implTypes(
 		});
 	if (isParameter) return [];
 	let targets = modulesAt(graph, file.file, impl.modPath).flatMap((module) =>
-		resolveSegments(graph, module, [], segments, "type", undefined),
+		resolveSegments(graph, module, [], segments, "type", undefined, false),
 	);
 	const found = new Map<string, Decl>();
 	const followed = new Set<Decl>();
@@ -1208,7 +1402,15 @@ export function resolvePath(
 ): Resolution {
 	// A file is one module in each crate that reaches it.
 	const perCrate = modulesAt(graph, scope.file, scope.modPath).map((module) =>
-		resolveSegments(graph, module, scope.locals, segments, ns, undefined),
+		resolveSegments(
+			graph,
+			module,
+			localImports(graph, module, scope.locals),
+			segments,
+			ns,
+			undefined,
+			false,
+		),
 	);
 	const resolved = perCrate.filter(
 		(targets) => resolutionOf(targets).kind !== "unknown",
@@ -1329,7 +1531,7 @@ function broughtInto(
 				}
 			}
 		}
-		if (at.incomplete) found.push({ unresolved: true, conditional });
+		if (at.unlisted) found.push({ unresolved: true, conditional });
 	};
 	walk(scope, scope, new Set(), false, [
 		...localImports(graph, scope, locals),
@@ -1434,45 +1636,40 @@ const childModules = (module: Module, name: string): Module[] =>
 		entry.target.kind === "module" ? [entry.target.module] : [],
 	);
 
-/** The deepest module that the path of a `use` names, without following re-exports. */
+/**
+ * The deepest module that the path of a `use` names. The first name is looked up as in any path; after it only the
+ * modules declared in one another are followed, so that the edge does not go behind a re-export.
+ */
 function namedModules(
 	graph: ModuleGraph,
 	module: Module,
-	segments: readonly string[],
+	use: UseDecl,
+	block: readonly Import[],
+	exclude: Import | undefined,
 ): Module[] {
-	const [head] = segments;
-	const { root, crate } = module.crate;
-	const is2015 = crate?.edition === "2015";
-	const library = (name: string): Module[] => {
-		const found = crateNamed(graph, module.crate, name);
-		return found?.kind === "module" ? [found.module] : [];
-	};
-	let modules: Module[];
-	let next = 1;
-	if (head === undefined || head === "Self") return [];
-	if (head === "") {
-		const name = segments[1] ?? "";
-		modules = is2015 ? childModules(root, name) : [];
-		if (modules.length === 0) modules = library(name);
-		next = 2;
-	} else if (head === "crate") {
-		modules = [root];
-	} else if (head === "self" || head === "super") {
-		let at: Module | null = module;
-		next = head === "self" ? 1 : 0;
-		while (at && segments[next] === "super") {
-			at = at.parent;
-			next++;
-		}
-		modules = at ? [at] : [];
-	} else {
-		modules = childModules(module, head);
-		if (modules.length === 0 && !module.items.has(head)) {
-			if (is2015) modules = childModules(root, head);
-			if (modules.length === 0) modules = library(head);
-		}
-	}
-	for (let i = next; i < segments.length; i++) {
+	const segments = use.path;
+	const from = useBase(module, segments);
+	// `extern crate` names a crate, and would find itself in the root of an edition 2015 crate.
+	const external = exclude?.externCrate && segments[0] === "";
+	const start = external
+		? { targets: [], next: 2 }
+		: anchor(graph, from, segments, "type", exclude);
+	const crate = external ? crateNamed(graph, module.crate, segments[1]) : null;
+	const targets = crate
+		? [crate]
+		: (start?.targets ??
+			resolveFirst(
+				graph,
+				from,
+				block,
+				segments[0],
+				"type",
+				segments.length,
+				exclude,
+				true,
+			));
+	let modules = targets.flatMap((t) => (t.kind === "module" ? [t.module] : []));
+	for (let i = start?.next ?? 1; i < segments.length; i++) {
 		const deeper = modules.flatMap((m) => childModules(m, segments[i]));
 		if (deeper.length === 0) break;
 		modules = deeper;
@@ -1490,15 +1687,26 @@ export function importEdges(graph: ModuleGraph): ImportEdge[] {
 	for (const module of graph.modules) {
 		if (!module.crate.crate) continue;
 		const key = module.modPath.join(".");
-		const uses = [
-			...module.imports.map((imp) => imp.use),
-			...graph.files
-				.get(module.file)!
-				.localUses.filter((use) => use.modPath.join(".") === key),
-		];
-		for (const use of uses) {
-			for (const target of namedModules(graph, module, use.path))
-				add(module.file, target.file);
+		const reach = (modules: Module[]): void => {
+			for (const target of modules) add(module.file, target.file);
+		};
+		for (const imp of module.imports)
+			reach(namedModules(graph, module, imp.use, [], imp));
+		const locals = graph.files
+			.get(module.file)!
+			.localUses.filter((use) => use.modPath.join(".") === key);
+		for (const use of locals) {
+			// The `use` lines of its own block and of the blocks around it.
+			const around = locals.filter((other) => {
+				const block = other.node.parent!;
+				return (
+					other !== use &&
+					block.startIndex <= use.node.startIndex &&
+					block.endIndex >= use.node.endIndex
+				);
+			});
+			const block = localImports(graph, module, around);
+			reach(namedModules(graph, module, use, block, undefined));
 		}
 	}
 	return [...edges.values()];

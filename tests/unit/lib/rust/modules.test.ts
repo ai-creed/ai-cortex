@@ -395,6 +395,19 @@ it("resolves enum variants and associated functions", () => {
 	);
 });
 
+it("resolves a body with many use lines quickly", () => {
+	let uses = "use crate::m0 as a0;";
+	for (let n = 1; n < 30; n++) uses += `use a${n - 1}::next as a${n};`;
+	let modules = "pub mod m29 { pub fn f() {} }";
+	for (let n = 28; n >= 0; n--)
+		modules += `pub mod m${n} { pub use crate::m${n + 1} as next; }`;
+	const started = performance.now();
+	expect(inBody(`${modules} fn t() { ${uses} }`, "a29::f")).toBe(
+		"src/lib.rs::m29.f",
+	);
+	expect(performance.now() - started).toBeLessThan(2000);
+});
+
 it("stops on aliases that stand for each other", () => {
 	const files: Files = {
 		"src/lib.rs":
@@ -645,6 +658,157 @@ it("gives an edge for an import inside a function", () => {
 			"src/b.rs": "pub fn f() {}",
 		}),
 	).toContain("src/a.rs -> src/b.rs");
+});
+
+it.each([
+	["an import of the parent", "use super::*; use parser::parse;"],
+	["a use in a function body", "use super::*; fn t() { use parser::parse; }"],
+	["two uses in one body", "fn t() { use super::*; use parser::parse; }"],
+])("gives an edge through an imported name: %s", (_n, source) => {
+	expect(
+		edges({
+			"src/lib.rs": "mod parser; mod tests;",
+			"src/parser.rs": "pub fn parse() {}",
+			"src/tests.rs": source,
+		}),
+	).toContain("src/tests.rs -> src/parser.rs");
+});
+
+it.each([
+	["module level", "use crate::store; use store::disk::Disk;"],
+	["a function body", "use crate::store; fn t() { use store::disk::Disk; }"],
+])("gives an edge below an imported module: %s", (_n, source) => {
+	expect(
+		edges({
+			"src/lib.rs": "mod store; mod user;",
+			"src/store/mod.rs": "pub mod disk;",
+			"src/store/disk.rs": "pub struct Disk;",
+			"src/user.rs": source,
+		}),
+	).toContain("src/user.rs -> src/store/disk.rs");
+});
+
+const DEPENDENCIES: Files = {
+	"Cargo.toml": pkg(
+		"app",
+		'[dependencies]\nutil = { path = "util" }\nsync = { path = "util" }\ndep = "1"\nserde = "1"\n',
+	),
+	"util/Cargo.toml": pkg("util"),
+	"util/src/lib.rs": "pub fn f() {}",
+};
+
+/** What `path` means in a function of src/lib.rs, with the `use` lines of its body. */
+function inBody(source: string, path: string): string {
+	const { graph, files } = build({ ...DEPENDENCIES, "src/lib.rs": source });
+	const scope = scopeOf("src/lib.rs", "", files.get("src/lib.rs")!.localUses);
+	const found = resolvePath(graph, scope, path.split("::"), "value");
+	return found.kind === "outside" ? found.path.join("::") : print(found);
+}
+
+it.each([
+	[
+		"a dependency glob",
+		"fn f() {} fn t() { use dep::prelude::*; f(); }",
+		"f",
+		"unknown",
+	],
+	[
+		"a std glob",
+		"fn type_name() {} fn t() { use std::any::*; }",
+		"type_name",
+		"unknown",
+	],
+	[
+		"a glob of a module that a macro fills",
+		"mod m { make!(); } fn f() {} fn t() { use crate::m::*; }",
+		"f",
+		"unknown",
+	],
+	[
+		"a glob that does not resolve",
+		"fn f() {} fn t() { use crate::nope::*; }",
+		"f",
+		"unknown",
+	],
+	[
+		"an outside import with a function in the module",
+		"fn fmt() {} fn t() { use std::fmt; }",
+		"fmt",
+		"unknown",
+	],
+	[
+		"an outside import alone",
+		"fn t() { use std::mem::drop; }",
+		"drop",
+		"std::mem::drop",
+	],
+	[
+		"a repo glob",
+		"mod m { pub fn f() {} } fn f() {} fn t() { use crate::m::*; }",
+		"f",
+		"src/lib.rs::m.f",
+	],
+])("lets a body import outrank the module: %s", (_n, source, path, want) => {
+	expect(inBody(source, path)).toBe(want);
+});
+
+const DEP_GLOB = "use dep::prelude::*;";
+
+it.each([
+	["mk!(util);", "util::f", "unknown"],
+	["mk!(other);", "util::f", "unknown"],
+	[DEP_GLOB, "util::f", "unknown"],
+	["use crate::nope::*;", "util::f", "unknown"],
+	["use std::collections::*;", "util::f", "util/src/lib.rs::f"],
+	["use std::*;", "sync::f", "unknown"],
+	["mk!(core);", "core::f", "unknown"],
+	["mk!(other);", "std::mem::drop", "std::mem::drop"],
+	["mk!(other);", "::util::f", "util/src/lib.rs::f"],
+	[
+		"macro_rules! m { () => { mod std {} }; } m!();",
+		"std::mem::drop",
+		"unknown",
+	],
+	[
+		"macro_rules! m { () => { inner!(); }; } macro_rules! inner { () => { mod util {} }; } m!();",
+		"core::f",
+		"core::f",
+	],
+	[
+		"macro_rules! m { () => { inner!(); }; } macro_rules! inner { () => { mod core {} }; } m!();",
+		"core::f",
+		"unknown",
+	],
+	[DEP_GLOB, "std::mem::drop", "std::mem::drop"],
+	[DEP_GLOB, "core::mem::drop", "core::mem::drop"],
+	[DEP_GLOB, "dep::x", "dep::x"],
+	[DEP_GLOB, "serde::x", "serde::x"],
+	["mk!(serde);", "serde::x", "unknown"],
+	["mk!(other);", "serde::x", "serde::x"],
+	["fn t() { use dep::prelude::*; }", "util::f", "unknown"],
+	[`${DEP_GLOB} use util::f;`, "f", "util/src/lib.rs::f"],
+	["mk!(util); use util::f;", "f", "util/src/lib.rs::f"],
+])("doubts a crate name by what may hide it: %s %s", (source, path, want) => {
+	expect(inBody(source, path)).toBe(want);
+});
+
+it.each([
+	["String::mk", "unknown"],
+	["std::string::String::mk", "unknown"],
+	["L::mk", "unknown"],
+	["dep::Conn::mk", "unknown"],
+	["String::ext", "unknown"],
+	["String::from", "std::string::String::from"],
+	["Vec::new", "std::vec::Vec::new"],
+	["std::mem::drop", "std::mem::drop"],
+	["drop", "std::mem::drop"],
+])("leaves a member that a repo trait may supply unknown: %s", (path, want) => {
+	const source = `type L = Vec<u8>;
+		pub trait Mk { fn mk() {} }
+		pub trait Ext { fn ext() {} } impl<T> Ext for T {}
+		impl Mk for String {} impl Mk for L { fn mk() {} }
+		struct S; impl Drop for S { fn drop(&mut self) {} }`;
+	expect(inBody(source, path)).toBe(want);
 });
 
 const TWO_CRATES: Files = {
