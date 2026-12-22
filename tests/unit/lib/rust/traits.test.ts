@@ -990,7 +990,7 @@ impl std::error::Error for Foo { fn source(&self) -> Option<&(dyn std::error::Er
 			lib: caller("mut f: Foo", "f.source();", "use std::io::Error;"),
 		},
 		"source",
-		"src/a.rs::Foo.source",
+		"src/a.rs::Foo.source#1",
 	],
 	[
 		"unknown type argument",

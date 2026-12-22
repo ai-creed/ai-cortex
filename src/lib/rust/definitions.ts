@@ -27,3 +27,8 @@ export function definitionNumbers(
 		return own.indexOf(decl.symbol) + 1 || undefined;
 	};
 }
+
+/** The definition that runs, or null when more than one is left. */
+export function pickDefinition(candidates: Decl[]): Decl | null {
+	return new Set(candidates).size === 1 ? candidates[0] : null;
+}

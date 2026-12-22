@@ -22,6 +22,7 @@ import {
 	decide,
 	type Found,
 	found,
+	markSelfForms,
 	passedNothing,
 	queryOf,
 	type Surroundings,
@@ -148,7 +149,8 @@ export function findFunction(
 	if (owner !== undefined && index.traitImpls.all.some(isWrittenFor))
 		return unproved(name);
 	const query = queryOf(index, name, scope, surroundings);
-	return fromOnePlace(query, type, candidatesOf(query, type));
+	const result = fromOnePlace(query, type, candidatesOf(query, type));
+	return markSelfForms(query, type, result, true);
 }
 
 /** The type that `self` stands for when `arg` is passed to a method with `form`. */

@@ -648,7 +648,7 @@ it.each([
 	[
 		"a by-value trait method",
 		"pub trait Go { fn hit(self); }\nimpl Go for Store { fn hit(self) {} }",
-		HIT,
+		`${HIT}#0`,
 	],
 	[
 		"a default of a by-value trait method",
@@ -678,12 +678,16 @@ it.each([
 
 it("does not link past a trait method that takes the pointer", async () => {
 	const items = `${PRELUDE}\npub trait Go { fn hit(self: Box<Self>); }\nimpl Go for Store { fn hit(self: Box<Self>) {} }`;
-	expect(await probe(items, "s: Box<Store>", "s.hit();", "hit")).toEqual([HIT]);
+	expect(await probe(items, "s: Box<Store>", "s.hit();", "hit")).toEqual([
+		`${HIT}#0`,
+	]);
 });
 
 it("links the inherent method that no trait can take the place of", async () => {
 	const items = `${PRELUDE}\npub trait Go { fn hit(&self); }\nimpl Go for Store { fn hit(&self) {} }`;
-	expect(await probe(items, "s: &Store", "s.hit();", "hit")).toEqual([HIT]);
+	expect(await probe(items, "s: &Store", "s.hit();", "hit")).toEqual([
+		`${HIT}#1`,
+	]);
 });
 
 it("does not link an associated function that a repo trait may give", async () => {

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { diffChangedFiles } from "../../src/lib/diff-files.js";
 import { buildIncrementalIndex, buildIndex } from "../../src/lib/indexer.js";
@@ -16,10 +17,11 @@ const FIXTURE = new URL("../fixtures/rust-workspace", import.meta.url);
 let root: string;
 let dir: string;
 let cache: RepoCache;
+let dbPath: string;
 
 beforeAll(async () => {
 	root = makeTempRoot("rws-");
-	({ dir, cache } = await indexFixture("rust-workspace", root));
+	({ dir, dbPath, cache } = await indexFixture("rust-workspace", root));
 });
 afterAll(() => {
 	if (root) fs.rmSync(root, { recursive: true, force: true });
@@ -388,4 +390,34 @@ it("links a method in another file than its type", () => {
 	expect(targets(cache, "crates/app/src/main.rs::main", "flush")).toEqual([
 		"crates/core/src/store/disk.rs::Store.flush",
 	]);
+});
+
+it("stores which definition under a shared key makes and receives each call", () => {
+	const file = "crates/core/src/shared.rs";
+	const db = new Database(dbPath, { readonly: true });
+	try {
+		const rows = db
+			.prepare(
+				"SELECT from_key, from_def, to_key, to_def FROM calls WHERE from_key LIKE ? ORDER BY site_line",
+			)
+			.raw()
+			.all(`${file}::%`) as unknown[][];
+		expect(
+			rows.map((row) =>
+				row.map((v) =>
+					typeof v === "string" ? v.replace(`${file}::`, "") : v,
+				),
+			),
+		).toEqual([
+			["X.save", 1, "helper_two", null],
+			["X.save", 2, "helper", null],
+			["X.from", 1, "helper_three", null],
+			["entry", null, "X.save", 1],
+			["entry_named", null, "X.save", 2],
+			["entry_dyn", null, "Storage.save", null],
+			["entry_from", null, "X.from", 0],
+		]);
+	} finally {
+		db.close();
+	}
 });

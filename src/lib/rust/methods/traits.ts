@@ -365,7 +365,7 @@ export function implsFor(
 }
 
 /** The type that is left without the references and pointers around it. */
-function core(t: Ty): Ty {
+export function core(t: Ty): Ty {
 	if (t.k === "ref" || t.k === "maybeRef") return core(t.to);
 	const base = deepBase(t);
 	if (base) return core(base);

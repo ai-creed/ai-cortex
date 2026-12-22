@@ -201,7 +201,7 @@ const candidate = (
 });
 
 /** The methods of an inherent `impl`, of a repo type or of `dyn Port`. */
-function implMethods(
+export function implMethods(
 	query: Query,
 	type: Ty,
 	shape: string | null,

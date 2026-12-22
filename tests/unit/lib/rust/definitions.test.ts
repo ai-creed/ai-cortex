@@ -1,0 +1,281 @@
+import { readFile } from "node:fs/promises";
+import { beforeAll, expect, it } from "vitest";
+import type { SymbolNode } from "../../../../src/lib/models.js";
+import type { Decl } from "../../../../src/lib/rust/declarations.js";
+import {
+	definitionNumbers,
+	pickDefinition,
+} from "../../../../src/lib/rust/definitions.js";
+import { analyze, targets } from "../../../helpers/rust-analyze.js";
+
+const LIB = "src/lib.rs";
+
+let shared = "";
+
+beforeAll(async () => {
+	shared = await readFile(
+		new URL(
+			"../../../fixtures/rust-workspace/crates/core/src/shared.rs",
+			import.meta.url,
+		),
+		"utf8",
+	);
+});
+
+/** The outcomes of the calls to `name` in `caller` of src/lib.rs, without the file of a key of src/lib.rs. */
+async function calls(
+	source: string,
+	name: string,
+	caller = "call",
+): Promise<string[]> {
+	return targets(
+		await analyze({ [LIB]: source }),
+		`${LIB}::${caller}`,
+		name,
+	).map((t) => t.replace(`${LIB}::`, ""));
+}
+
+const symbol = (qualifiedName: string, line: number, column: number) =>
+	({
+		file: LIB,
+		qualifiedName,
+		nameRange: { line, column, endLine: line, endColumn: column + 1 },
+	}) as SymbolNode;
+
+const declOf = (own: SymbolNode): Decl =>
+	({ key: `${own.file}::${own.qualifiedName}`, symbol: own }) as Decl;
+
+it("counts definitions by name position", () => {
+	const second = symbol("X.go", 3, 20);
+	const first = symbol("X.go", 3, 5);
+	const later = symbol("X.go", 9, 1);
+	const single = symbol("X.stop", 1, 1);
+	const numberOf = definitionNumbers([later, second, single, first]);
+	expect([first, second, later].map((s) => numberOf(declOf(s)))).toEqual([
+		1, 2, 3,
+	]);
+	expect(numberOf(declOf(single))).toBeUndefined();
+});
+
+it("picks a definition only when one is left", () => {
+	const one = declOf(symbol("X.go", 1, 1));
+	const two = declOf(symbol("X.go", 2, 1));
+	expect(pickDefinition([one])).toBe(one);
+	expect(pickDefinition([one, one])).toBe(one);
+	expect(pickDefinition([one, two])).toBeNull();
+});
+
+it.each([
+	["inherent before trait, same self form", "entry", "save", "X.save#1"],
+	["path names the trait", "entry_named", "save", "X.save#2"],
+	["two From impls", "entry_from", "from", "X.from#0"],
+])("records which definition is called: %s", async (_n, caller, name, want) => {
+	expect(await calls(shared, name, caller)).toEqual([want]);
+});
+
+it("records which definition is called: field and method with one name", async () => {
+	const source = `
+pub struct Store { name: u8 }
+impl Store { pub fn name(&self) -> u8 { self.name } }
+pub fn call(s: Store) { s.name(); }
+`;
+	expect(await calls(source, "name")).toEqual(["Store.name#2"]);
+});
+
+const FORMS = `
+pub struct X;
+impl X { pub fn go(&self) {} }
+pub trait Tr { fn go(self); }
+impl Tr for X { fn go(self) {} }
+`;
+
+it("records which definition is called: different self forms", async () => {
+	const source = `${FORMS}
+pub fn call(x: X, r: &X, m: &mut X) { x.go(); r.go(); m.go(); X::go(&x); }
+pub fn named(x: X, y: X) { <X as Tr>::go(x); Tr::go(y); }
+`;
+	expect(await calls(source, "go")).toEqual(Array(4).fill("X.go#0"));
+	expect(await calls(source, "go", "named")).toEqual(["X.go#2", "X.go#2"]);
+});
+
+it.each([
+	[
+		"the trait is not in scope",
+		"pub mod a { pub struct X; impl X { pub fn go(&self) {} }\npub mod b { pub trait Tr { fn go(self); } impl Tr for super::X { fn go(self) {} } } }\npub fn call(x: a::X) { x.go(); }",
+		"a.X.go",
+	],
+	[
+		"the trait impl does not cover the type",
+		"pub struct W<T>(T);\nimpl W<u8> { pub fn go(&self) {} }\npub trait Tr { fn go(self); }\nimpl Tr for W<u16> { fn go(self) {} }\npub fn call(x: W<u8>) { x.go(); }",
+		"W.go#1",
+	],
+	[
+		"a by-value method on a reference takes self the same way",
+		"pub struct X;\nimpl X { pub fn go(&self) {} }\npub trait Tr { fn go(self); }\nimpl Tr for &X { fn go(self) {} }\npub fn call(x: X) { x.go(); }",
+		"X.go#1",
+	],
+	[
+		"the trait's function takes no self",
+		"pub struct X;\nimpl X { pub fn go(&self) {} }\npub trait Tr { fn go(); }\nimpl Tr for X { fn go() {} }\npub fn call(x: X) { x.go(); }",
+		"X.go#1",
+	],
+	[
+		"both functions take no self",
+		"pub struct X;\nimpl X { pub fn go() {} }\npub trait Tr { fn go(); }\nimpl Tr for X { fn go() {} }\npub fn call() { X::go(); }",
+		"X.go#1",
+	],
+	[
+		"an impl for a tuple of another size",
+		"pub struct X;\npub trait Tr { fn go(&self); }\nimpl Tr for (X,) { fn go(&self) {} }\nimpl Tr for (X, X) { fn go(&self) {} }\npub fn call(x: (X, X)) { x.go(); }",
+		"tuple.go#2",
+	],
+])("records the definition when %s", async (_n, source, want) => {
+	expect(await calls(source, "go")).toEqual([expect.stringContaining(want)]);
+});
+
+it("records no definition for different self forms behind a pointer or unseen references", async () => {
+	const source = `${FORMS}
+pub fn call(b: Box<X>, list: Vec<X>) { b.go(); for x in list.into_iter() { x.go(); } }
+`;
+	expect(await calls(source, "go")).toEqual(["X.go#0", "X.go#0"]);
+});
+
+it("records no definition for an inherent method of a dyn type that takes self another way", async () => {
+	const source = `
+pub trait P { fn go(&self); }
+impl dyn P { pub fn go(self: Box<Self>) {} }
+pub fn call(p: &dyn P) { p.go(); }
+`;
+	expect(await calls(source, "go")).toEqual(["P.go#0+trait"]);
+});
+
+it("does not count an impl for a reference in a path call", async () => {
+	const source = `
+pub struct X;
+impl X { pub fn go(&self) {} }
+pub trait Tr { fn go(self); }
+impl Tr for &mut X { fn go(self) {} }
+pub fn call(x: X) { X::go(&x); }
+`;
+	expect(await calls(source, "go")).toEqual(["X.go#1"]);
+});
+
+const REFS = `
+use super::Foo;
+pub trait Bar { fn bar(&self); }
+impl Bar for Foo { fn bar(&self) {} }
+impl Bar for &&&Foo { fn bar(&self) {} }
+pub fn deep(list: Vec<&&&Foo>) { for x in list { x.bar(); } }
+pub fn flat(list: Vec<Foo>) { for x in list { x.bar(); } }
+pub fn deep_iter(list: Vec<&&&Foo>) { for x in list.into_iter() { x.bar(); } }
+pub fn flat_iter(list: Vec<Foo>) { for x in list.into_iter() { x.bar(); } }
+`;
+
+it.each([
+	["deep", 2],
+	["flat", 1],
+	["deep_iter", 0],
+	["flat_iter", 0],
+])(
+	"records which definition is called: a shared key and references: %s",
+	async (caller, def) => {
+		const all = await analyze({
+			[LIB]: "pub mod b;\npub struct Foo;",
+			"src/b.rs": REFS,
+		});
+		expect(targets(all, `src/b.rs::${caller}`, "bar")).toEqual([
+			`src/b.rs::Foo.bar#${def}`,
+		]);
+	},
+);
+
+it("records no definition when an impl lies behind more references than are tried", async () => {
+	const source = `
+pub struct Foo;
+pub trait Bar { fn bar(&self) {} }
+impl Bar for Foo { fn bar(&self) {} }
+impl Bar for &&&&&&Foo { fn bar(&self) {} }
+pub fn call(list: Vec<Foo>) { for x in list.into_iter() { x.bar(); } }
+`;
+	expect(await calls(source, "bar")).toEqual(["Foo.bar#0"]);
+});
+
+it("records which definition is called: cfg variants", async () => {
+	const source = `
+#[cfg(unix)]
+pub fn os() {}
+#[cfg(not(unix))]
+pub fn os() {}
+pub fn call() { os(); }
+const _: () = os();
+`;
+	const all = await analyze({ [LIB]: source });
+	expect(targets(all, `${LIB}::call`, "os")).toEqual([`${LIB}::os#0`]);
+	expect(all.moduleCalls?.map((c) => c.toDef)).toEqual([0]);
+});
+
+it.each([
+	["a tuple struct", "S(1);", "S", "S#0"],
+	["a struct literal", "T {};", "T", "T#0"],
+	["a variant that cfg writes twice", "G::V(1);", "V", "G.V#0"],
+	["the same with braces", "G::W {};", "W", "G.W#0"],
+	["the same behind Self", "", "V", "G.V#0"],
+	["a variant", "E::V(1);", "V", "E.V#0"],
+	["a variant with braces", "E::W {};", "W", "E.W#0"],
+	["a struct of a function's name", "F {};", "F", "F#1"],
+	["a function of a struct's name", "F();", "F", "F#2"],
+])(
+	"records the definition that a constructor makes: %s",
+	async (_n, body, name, want) => {
+		const source = `
+#[cfg(unix)]
+pub struct S(u8);
+#[cfg(not(unix))]
+pub struct S(u8);
+#[cfg(unix)]
+pub struct T {}
+#[cfg(not(unix))]
+pub struct T {}
+pub enum G {
+	#[cfg(unix)]
+	V(u8),
+	#[cfg(not(unix))]
+	V(u8),
+	#[cfg(unix)]
+	W {},
+	#[cfg(not(unix))]
+	W {},
+}
+impl G { fn make() { Self::V(1); } }
+#[cfg(unix)]
+pub enum E { V(u8), W {} }
+#[cfg(not(unix))]
+pub enum E { V(u8), W {} }
+pub struct F {}
+pub fn F() {}
+pub fn call() { ${body} }
+`;
+		expect(await calls(source, name, body ? "call" : "G.make")).toEqual([want]);
+	},
+);
+
+it("records which definition makes the call", async () => {
+	const all = await analyze({ [LIB]: shared });
+	const from = (to: string) =>
+		all.calls
+			.filter((c) => c.to === `${LIB}::${to}`)
+			.map((c) => [c.from.replace(`${LIB}::`, ""), c.fromDef, c.toDef]);
+	expect(from("helper")).toEqual([["X.save", 2, undefined]]);
+	expect(from("helper_two")).toEqual([["X.save", 1, undefined]]);
+	expect(from("helper_three")).toEqual([["X.from", 1, undefined]]);
+});
+
+it("records the definition that makes an unproved call", async () => {
+	const all = await analyze({
+		[LIB]:
+			"#[cfg(unix)]\npub fn os(x: X) { x.gone(); }\n#[cfg(not(unix))]\npub fn os(x: X) {}\npub struct X;",
+	});
+	expect(all.calls).toHaveLength(1);
+	expect(all.calls[0]).toMatchObject({ to: "::gone", fromDef: 1 });
+	expect(all.calls[0].toDef).toBeUndefined();
+});

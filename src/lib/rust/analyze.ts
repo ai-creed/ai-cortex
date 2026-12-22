@@ -3,11 +3,14 @@ import type { RepoAnalysis } from "../lang-adapter.js";
 import type { CallEdge, ModuleCall, RefEdge } from "../models.js";
 import { readCrates } from "./cargo.js";
 import { collectDeclarations, type FileDecls } from "./declarations.js";
+import { definitionNumbers, pickDefinition } from "./definitions.js";
 import { lexRust, repoMacroNames, type Token } from "./lexer.js";
-import { buildMethodIndex, traitImplRows } from "./methods.js";
+import { buildMethodIndex, type Outcome, traitImplRows } from "./methods.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
 import { maskRust, parseRust } from "./source.js";
 import { type TrackedCall, trackFile } from "./tracker.js";
+
+type NumberOf = ReturnType<typeof definitionNumbers>;
 
 /** `contents` holds the `.rs`, `Cargo.toml` and `Cargo.lock` files of one repo, by repo-relative path. */
 export function analyzeRust(
@@ -58,9 +61,10 @@ export function analyzeRust(
 				return [];
 			}
 		});
+		const symbols = files.flatMap((f) => f.decls.map((decl) => decl.symbol));
 		return {
-			symbols: files.flatMap((f) => f.decls.map((decl) => decl.symbol)),
-			...rowsOf(tracked),
+			symbols,
+			...rowsOf(tracked, definitionNumbers(symbols)),
 			imports: importEdges(graph),
 			traitImpls: traitImplRows(index),
 		};
@@ -69,8 +73,21 @@ export function analyzeRust(
 	}
 }
 
+/** The `to_def` of a linked call: 0 when the source does not show which definition of the key runs. */
+function calledDefinition(
+	numberOf: NumberOf,
+	{ candidates, mixedSelf }: Outcome & { kind: "linked" },
+): number | undefined {
+	if (numberOf(candidates[0]) === undefined) return undefined;
+	const one = mixedSelf ? null : pickDefinition(candidates);
+	return one ? numberOf(one) : 0;
+}
+
 /** A call without a `calls` row keeps only its `refs` row; one outside any symbol goes to `moduleCalls`. */
-function rowsOf(tracked: TrackedCall[]): {
+function rowsOf(
+	tracked: TrackedCall[],
+	numberOf: NumberOf,
+): {
 	calls: CallEdge[];
 	refs: RefEdge[];
 	moduleCalls: ModuleCall[];
@@ -90,6 +107,10 @@ function rowsOf(tracked: TrackedCall[]): {
 			...(from ? { from } : {}),
 		});
 		if (outcome.kind !== "linked" && outcome.kind !== "unproved") continue;
+		const toDef =
+			outcome.kind === "linked"
+				? calledDefinition(numberOf, outcome)
+				: undefined;
 		const row = {
 			to: outcome.kind === "linked" ? outcome.key : `::${outcome.name}`,
 			kind,
@@ -97,8 +118,15 @@ function rowsOf(tracked: TrackedCall[]): {
 			...(outcome.kind === "linked" && outcome.traitDispatch
 				? { traitDispatch: true }
 				: {}),
+			...(toDef === undefined ? {} : { toDef }),
 		};
-		if (from) calls.push({ from, ...row });
+		const fromDef = call.from ? numberOf(call.from) : undefined;
+		if (from)
+			calls.push({
+				from,
+				...row,
+				...(fromDef === undefined ? {} : { fromDef }),
+			});
 		else moduleCalls.push({ file, ...row });
 	}
 	return { calls, refs, moduleCalls };

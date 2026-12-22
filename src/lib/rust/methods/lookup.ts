@@ -7,13 +7,28 @@ import {
 	type Candidate,
 	candidatesAt,
 	deepCandidates,
+	implMethods,
 	inScope,
 	type Query,
+	traitsFor,
 } from "./candidates.js";
-import { type MethodIndex, UNKNOWN } from "./method-index.js";
+import {
+	type Form,
+	type Method,
+	type MethodIndex,
+	UNKNOWN,
+} from "./method-index.js";
 import { derefOf } from "./steps.js";
 import { stdRef } from "./trait-refs.js";
-import { chainsOf, envOf, newLookup, ref } from "./traits.js";
+import {
+	chainsOf,
+	closureOf,
+	core,
+	envOf,
+	fits,
+	newLookup,
+	ref,
+} from "./traits.js";
 
 export type Outcome =
 	// candidates: the definitions that may run, one when the source decides it
@@ -22,6 +37,8 @@ export type Outcome =
 			key: string;
 			candidates: Decl[];
 			traitDispatch: boolean;
+			// An inherent method and a trait's that share the key take `self` differently.
+			mixedSelf?: true;
 	  }
 	| { kind: "local" }
 	| { kind: "outside" }
@@ -233,7 +250,8 @@ function anyReferences(query: Query, to: Ty): Found {
 		outcome.kind === "linked"
 			? typeof target !== "string" && target.every((d) => d.key === outcome.key)
 			: target === "outside";
-	if (!deepCandidates(query, base).every(agrees)) return unproved(query.name);
+	const deep = deepCandidates(query, base);
+	if (!deep.every(agrees)) return unproved(query.name);
 	const chosen = all.flatMap((f) =>
 		f.chosen.length > 0 ? f.chosen : [UNKNOWN],
 	);
@@ -242,13 +260,83 @@ function anyReferences(query: Query, to: Ty): Found {
 	const declared =
 		first.outcome.kind === "linked" &&
 		first.outcome.candidates.some(traitAround);
-	const decls = all.flatMap((f) =>
-		f.outcome.kind === "linked" ? f.outcome.candidates : [],
-	);
+	const decls = [
+		...all.flatMap((f) =>
+			f.outcome.kind === "linked" ? f.outcome.candidates : [],
+		),
+		// An `impl` behind more references than are tried may be the one that runs.
+		...deep.flatMap((target) => (typeof target === "string" ? [] : target)),
+	];
 	return found(
 		{ ...outcome, candidates: [...new Set(decls)] },
 		chosen,
 		declared ? null : first.owner,
+	);
+}
+
+/**
+ * `found`, marked when an inherent method and a trait's that share its key take `self` differently for `type`. A path
+ * call also names what takes no `self`, and does not add references to the type.
+ */
+export function markSelfForms(
+	query: Query,
+	type: Ty,
+	found: Found,
+	byPath: boolean,
+): Found {
+	const { outcome } = found;
+	if (outcome.kind !== "linked") return found;
+	const inherent = implMethods(query, type, null)
+		.filter(({ method }) => method.decl.key === outcome.key)
+		.map(({ method }) => method.form);
+	const traits = traitForms(query, type, outcome.key, byPath);
+	const isCalled = (form: Form) => byPath || form !== null;
+	const isMixed = inherent
+		.filter(isCalled)
+		.some((own) =>
+			traits.filter(isCalled).some((form) => own === "other" || form !== own),
+		);
+	return isMixed
+		? { ...found, outcome: { ...outcome, mixedSelf: true } }
+		: found;
+}
+
+/** How the trait methods under `key` take `self`, the references of the target of their `impl` included. */
+function traitForms(
+	query: Query,
+	type: Ty,
+	key: string,
+	byPath: boolean,
+): Form[] {
+	const { env, name } = query;
+	const { index } = env;
+	const own = (methods: Method[] = []) =>
+		methods.filter((method) => method.decl.key === key);
+	if (type.k === "bound")
+		return [...closureOf(index, type).repo].flatMap((trait) =>
+			own(index.traits.get(trait)?.methods.get(name)).map((m) => m.form),
+		);
+	return traitsFor(query).flatMap(({ ref: trait }) =>
+		(index.traitImpls.byTrait.get(trait.id)?.all ?? []).flatMap((impl) => {
+			const methods = own(impl.written.get(name));
+			if (methods.length === 0) return [];
+			let { target } = impl;
+			let references = "";
+			while (target.k === "ref") {
+				references += target.mut ? "&mut " : "&";
+				target = target.to;
+			}
+			if (
+				(byPath && references) ||
+				fits(env, { ...impl, target }, type) === "no"
+			)
+				return [];
+			return methods.map(({ form }) =>
+				form === null || form === "other"
+					? form
+					: (form.replace("Self", `${references}Self`) as Form),
+			);
+		}),
 	);
 }
 
@@ -261,9 +349,11 @@ export function findMethod(
 	surroundings: Surroundings = {},
 ): Found {
 	const query = queryOf(index, name, scope, surroundings);
-	return receiver.k === "maybeRef"
-		? anyReferences(query, receiver.to)
-		: walk(query, receiver, new Set());
+	const result =
+		receiver.k === "maybeRef"
+			? anyReferences(query, receiver.to)
+			: walk(query, receiver, new Set());
+	return markSelfForms(query, core(result.owner ?? receiver), result, false);
 }
 
 export const lookupMethod = (

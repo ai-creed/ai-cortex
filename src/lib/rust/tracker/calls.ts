@@ -1,5 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import type { CallEdge } from "../../models.js";
+import type { Decl, FileDecls } from "../declarations.js";
 import { byEntry, byPlace, entriesOf, type Entry } from "../lists.js";
 import {
 	findFunction,
@@ -151,7 +152,7 @@ export function structLiteral(
 		outcome = {
 			kind: "linked",
 			key: constructor.decl.key,
-			candidates: [constructor.decl],
+			candidates: variantsOf(walk, constructor.decl),
 			traitDispatch: false,
 		};
 	} else {
@@ -178,6 +179,22 @@ export function structLiteral(
 	return path.type === "type_identifier" && nameOf(walk, path) === "Self"
 		? context.self
 		: UNKNOWN;
+}
+
+const constructors = new WeakMap<FileDecls, Map<string, Decl[]>>();
+
+/** The structs or variants that a constructor may make: more than one where `cfg` picks between them. */
+function variantsOf(walk: Walk, decl: Decl): Decl[] {
+	const file = walk.graph.files.get(decl.file)!;
+	let byKey = constructors.get(file);
+	if (!byKey) {
+		byKey = new Map();
+		for (const own of file.decls)
+			if (own.kind === "struct" || own.kind === "enum_member")
+				byKey.set(own.key, [...(byKey.get(own.key) ?? []), own]);
+		constructors.set(file, byKey);
+	}
+	return byKey.get(decl.key)!;
 }
 
 /** What a call calls. Both lists of types are by place, not by argument: `cfg` may leave an argument out. */
@@ -449,7 +466,7 @@ function pathCall(
 		if (constructor && "decl" in constructor)
 			return resolved(
 				walk,
-				{ kind: "decls", decls: [constructor.decl] },
+				{ kind: "decls", decls: variantsOf(walk, constructor.decl) },
 				name,
 				explicit,
 				frame,
