@@ -62,6 +62,23 @@ it("writes exactly the expected import edges", () => {
 	);
 });
 
+it("points an import at a crate with an item of its own name", async () => {
+	const repo = initRepo(path.join(root, "own"), {
+		"Cargo.toml":
+			'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nconfig = { path = "config" }\n',
+		"config/Cargo.toml":
+			'[package]\nname = "config"\nversion = "0.1.0"\nedition = "2021"\n',
+		"config/src/lib.rs": "mod inner;\npub use inner::config;\n",
+		"config/src/inner.rs": "pub mod config { pub struct X; }\n",
+		"src/lib.rs": "use config::config;\ntrait T {}\nimpl T for config::X {}\n",
+	});
+	const { imports } = await buildIndex(resolveRepoIdentity(repo));
+	expect(imports.map((e) => `${e.from} -> ${e.to}`).sort()).toEqual([
+		"config/src/lib.rs -> config/src/inner.rs",
+		"src/lib.rs -> config/src/lib.rs",
+	]);
+});
+
 it("suggest_files finds a Rust function by name", async () => {
 	const { results } = await suggestRepo(dir, "fix moved_fn");
 	const hit = results.find((r) => r.path === "crates/core/src/odd/place.rs");

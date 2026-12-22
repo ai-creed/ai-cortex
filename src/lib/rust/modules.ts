@@ -27,7 +27,8 @@ export type Scope = {
 
 export type TraitName = { decl: Decl } | { path: readonly string[] }; // a repo trait, or the full path of another one
 
-type Namespace = "type" | "value";
+const NAMESPACES = ["type", "value", "macro"] as const;
+type Namespace = (typeof NAMESPACES)[number];
 
 type Target =
 	| { kind: "decl"; decl: Decl }
@@ -40,21 +41,17 @@ type Visibility = Decl["visibility"];
 /** An item that a module declares, `mod` included. */
 type Entry = {
 	target: Target;
-	type: boolean;
-	value: boolean;
 	visibility: Visibility;
 	conditions: readonly string[];
-};
+} & Record<Namespace, boolean>;
 
 type Import = {
 	use: UseDecl;
 	name: string | null; // what it binds, if anything
 	externCrate: boolean;
 	conditions: readonly string[];
-	// null = not resolved yet, [] = does not resolve
-	type: Target[] | null;
-	value: Target[] | null;
-};
+	// null = not resolved yet, [] = nothing in this namespace
+} & Record<Namespace, Target[] | null>;
 
 type Module = {
 	id: number;
@@ -74,6 +71,7 @@ type Module = {
 type CrateContext = {
 	crate: Crate | null;
 	root: Module;
+	macros: Map<string, Target[]>; // every `macro_rules!`, exported or not
 	noStd: "no" | "yes" | "maybe";
 };
 
@@ -157,7 +155,10 @@ const PRELUDE_TRAIT_MODULES = new Map(
 	}),
 );
 
-const PRELUDE: Record<Namespace, ReadonlyMap<string, readonly string[]>> = {
+const PRELUDE: Record<
+	"type" | "value",
+	ReadonlyMap<string, readonly string[]>
+> = {
 	type: new Map<string, readonly string[]>([
 		["Option", ["std", "option", "Option"]],
 		["Result", ["std", "result", "Result"]],
@@ -224,6 +225,14 @@ const textIn = (source: string, node: Node): string =>
 function attributeHead(attribute: Node, source: string): string {
 	const head = attribute.namedChildren[0];
 	return head ? textIn(source, head) : "";
+}
+
+/** The name of the derive macro that a function of a proc-macro crate defines. */
+function derivedName(node: Node, source: string): string | undefined {
+	const attribute = attributesOf(node).find(
+		(a) => attributeHead(a, source) === "proc_macro_derive",
+	);
+	return attribute && wordsIn(textIn(source, attribute))[1];
 }
 
 // Reading the children of a node once per item in it takes quadratic time in a large file.
@@ -366,6 +375,7 @@ function typeSegments(node: Node | null, source: string): string[] | null {
 /** The items of one inline module of a file, the file itself included. */
 type Block = {
 	items: Decl[];
+	macros: Decl[];
 	namespaces: Decl[];
 	unlisted: Set<string> | null;
 };
@@ -380,7 +390,7 @@ function blocksOf(
 		const key = modPath.join(".");
 		let block = blocks.get(key);
 		if (!block) {
-			block = { items: [], namespaces: [], unlisted: null };
+			block = { items: [], macros: [], namespaces: [], unlisted: null };
 			blocks.set(key, block);
 		}
 		return block;
@@ -398,7 +408,8 @@ function blocksOf(
 				block.unlisted = new Set([...(block.unlisted ?? []), ...names]);
 			}
 		} else if (qualified === [...decl.modPath, decl.name].join(".")) {
-			if (decl.kind !== "macro") blockAt(decl.modPath).items.push(decl);
+			const { items, macros } = blockAt(decl.modPath);
+			(decl.kind === "macro" ? macros : items).push(decl);
 		} else {
 			const owner = qualified.slice(0, -decl.name.length - 1);
 			const key = memberKey(decl.file, decl.modPath, owner);
@@ -410,7 +421,7 @@ function blocksOf(
 	return blocks;
 }
 
-function namespacesOf(decl: Decl): { type: boolean; value: boolean } {
+function namespacesOf(decl: Decl): Record<Namespace, boolean> {
 	const byKind: Partial<Record<SymbolKind, [boolean, boolean]>> = {
 		struct: [true, false],
 		enum: [true, false],
@@ -426,7 +437,24 @@ function namespacesOf(decl: Decl): { type: boolean; value: boolean } {
 	const constructs =
 		decl.node.type === "struct_item" &&
 		decl.node.childForFieldName("body")?.type !== "field_declaration_list";
-	return { type, value: value || constructs };
+	return { type, value: value || constructs, macro: decl.kind === "macro" };
+}
+
+const MODULE: Record<Namespace, boolean> = {
+	type: true,
+	value: false,
+	macro: false,
+};
+const MACRO: Record<Namespace, boolean> = {
+	type: false,
+	value: false,
+	macro: true,
+};
+
+function addTo<T>(map: Map<string, T[]>, name: string, value: T): void {
+	const list = map.get(name);
+	if (list) list.push(value);
+	else map.set(name, [value]);
 }
 
 type Position = {
@@ -456,6 +484,7 @@ class Builder {
 		this.crate = {
 			crate,
 			root: undefined as unknown as Module,
+			macros: new Map(),
 			noStd: inner.includes("#![no_std]")
 				? "yes"
 				: inner.some((a) => a.includes("no_std"))
@@ -505,18 +534,30 @@ class Builder {
 		if (here) here.push(module);
 		else this.graph.byScope.set(scope, [module]);
 
-		const add = (name: string, entry: Entry): void => {
-			const list = module.items.get(name);
-			if (list) list.push(entry);
-			else module.items.set(name, [entry]);
-		};
+		const add = (name: string, entry: Entry): void =>
+			addTo(module.items, name, entry);
 		for (const decl of block?.items ?? []) {
-			add(decl.name, {
-				target: { kind: "decl", decl },
-				...namespacesOf(decl),
+			const entry = {
+				target: { kind: "decl" as const, decl },
 				visibility: decl.visibility,
 				conditions: conditionsOf(decl.node, file.source),
-			});
+			};
+			add(decl.name, { ...entry, ...namespacesOf(decl) });
+			const derived =
+				decl.kind === "function" && derivedName(decl.node, file.source);
+			if (derived) add(derived, { ...entry, ...MACRO });
+		}
+		for (const decl of block?.macros ?? []) {
+			const target: Target = { kind: "decl", decl };
+			addTo(this.crate.macros, decl.name, target);
+			// `#[macro_export]` puts a macro at the root of its crate, whatever module it is in.
+			if (decl.visibility === "pub")
+				addTo(this.crate.root.items, decl.name, {
+					target,
+					...MACRO,
+					visibility: "pub",
+					conditions: conditionsOf(decl.node, file.source),
+				});
 		}
 		for (const use of file.uses) {
 			if (use.modPath.join(".") === key)
@@ -567,8 +608,7 @@ class Builder {
 			decls.forEach((decl, i) => {
 				add(name, {
 					target: { kind: "module", module: child },
-					type: true,
-					value: false,
+					...MODULE,
 					visibility: decl.visibility,
 					conditions: conditions[i],
 				});
@@ -587,8 +627,7 @@ class Builder {
 		const entry = (target: Target): void =>
 			add(mod.name, {
 				target,
-				type: true,
-				value: false,
+				...MODULE,
 				visibility: readVisibility(mod.node, source).visibility,
 				conditions,
 			});
@@ -670,6 +709,7 @@ function importOf(use: UseDecl, conditions: readonly string[]): Import {
 		conditions,
 		type: null,
 		value: null,
+		macro: null,
 	};
 }
 
@@ -718,26 +758,77 @@ const signature = (targets: Target[] | null): string =>
 		)
 		.join(",") + (targets ? "" : "?");
 
+/** Resolves an import again, and gives the namespaces in which that changed what it brings. */
+function settle(
+	imp: Import,
+	resolve: (ns: Namespace) => Target[],
+): Namespace[] {
+	return NAMESPACES.filter((ns) => {
+		const before = signature(imp[ns]);
+		imp[ns] = imp.use.glob && ns !== "type" ? [] : resolve(ns);
+		return before !== signature(imp[ns]);
+	});
+}
+
 /** Imports depend on each other in any order and in cycles, so they are resolved again until nothing changes. */
 function resolveImports(graph: ModuleGraph): void {
-	let unsettled: Import[] = [];
+	let unsettled: [Import, Namespace[]][] = [];
 	for (let round = 0; round < MAX_ROUNDS; round++) {
 		unsettled = [];
 		for (const module of graph.modules) {
 			for (const imp of module.imports) {
-				const before = `${signature(imp.type)};${signature(imp.value)}`;
-				imp.type = resolveUse(graph, module, imp, "type");
-				imp.value = imp.use.glob ? [] : resolveUse(graph, module, imp, "value");
-				if (before !== `${signature(imp.type)};${signature(imp.value)}`)
-					unsettled.push(imp);
+				const changed = settle(imp, (ns) => resolveUse(graph, module, imp, ns));
+				if (changed.length > 0) unsettled.push([imp, changed]);
 			}
 		}
 		if (unsettled.length === 0) return;
 	}
-	for (const imp of unsettled) {
-		imp.type = [];
-		imp.value = [];
-	}
+	// A name can be settled as a type while its value goes on changing.
+	for (const [imp, changing] of unsettled)
+		for (const ns of changing) imp[ns] = [UNKNOWN];
+}
+
+/** An outside path that is certainly a type or a module: a crate, or a module at the root of a std crate. */
+const isOutsideModule = (path: readonly string[]): boolean =>
+	path.length === 1 ||
+	(path.length === 2 && STD_CRATES.has(path[0]) && STD_MODULES.has(path[1]));
+
+/**
+ * Whether an import brings what an outside crate calls by its own name, such as `anyhow::anyhow`. rustc accepts
+ * `use anyhow::{anyhow, Context}` either way: a module or a type would hide the crate from `Context`, a macro or a
+ * function does not. Crates give their name to a macro or a function, so the crate stays visible. Both readings leave
+ * the repo, so this never makes a link.
+ */
+function hasNameOfItsCrate(
+	graph: ModuleGraph,
+	module: Module,
+	{ name }: Import,
+	target: Target,
+): boolean {
+	if (
+		name === null ||
+		target.kind !== "outside" ||
+		target.path.at(-1) !== name ||
+		isOutsideModule(target.path)
+	)
+		return false;
+	const crate = crateNamed(graph, module.crate, name);
+	if (crate && crate.kind !== "outside") return false;
+	return target.path[0] === (crate?.path[0] ?? name);
+}
+
+/** What an import brings into a namespace in which its path means `targets`. */
+function broughtBy(
+	graph: ModuleGraph,
+	module: Module,
+	imp: Import,
+	ns: Namespace,
+	targets: Target[],
+): Target[] {
+	if (targets.every((t) => t.kind === "unknown")) return [];
+	return ns === "type"
+		? targets.filter((t) => !hasNameOfItsCrate(graph, module, imp, t))
+		: targets;
 }
 
 function resolveUse(
@@ -765,7 +856,7 @@ function resolveUse(
 		imp,
 		true,
 	);
-	return targets.every((t) => t.kind === "unknown") ? [] : targets;
+	return broughtBy(graph, module, imp, ns, targets);
 }
 
 // --- lookup ---
@@ -814,6 +905,10 @@ const variantsOf = (graph: ModuleGraph, owner: Decl, name: string): Target[] =>
 		.filter((decl) => decl.kind === "enum_member")
 		.map((decl) => ({ kind: "decl", decl }));
 
+/** Whether nothing that an import names was found, in any namespace. */
+const isUnresolved = (imp: Import): boolean =>
+	!imp.type?.length && !imp.value?.length && !imp.macro?.length;
+
 /** What `name` means in `module`, seen from `viewer`: its items and imports, then what its globs bring. */
 function lookup(
 	graph: ModuleGraph,
@@ -823,7 +918,9 @@ function lookup(
 	viewer: Module,
 	exclude?: Import,
 ): Lookup {
-	const cacheKey = graph.frozen && `${module.id}\0${name}\0${ns}\0${viewer.id}`;
+	// What `exclude` may not see, every other question may.
+	const cacheKey =
+		graph.frozen && !exclude && `${module.id}\0${name}\0${ns}\0${viewer.id}`;
 	const cached = cacheKey ? graph.lookups.get(cacheKey) : undefined;
 	if (cached) return cached;
 
@@ -853,12 +950,9 @@ function lookup(
 		}
 		for (const imp of at.imports) {
 			if (imp === exclude || imp.name !== name) continue;
-			if (imp.type === null || imp.value === null) {
-				taken = true;
-				continue;
-			}
-			const targets = imp[ns]!;
-			if (imp.type.length === 0 && imp.value.length === 0)
+			const targets = imp[ns];
+			if (targets === null) taken = true;
+			else if (isUnresolved(imp))
 				take([UNKNOWN], imp.use.visibility, imp.conditions);
 			else if (targets.length > 0)
 				take(targets, imp.use.visibility, imp.conditions);
@@ -947,11 +1041,18 @@ function resolveFirst(
 	exclude: Import | undefined,
 	inUse: boolean,
 ): Target[] {
+	const declared = crateNamed(graph, module.crate, name);
+	// What comes from outside may be a macro or a function only, and then a path starts at the crate of the repo. An
+	// import of the bare name is in doubt as a whole, or its other half would hide that.
+	const mayMeanCrate = (targets: Target[]): boolean =>
+		(ns === "type" || inUse) &&
+		declared?.kind === "module" &&
+		targets.every((t) => t.kind === "outside" && !isOutsideModule(t.path));
+
 	const settled = block.filter((imp) => imp.type !== null);
 	const named = settled.filter((imp) => imp.name === name);
 	if (named.length > 0) {
-		if (named.every((imp) => !imp.type!.length && !imp.value!.length))
-			return [UNKNOWN];
+		if (named.every(isUnresolved)) return [UNKNOWN];
 		const targets = named.flatMap((imp) => imp[ns]!);
 		if (targets.length > 0) {
 			// An outside item may have no value of this name, and then the one of the module is meant.
@@ -961,7 +1062,7 @@ function resolveFirst(
 				lookup(graph, module, name, ns, module, exclude).found.some(
 					(t) => t.kind !== "outside",
 				);
-			return shared ? [UNKNOWN] : targets;
+			return shared || mayMeanCrate(targets) ? [UNKNOWN] : targets;
 		}
 	}
 	const body = noDoubt();
@@ -991,8 +1092,13 @@ function resolveFirst(
 		const outranked =
 			!inUse &&
 			(body.unresolved || body.macros !== null || body.outside.length > 0);
-		return outranked ? [UNKNOWN] : inModule.found;
+		return outranked || mayMeanCrate(inModule.found)
+			? [UNKNOWN]
+			: inModule.found;
 	}
+	// The bare name of a `macro_rules!` counts from its line on, in the modules below too and through `#[macro_use]`.
+	// rustc rejects a `use` of it from anywhere else, so its name in the crate is enough.
+	if (ns === "macro") return module.crate.macros.get(name) ?? [UNKNOWN];
 	const doubt = noDoubt();
 	addDoubt(doubt, body);
 	addDoubt(doubt, inModule);
@@ -1002,7 +1108,6 @@ function resolveFirst(
 		const renamed = module.crate.root.imports
 			.filter((imp) => imp !== exclude && imp.externCrate && imp.name === name)
 			.flatMap((imp) => imp.type ?? []);
-		const declared = crateNamed(graph, module.crate, name);
 		const crates = renamed.length > 0 ? renamed : declared ? [declared] : [];
 		if (crates.length > 0)
 			return !inUse && crates.some((c) => mayHide(name, c, doubt))
@@ -1059,17 +1164,13 @@ function localImports(
 			undefined,
 			true,
 		);
-		return targets.every((t) => t.kind === "unknown") ? [] : targets;
+		return broughtBy(graph, module, imp, ns, targets);
 	};
 	// They may name each other in any order, so each round sees what the one before found.
 	for (let round = 0; round <= block.length; round++) {
 		let changed = false;
-		for (const imp of block) {
-			const before = `${signature(imp.type)};${signature(imp.value)}`;
-			imp.type = resolve(imp, "type");
-			imp.value = imp.use.glob ? [] : resolve(imp, "value");
-			changed ||= before !== `${signature(imp.type)};${signature(imp.value)}`;
-		}
+		for (const imp of block)
+			if (settle(imp, (ns) => resolve(imp, ns)).length > 0) changed = true;
 		if (!changed) break;
 	}
 	return block;
@@ -1398,7 +1499,7 @@ export function resolvePath(
 	graph: ModuleGraph,
 	scope: Scope,
 	segments: readonly string[],
-	ns: Namespace,
+	ns: "type" | "value",
 ): Resolution {
 	// A file is one module in each crate that reaches it.
 	const perCrate = modulesAt(graph, scope.file, scope.modPath).map((module) =>
@@ -1480,7 +1581,7 @@ function broughtInto(
 			const unresolved = (): void => {
 				found.push({ unresolved: true, conditional: uncertain });
 			};
-			if (!imp.type?.length && !imp.value?.length) {
+			if (isUnresolved(imp)) {
 				unresolved();
 			} else if (!imp.use.glob) {
 				for (const target of imp.type ?? []) {

@@ -486,9 +486,33 @@ it("says unknown for a declared crate that has no usable root", () => {
 	const files: Files = {
 		"Cargo.toml": pkg("app", '[dependencies]\ngone = { path = "gone" }\n'),
 		"gone/Cargo.toml": pkg("gone"),
-		"src/lib.rs": "",
+		"src/lib.rs": "extern crate gone as other; mod m {}",
 	};
 	expect(at(files, "src/lib.rs", "gone::f")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "other::f")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "other::f", "m")).toBe("unknown");
+});
+
+it("keeps the settled meaning of an import whose other meaning keeps changing", () => {
+	// In the value namespace each import sees the glob of `dep` only while the next one brings nothing.
+	const ring = [
+		["a", "b"],
+		["b", "c"],
+		["c", "a"],
+	].map(
+		([here, next]) =>
+			`mod ${here} { use crate::via_${next}::Named; } mod via_${here} { pub use dep::*; pub use crate::store::*; pub use crate::${here}::*; }`,
+	);
+	const files: Files = {
+		"Cargo.toml": pkg("app", '[dependencies]\ndep = "1"\n'),
+		"src/lib.rs": `mod store { pub struct Named { a: u8 } } ${ring.join("\n")}`,
+	};
+	for (const module of ["a", "b", "c"]) {
+		expect(at(files, "src/lib.rs", "Named", module, "type")).toBe(
+			"src/lib.rs::store.Named",
+		);
+		expect(at(files, "src/lib.rs", "Named", module)).toBe("unknown");
+	}
 });
 
 const LOUD_FILES = (scope: string, edition: string): Files => ({
@@ -809,6 +833,325 @@ it.each([
 		impl Mk for String {} impl Mk for L { fn mk() {} }
 		struct S; impl Drop for S { fn drop(&mut self) {} }`;
 	expect(inBody(source, path)).toBe(want);
+});
+
+const CONFIG_MACRO = "#[macro_export] macro_rules! config { () => {} }";
+const CONFIG_MODULE = "mod inner; pub use inner::config;";
+const LOAD = "config/src/lib.rs::load";
+const INNER_LOAD = "config/src/inner.rs::config.load";
+
+/** A repo with the crate `config`, which also has `lib`: something named `config`. */
+const configFiles = (lib: string, source: string): Files => ({
+	"Cargo.toml": pkg(
+		"app",
+		'[dependencies]\nconfig = { path = "config" }\nother = "1"\n',
+	),
+	"config/Cargo.toml": pkg("config"),
+	"config/src/lib.rs": `pub fn load() {} pub fn save() {} pub struct Thing; ${lib}`,
+	"config/src/inner.rs": "pub mod config { pub fn load() {} pub struct X; }",
+	"src/lib.rs": source,
+});
+
+it.each([
+	["before the macro", CONFIG_MACRO, "use config::{Thing, config};"],
+	["after the macro", CONFIG_MACRO, "use config::{config, Thing};"],
+	["in a body", CONFIG_MACRO, "fn t() { use config::{Thing, config}; }"],
+	[
+		"beside a macro that a macro defines",
+		`wrap! { ${CONFIG_MACRO} }`,
+		"use config::{Thing, config};",
+	],
+])(
+	"gives an edge to a crate beside an import with its name: %s",
+	(_n, lib, source) => {
+		expect(edges(configFiles(lib, source))).toContain(
+			"src/lib.rs -> config/src/lib.rs",
+		);
+	},
+);
+
+it("gives the same answers in any order of the questions", () => {
+	const input = configFiles(
+		CONFIG_MODULE,
+		"use config::config; trait T {} impl T for config::X {}",
+	);
+	const load = (graph: Parameters<typeof importEdges>[0]) =>
+		print(
+			resolvePath(graph, scopeOf("src/lib.rs"), ["config", "load"], "value"),
+		);
+	const edgesOf = (graph: Parameters<typeof importEdges>[0]) =>
+		importEdges(graph)
+			.map((edge) => `${edge.from} -> ${edge.to}`)
+			.sort();
+	const wanted = [
+		"config/src/lib.rs -> config/src/inner.rs",
+		"src/lib.rs -> config/src/lib.rs",
+	];
+
+	const edgesFirst = build(input).graph;
+	expect(edgesOf(edgesFirst)).toEqual(wanted);
+	expect(load(edgesFirst)).toBe(INNER_LOAD);
+
+	const pathFirst = build(input).graph;
+	expect(load(pathFirst)).toBe(INNER_LOAD);
+	expect(edgesOf(pathFirst)).toEqual(wanted);
+
+	const containersFirst = build(input).graph;
+	setContainers(containersFirst);
+	expect(edgesOf(containersFirst)).toEqual(wanted);
+});
+
+it.each([
+	["macro", CONFIG_MACRO, "use config::{config, load};", "load", LOAD],
+	["macro, last", CONFIG_MACRO, "use config::{load, config};", "load", LOAD],
+	[
+		"macro of a nested module",
+		`mod m { ${CONFIG_MACRO} }`,
+		"use config::{config, load};",
+		"load",
+		LOAD,
+	],
+	["macro, path", CONFIG_MACRO, "use config::config;", "config::load", LOAD],
+	[
+		"macro, body",
+		CONFIG_MACRO,
+		"fn t() { use config::config; }",
+		"config::load",
+		LOAD,
+	],
+	[
+		"macro behind a re-export",
+		"macro_rules! config { () => {} } pub use config as cfg;",
+		"use config::{cfg as config, load};",
+		"load",
+		LOAD,
+	],
+	[
+		"function",
+		"pub fn config() {}",
+		"use config::{config, load};",
+		"load",
+		LOAD,
+	],
+	["module", CONFIG_MODULE, "use config::{config, load};", "load", INNER_LOAD],
+	[
+		"module without the name",
+		CONFIG_MODULE,
+		"use config::config;",
+		"config::save",
+		"unknown",
+	],
+	[
+		"item that a macro may define",
+		"wrap!(config);",
+		"use config::{config, load};",
+		"load",
+		"unknown",
+	],
+	[
+		"item from outside",
+		"pub use other::config;",
+		"use config::{config, load};",
+		"load",
+		"unknown",
+	],
+	[
+		"item of another crate",
+		CONFIG_MACRO,
+		"use other::config;",
+		"config::load",
+		"unknown",
+	],
+	[
+		"item of another crate, renamed",
+		CONFIG_MACRO,
+		"use other::config; use config as c;",
+		"c::load",
+		"unknown",
+	],
+])(
+	"tells a crate from an import with its name: %s",
+	(_n, lib, source, path, want) => {
+		const { graph, files } = build(configFiles(lib, source));
+		const { localUses } = files.get("src/lib.rs")!;
+		const scope = scopeOf("src/lib.rs", "", localUses);
+		expect(print(resolvePath(graph, scope, path.split("::"), "value"))).toBe(
+			want,
+		);
+	},
+);
+
+const outsideOf = (input: Files, modPath = "") => {
+	const { graph, files } = build(input);
+	const { localUses } = files.get("src/lib.rs")!;
+	return outsideImports(graph, scopeOf("src/lib.rs", modPath, localUses)).map(
+		(entry) => entry && entry.path.join("::") + (entry.glob ? "::*" : ""),
+	);
+};
+
+it.each([
+	["first", "use anyhow::{anyhow, Context, Result};", ""],
+	["last", "use anyhow::{Result, Context, anyhow};", ""],
+	["in a body", "fn t() { use anyhow::{anyhow, Context, Result}; }", ""],
+	[
+		"in the parent",
+		"use anyhow::{anyhow, Result}; mod tests { use super::*; use anyhow::Context; }",
+		"tests",
+	],
+	[
+		"beside extern crate",
+		"extern crate anyhow; use anyhow::{anyhow, Context, Result};",
+		"",
+	],
+])(
+	"keeps the full paths beside an import with the name of its crate: %s",
+	(_n, source, modPath) => {
+		for (const manifest of ["", '[dependencies]\nanyhow = "1"\n']) {
+			const input: Files = {
+				"Cargo.toml": pkg("app", manifest),
+				"src/lib.rs": source,
+			};
+			const found = outsideOf(input, modPath);
+			expect(found.filter((path) => path !== "anyhow").sort()).toEqual([
+				"anyhow::Context",
+				"anyhow::Result",
+				"anyhow::anyhow",
+			]);
+			const { graph, files } = build(input);
+			const scope = scopeOf(
+				"src/lib.rs",
+				modPath,
+				files.get("src/lib.rs")!.localUses,
+			);
+			expect(traitScope(graph, scope, { path: ["anyhow", "Context"] })).toBe(
+				"in",
+			);
+			expect(resolvePath(graph, scope, ["anyhow", "Ok"], "value")).toEqual({
+				kind: "outside",
+				path: ["anyhow", "Ok"],
+			});
+		}
+	},
+);
+
+it.each([
+	[
+		"a renamed dependency",
+		"use renamed::{renamed, Thing};",
+		"Thing",
+		"real_name::Thing",
+	],
+	[
+		"alloc's function",
+		"extern crate alloc; use alloc::alloc::{alloc, dealloc}; use alloc::vec::Vec as V;",
+		"V",
+		"alloc::vec::Vec",
+	],
+	[
+		"alloc's module",
+		"extern crate alloc; mod m { use alloc::alloc; }",
+		"alloc::Layout",
+		"alloc::alloc::Layout",
+		"m",
+	],
+	[
+		"std's module",
+		"use std::alloc; use alloc::Layout;",
+		"Layout",
+		"std::alloc::Layout",
+	],
+	[
+		"a module of another crate",
+		"use dep::time; use time::Sleep;",
+		"Sleep",
+		"dep::time::Sleep",
+	],
+	[
+		"another name of the crate",
+		"use time::clock as time;",
+		"time::Sleep",
+		"time::clock::Sleep",
+	],
+])(
+	"gives the full path beside an import with the name of a crate: %s",
+	(_n, source, path, want, modPath = "") => {
+		const files: Files = {
+			"Cargo.toml": pkg(
+				"app",
+				'[dependencies]\nrenamed = { package = "real-name", version = "1" }\ntime = "1"\ndep = "1"\n',
+			),
+			"src/lib.rs": source,
+		};
+		expect(full(files, "src/lib.rs", path, modPath)).toBe(want);
+	},
+);
+
+const MY_MACRO = "macro_rules! my_macro { () => {} }";
+
+it.each([
+	["exported", `#[macro_export] ${MY_MACRO} mod user { use crate::my_macro; }`],
+	[
+		"exported from a nested module",
+		`mod a { pub mod b { #[macro_export] ${MY_MACRO} } } mod user { use crate::my_macro; }`,
+	],
+	[
+		"re-exported under its bare name",
+		`${MY_MACRO} pub(crate) use my_macro; mod user { use crate::my_macro; }`,
+	],
+	[
+		"re-exported from a macro_use module",
+		`#[macro_use] mod a { ${MY_MACRO} } pub(crate) use my_macro; mod user { use crate::my_macro as m; }`,
+	],
+	[
+		"through a chain and a glob",
+		`mod a { ${MY_MACRO} pub(crate) use my_macro as mine; } mod b { pub(crate) use crate::a::*; } mod user { use crate::b::mine; }`,
+	],
+	[
+		"from another crate",
+		"mod user { use util::{shared, util}; }",
+		`#[macro_export] ${MY_MACRO.replace("my_macro", "util")} #[macro_export] macro_rules! shared { () => {} }`,
+	],
+	[
+		"derive",
+		"mod user { use util::Loud; }",
+		"#[proc_macro_derive(Loud, attributes(loud))] pub fn derive_loud(input: TokenStream) -> TokenStream { input }",
+	],
+])("knows an import of a repo macro: %s", (_n, source, util = "") => {
+	const input: Files = {
+		...DEPENDENCIES,
+		"util/src/lib.rs": util,
+		"src/lib.rs": `mod ext; ${source}`,
+		"src/ext.rs": "pub trait Loud {}",
+	};
+	const { graph, files } = build(input);
+	const decl = files.get("src/ext.rs")!.decls[0];
+	expect(traitScope(graph, scopeOf("src/lib.rs", "user"), { decl })).toBe(
+		"out",
+	);
+	expect(outsideOf(input, "user")).toEqual([]);
+});
+
+it("resolves a trait beside a derive macro with its name", () => {
+	const files: Files = {
+		...DEPENDENCIES,
+		"util/src/lib.rs":
+			"#[proc_macro_derive(Loud)] pub fn derive_loud(input: TokenStream) -> TokenStream { input }",
+		"src/lib.rs": "pub trait Loud {} pub use util::Loud; mod user {}",
+	};
+	expect(at(files, "src/lib.rs", "crate::Loud", "user", "type")).toBe(
+		"src/lib.rs::Loud",
+	);
+});
+
+it("does not take a macro for what else has its name", () => {
+	const files: Files = {
+		"src/lib.rs": `#[macro_export] ${MY_MACRO} mod user { use crate::my_macro; }`,
+	};
+	expect(at(files, "src/lib.rs", "my_macro", "user")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "crate::my_macro")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "crate::my_macro", "", "type")).toBe(
+		"unknown",
+	);
 });
 
 const TWO_CRATES: Files = {
