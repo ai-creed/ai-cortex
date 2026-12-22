@@ -638,6 +638,9 @@ function mayBeRepoMember(graph: ModuleGraph, path: readonly string[]): boolean {
 	);
 }
 
+// Far more than the `cfg` branches of real code give one name.
+const MOST_TARGETS = 32;
+
 /**
  * `exclude` is the import being resolved, which must not answer for itself. `inUse`: the path is that of a `use`
  * line.
@@ -688,7 +691,12 @@ export function resolveSegments(
 		);
 		targets = found.length > 0 ? unique(found.flat()) : [UNKNOWN];
 	}
-	if (inUse) return targets;
+	if (inUse) {
+		// Imports of one name take each other's targets, and would list them again in every round.
+		const distinct = unique(targets);
+		// Paths that lengthen one another still multiply.
+		return distinct.length > MOST_TARGETS ? [UNKNOWN] : distinct;
+	}
 	return targets.map((t) =>
 		t.kind === "outside" && mayBeRepoMember(graph, t.path) ? UNKNOWN : t,
 	);

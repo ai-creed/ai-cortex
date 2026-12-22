@@ -15,6 +15,15 @@ import { sweepValues } from "./values.js";
 
 type NumberOf = ReturnType<typeof definitionNumbers>;
 
+/** A defect that one file sets off must not cost the rows of the other files. */
+function rowsOrNone<T>(step: () => T[]): T[] {
+	try {
+		return step();
+	} catch {
+		return [];
+	}
+}
+
 /** `contents` holds the `.rs`, `Cargo.toml` and `Cargo.lock` files of one repo, by repo-relative path. */
 export function analyzeRust(
 	parser: Parser,
@@ -84,20 +93,24 @@ export function analyzeRust(
 				isUnwalked = true;
 			}
 			const { tokens, strings } = lexedOf.get(file.file)!;
-			const rest = sweepCalls(file, graph, tokens, visited, repoNames);
-			const swept = sweepValues(
-				file,
-				graph,
-				{
-					tokens,
-					strings,
-					patterns: patterns.get(file.file)!,
-					isUnwalked,
-				},
-				visited,
+			const rest = rowsOrNone(() =>
+				sweepCalls(file, graph, tokens, visited, repoNames),
 			);
-			for (const ref of [values, swept, syntaxRefs(file, graph)].flat())
-				otherRefs.push(ref);
+			const swept = rowsOrNone(() =>
+				sweepValues(
+					file,
+					graph,
+					{
+						tokens,
+						strings,
+						patterns: patterns.get(file.file)!,
+						isUnwalked,
+					},
+					visited,
+				),
+			);
+			const syntax = rowsOrNone(() => syntaxRefs(file, graph));
+			for (const ref of [values, swept, syntax].flat()) otherRefs.push(ref);
 			return [calls, rest].flat();
 		});
 		const rows = rowsOf(tracked, definitionNumbers(symbols));

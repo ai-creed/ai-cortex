@@ -1285,3 +1285,25 @@ describe("performance", () => {
 		expect(performance.now() - started).toBeLessThan(3000);
 	});
 });
+
+const thrice = (line: string): string =>
+	`#[cfg(a)] ${line}\n#[cfg(b)] ${line}\n#[cfg(c)] ${line}\n`;
+
+describe("imports that bring one name more than once", () => {
+	it.each([
+		["a crate", thrice("use libc;")],
+		["a crate with more in braces", thrice("use libc::{self, c_int};")],
+		["std", thrice("use std;")],
+		["std with more in braces", thrice("use std::{self, fmt};")],
+		["a public line", thrice("pub use libc;")],
+		["lines in a function body", `fn g() {\n${thrice("use libc;")}}\n`],
+		[
+			"paths that grow from one another",
+			`${["x", "y", "z"].map((n) => `#[cfg(${n})] use libc::${n} as libc;\n`).join("")}`,
+		],
+	])("settles the imports of %s", (_, uses) => {
+		const files = { "src/lib.rs": `${uses}pub fn f() {}\n` };
+		expect(at(files, "src/lib.rs", "f")).toBe("src/lib.rs::f");
+		expect(() => at(files, "src/lib.rs", "libc::go")).not.toThrow();
+	});
+});
