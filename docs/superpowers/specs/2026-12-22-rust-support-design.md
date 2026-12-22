@@ -1,6 +1,7 @@
 # Rust support: symbols, type-tracked calls, and honest blast radius
 
-Status: approved 2026-12-22
+Status: approved 2026-12-22, then revised in review the same day (decisions 8 to
+10 are new)
 
 ## Goal and why
 
@@ -40,7 +41,8 @@ index.
 - On ripgrep there were no exact answers to score against. Forty random method
   links were read by hand and all looked right.
 
-This is one scored repo, so it is evidence and not proof.
+This is one scored repo, so it is evidence and not proof. The numbers predate the
+file and position check under "Verification" and were not scored again.
 
 ## Non-goals
 
@@ -80,7 +82,11 @@ A new adapter handles `.rs` using the WASM grammar shipped in
 - Other definitions can share a key too: `fmt` for `Display` and `Debug`, an
   inherent `save` and a trait's `save` on one type, or `cfg` variants. They count
   as one candidate, a call links to the shared key, and `trait_impls` gets a row
-  for each trait. This mixes their callers, and the limitations page says so.
+  for each trait. The index also records which definition makes a call and which
+  one receives it (section 4), so `blast_radius` never passes from one definition
+  to another that only shares its key. A query on a shared key still returns the
+  callers of all its definitions, because the key is all a query can name. The
+  limitations page says so.
 - `impl` blocks for types outside the repo use the bare type name: `str.shout`,
   `Vec.total`, `slice.total`, `tuple.total`. References are dropped, and a
   blanket `impl<T> Ext for T` gives `T.shout`. `container_key` is NULL when the
@@ -162,10 +168,20 @@ Each call then has exactly one of these outcomes:
   `into`. Otherwise it is unproved. That includes methods from third-party
   derives.
 - Matching by name alone never creates a link.
+- When the linked key has several definitions, the tracker records which one the
+  call reaches if the source shows it. It does when the path names the trait
+  (`<X as Storage>::save(x)`), when only one definition can be called (a field
+  and a method with one name), or when an inherent method and a trait's take
+  `self` the same way, where Rust picks the inherent one. In every other case,
+  such as `From<A>` next to `From<B>` or `cfg` variants, the definition is
+  recorded as unknown **(my call)**.
 - A call inside a closure, a nested `fn` or a local `impl` belongs to the
   outermost function that has a symbol. A call in a `const` or `static`
-  initializer belongs to that symbol. A call at module scope with no symbol
-  around it gets a `refs` row only, and `blast_radius` picks it up from there.
+  initializer belongs to that symbol.
+- A call at module scope with no symbol around it has no caller to name, so it
+  never gets a `calls` row. It has the same outcome as any other call, but its row
+  goes to `module_calls` (section 4). This rule comes before every other rule in
+  this section, including the one for unknown macros.
 - An unproved call made through an alias (`use a::parse as p; p()`) stores the
   original name, `::parse`. Its `refs` row keeps the written name.
 
@@ -176,8 +192,11 @@ families, `format`, the `print` and `write` families, `panic`, `todo`,
 the first argument of `matches`. A repo macro with one of these names is treated
 as an unknown macro. In every other macro call, and in `macro_rules!` bodies,
 each `name(` whose name is a repo function or method becomes an unproved call,
-with kind `method` when it follows a `.` **(my call)**. It gets rows in both
-`calls` and `refs`, and its range runs from the name to the closing parenthesis.
+with kind `method` when it follows a `.` **(my call)**. Its range runs from the
+name to the closing parenthesis. Inside a symbol it gets rows in `calls` and
+`refs`. At module scope it gets rows in `module_calls` and `refs`: `custom!(parse())`
+with a repo `parse` gives `module_calls.to_key = '::parse'`, a `refs` row with
+`to_key` NULL, and no `calls` row.
 
 ### 4. Index contract 3.3
 
@@ -189,12 +208,33 @@ working. `user_version` stays `2`, because raising it would break them.
 ```sql
 CREATE TABLE trait_impls (
   method_key       TEXT NOT NULL,  -- symbols.key of a method in `impl Trait for Type`
+  method_def       INTEGER,        -- which definition under method_key, see below
   trait_name       TEXT NOT NULL,  -- last segment of the trait path, e.g. 'Display'
   trait_method_key TEXT            -- symbols.key of the trait's method, NULL when it is not found in the repo
 );
 -- indexes: method_key, trait_method_key
+
+CREATE TABLE module_calls (        -- calls at module scope with no symbol around them
+  file             TEXT NOT NULL,  -- file that holds the call
+  to_key           TEXT NOT NULL,  -- this and the columns below: as in `calls`
+  to_def           INTEGER,
+  kind             TEXT NOT NULL,
+  trait_dispatch   INTEGER,
+  site_line        INTEGER,
+  site_col         INTEGER,
+  site_end_line    INTEGER,
+  site_end_col     INTEGER
+);
+-- index: to_key
 ```
 
+- Both new tables hold rows for Rust only.
+- New nullable columns `calls.from_def` and `calls.to_def`. Like the other `_def`
+  columns, they say which definition under a shared key is meant: its position,
+  counted from 1, among all `symbols` rows with that key ordered by `name_line`
+  and `name_col`. The value is NULL when the key has one row, and always for other
+  languages. In `to_def`, `0` means the key has several rows and the source does
+  not say which one is called. A position is valid within one snapshot.
 - New nullable column `calls.trait_dispatch`. It is `1` when the call links to a
   trait's method and the source does not say which type runs. It is NULL
   otherwise, including when a known type uses the trait's default body, so that
@@ -204,8 +244,8 @@ CREATE TABLE trait_impls (
   `#[serde(default = "default_limit")]`. Import lines are not `value`. When more
   than one function fits, `to_key` is NULL. Rust only.
 - `navCapabilities` lists the new kind.
-- For one Rust call site, `refs.to_key` equals `calls.to_key` whenever the call is
-  linked.
+- For one Rust call site, `refs.to_key` equals the `to_key` in `calls` or
+  `module_calls` whenever the call is linked.
 - The contract document gains the Rust exceptions to its resolution rules:
   re-exports are followed past one hop, glob re-exports are followed, and calls
   known to leave the repo have no `calls` row.
@@ -221,8 +261,11 @@ other languages is not enough **(my call)**. Other languages refresh as before.
 
 Existing fields keep their names and meaning. For Rust, `tiers` holds proved
 calls only. The new fields appear in the MCP tool and in `queryBlastRadiusDb`.
-The in-memory `queryBlastRadius` takes the extra data as an optional argument;
-without it, the new fields are left out and the rest is as today.
+The in-memory `queryBlastRadius` takes the extra data as an optional argument.
+Without it, the new fields are left out and the rest is as today, except that Rust
+edges still follow the walk rules below. Those need only the new `calls` columns,
+which `CallEdge` carries as optional fields. A Rust call that those rules keep out
+of `tiers` is then counted in `unresolvedEdges`.
 
 ```jsonc
 {
@@ -255,18 +298,43 @@ without it, the new fields are left out and the rest is as today.
 }
 ```
 
+**The walk, Rust only.** It steps between definitions, not keys, so that every hop
+in `tiers` is proved. Other languages step between keys, as today.
+
+- The target is a key, so the walk starts from all of its definitions, and every
+  call linked to the key is a direct caller.
+- Above the target, the walk reaches only the definition that makes the call, and
+  continues only to calls whose `to_def` is that definition, or NULL when the key
+  has one. Say `entry` calls the inherent `X.save`, and only the trait's `X.save`
+  calls `helper`. Then `X.save` is a caller of `helper`, and `entry` is not.
+- Above the target, a call with `to_def = 0` is not followed. It goes to
+  `unprovedCallers`.
+- A call with `trait_dispatch = 1` is a proved caller only when the trait's method
+  is the target. Above the target the walk has reached the trait's default body,
+  which such a call may not run, so it goes to `callersViaTrait` **(my call)**.
+- A result is still one hit per `qualifiedName` and `file`, at its smallest hop.
+  Its `range` and `callSite` come from the definition and the call that gave that
+  hop.
+
 **`unprovedCallers`, all languages.** One entry per call site that could reach
 the target.
 
 - `reason` is one of:
-  - `"unknown target"`: a `::name` row that matches the target the way
+  - `"unknown target"`: a `::name` row in `calls` that matches the target the way
     `unresolvedEdges` matches today;
-  - `"passed by name"`: a `value` ref that resolves to the target or to the trait
-    method it implements, or an ambiguous one with the target's name;
-  - `"module scope"`: a call to the target with no symbol around it. This entry
-    has no `qualifiedName`.
+  - `"passed by name"`, Rust only: a `value` ref that resolves to the target or to
+    the trait method it implements, or an ambiguous one with the target's name;
+  - `"module scope"`, Rust only: a `module_calls` row that links to the target,
+    links to the trait method it implements with `trait_dispatch = 1`, or is a
+    `::name` row that matches the target as above;
+  - `"shared name"`, Rust only: a call with `to_def = 0` to the key of a definition
+    that the walk reached above the target, within `maxHops`.
+- An entry with no symbol around it has no `qualifiedName`.
 - At most 20 entries are returned. `total` is the full count and always equals
-  `unresolvedEdges`, which for Rust therefore also counts the last two reasons.
+  `unresolvedEdges`, which for Rust therefore also counts the last three reasons.
+- For other languages `unresolvedEdges` and `confidence` stay exactly as today. A
+  call at module scope in those languages is still not reported by `blast_radius`,
+  and the limitations page says so **(my call)**.
 - Entries in files that import the target's file come first, then by path and
   line **(my call)**.
 - `callSite` keeps the contract's range, which starts at the receiver. `text` is
@@ -278,11 +346,13 @@ the target.
   not a method. An associated function without `self` counts as a method here.
 - Unproved callers are never followed to further callers **(my call)**.
 
-**`callersViaTrait`, Rust only.** When the walk reaches a method that implements
-a repo trait, it also continues to the calls on the trait's method that have
-`trait_dispatch = 1`. This applies at every hop, not only at the target, so a helper called from
+**`callersViaTrait`, Rust only.** When the walk reaches a definition that
+implements a repo trait's method, or a trait's default body above the target, it
+also continues to the calls on the trait's method that have `trait_dispatch = 1`.
+This applies at every hop, not only at the target, so a helper called from
 `DiskStorage.save` still reaches the code that calls `Storage.save`
-**(my call)**.
+**(my call)**. An inherent method that only shares its key with the implementing
+one does not lead to the trait.
 
 - Callers found this way go here. `via` names the trait method nearest the target
   on the shortest path, with ties broken by file and then name. Stepping from a
@@ -346,6 +416,9 @@ Each case is recorded as an ai-cortex memory tagged `rust-dogfood`
 | 5 | When to add rust-analyzer | The release gate and dogfooding limits; score every project against it (rejected: it stalled on 2 of 3); a review date (rejected: no criterion) | Gate and limits | Proposed by the agent, approved by the owner with the closing proposal. |
 | 6 | Languages for `unprovedCallers` | All; Rust only | All (my call) | The tool is shared and the gap exists in every language. |
 | 7 | Where the rust-analyzer answers live | Commit the file; generate it when needed | Generate it (my call) | It is 16 MB, tied to one commit, and takes about 25 s to make. |
+| 8 | How the walk passes a key that several definitions share | Record the definition on each call and walk definitions; keep keys only and call every path through a shared key unproved; give each definition its own key (rejected: the contract fixes the key as file and qualified name, and `X.save` is what an agent asks for) | Record the definition (my call) | Walking keys invents callers. The keys-only option needs no new columns, but reports callers as unproved when the source proves them. A rough text scan of desmondos finds 7 shared method keys, so the case is real. |
+| 9 | Where a call at module scope is recorded | A table of its own; a `refs` row only (rejected: it loses the call's range, the original name behind an alias, whether it is a method call, and whether the target is known to be outside the repo); a `calls` row without a caller (rejected: `calls.from_key` is NOT NULL and consumers rely on it) | Its own table (my call) | `blast_radius` needs all four, and `calls` keeps its meaning. |
+| 10 | Languages for `"module scope"` entries | Rust only; all | Rust only (my call) | Adding them elsewhere would turn `full` into `partial` for existing TypeScript, Python and C-family queries. That gap is documented and can be closed separately. |
 
 Details settled after the builder check, all the agent's calls: shared keys, names
 for `impl` blocks on outside types, which crate names resolve, files in several
@@ -364,35 +437,58 @@ before the release:
 2. No invented callers.
 3. At most 0.1% of real calls are linked to a wrong target.
 4. At most 0.1% of real calls are silent, meaning neither linked nor recorded as
-   unproved **(my call)**.
+   unproved in `calls` or `module_calls` **(my call)**.
 5. `ai-cortex index --refresh` takes at most 5 s, median of three runs, on the
    owner's Mac.
 
 In CI, on a small Rust workspace fixture written for this work:
 
 6. Every row of the symbol table in section 1 and the outcome table in section 3
-   has a test, and so does each macro group and each `reason`.
+   has a test, and so does each macro group and each `reason`. The unknown-macro
+   rule is tested inside a function and at module scope, where `custom!(parse())`
+   gives the rows listed in section 3 and a `"module scope"` entry for `parse`.
 7. Module lookup is tested for `mod.rs`, `#[path]`, a workspace dependency, a
    renamed path dependency, an undeclared crate name, a `pub use` chain, a glob import, and a helper file
    shared by two test crates.
 8. A method in an `impl` block in another file than its type is linked.
 9. Changing a return type in one file updates the calls in a file that does not
    import it, and gives the same rows as a full index.
-10. `blast_radius` on an implementation called only through its trait returns
-    those callers in `callersViaTrait`, none in `tiers`, and `partial`. The same
-    holds one hop further down. A call where a known type uses the trait's default
-    body does not appear there.
+10. In a fixture where `run` calls `Storage.save` with `trait_dispatch = 1` and
+    `DiskStorage.save` calls `helper`:
+    - `blast_radius` on `DiskStorage.save` returns `run` in `callersViaTrait` at
+      hop 1, nothing in `tiers`, and `partial`;
+    - `blast_radius` on `helper` returns `DiskStorage.save` in `tiers` at hop 1,
+      `run` only in `callersViaTrait` at hop 2, and `partial`;
+    - a call where a known type uses the trait's default body appears in
+      `callersViaTrait` for neither.
 11. `blast_radius` on a trait's method lists its implementations.
 12. `blast_radius` on a `Display` implementation reports `externalTraits` and
     `partial`.
 13. With more than 20 unproved call sites, 20 entries are returned and `total`
     is the full count.
 14. A TypeScript target returns `unprovedCallers`, and its existing fields are
-    unchanged.
+    unchanged. For `function f() {}` followed by a top-level `f()`, `total` and
+    `unresolvedEdges` are 0 and `confidence` is `full`, as today.
 15. A 3.2 cache is rebuilt on first use.
 16. `suggest_files` for a task naming a Rust function returns the file that
     defines it with a function-name reason.
-17. Rows for TypeScript, Python and C-family fixtures are unchanged from 3.2.
+17. Rows for TypeScript, Python and C-family fixtures are unchanged from 3.2. The
+    new columns are NULL and the new tables are empty.
+18. The walk keeps definitions with a shared key apart:
+    - `entry` calls the inherent `X.save`, and only the trait's `X.save` in the
+      same file calls `helper`: `blast_radius` on `helper` lists `X.save` at hop 1
+      and `entry` nowhere;
+    - only the inherent `X.save` calls `helper`, and `run` calls the trait's method
+      with `trait_dispatch = 1`: `run` appears nowhere;
+    - `entry` calls `X.from`, which has two `From` impls, and one of them calls
+      `helper`: `entry` is a `"shared name"` entry in `unprovedCallers`, not in
+      `tiers`, and `confidence` is `partial`.
+19. When a trait's default body calls `helper`, `blast_radius` on `helper` puts a
+    caller with `trait_dispatch = 1` in `callersViaTrait` and a caller whose known
+    type uses the default body in `tiers`, both at hop 2.
+20. The scoring in `scripts/acceptance-rust.sh` counts a link as wrong when its
+    target is swapped for a function with the same name and line in another file,
+    or for another function on the same line of the same file.
 
 ## Verification
 
@@ -419,13 +515,23 @@ Scoring rules:
   takes them from the index under test.
 - A real call is a call token whose rust-analyzer target is a function or method
   written in the repo. Derived methods have no source, so they do not count.
-- A link is right when any `symbols` row with its key starts its name on the line
-  where the target is defined.
+- A link is a row in `calls` or `module_calls` whose `to_key` does not start with
+  `::`.
+- A link is right when a `symbols` row with its key has the same file, name line
+  and name column as rust-analyzer's definition of the target. If `to_def` is 1 or
+  more, only that row counts. Otherwise any row with the key does. A line alone is
+  not enough: at `27efaef`, `src/checkout.rs` and `src/schedule/watch.rs` both
+  define a `new` on line 40.
+- Paths are compared relative to the repo root. rust-analyzer's positions start at
+  0 and its columns count UTF-8 bytes, so they are converted to the index's
+  convention first.
 - Links at a token where rust-analyzer has no answer, for example in inactive
   `cfg` code, are printed and not scored.
 - A helper file shared by several test crates is defined under only one of their
   crate names. Match it without the crate name when the exact name has no
-  definition, or correct links are scored as wrong.
+  definition, or correct links are scored as wrong. The definition found this way
+  must pass the same file and position check. At `27efaef` it is never ambiguous.
+  If it finds more than one definition, the script reports the token and fails.
 - An invented caller is a call linked to a repo function when rust-analyzer says
   the target is outside the repo. Rows of kind `new` are not scored.
 
