@@ -1,0 +1,351 @@
+import { createRequire } from "node:module";
+import type { Node, Parser } from "web-tree-sitter";
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+	callTokens,
+	lexRust,
+	repoMacroNames,
+} from "../../../../src/lib/rust/lexer.js";
+import { LISTED_MACROS, maskRust } from "../../../../src/lib/rust/source.js";
+
+let parser: Parser;
+
+beforeAll(async () => {
+	const { Parser: TreeSitter, Language } = await import("web-tree-sitter");
+	await TreeSitter.init();
+	const wasm = createRequire(import.meta.url).resolve(
+		"tree-sitter-rust/tree-sitter-rust.wasm",
+	);
+	const rust = await Language.load(wasm);
+	parser = new TreeSitter();
+	parser.setLanguage(rust);
+});
+
+function masked(source: string) {
+	const tokens = lexRust(source);
+	return maskRust(source, tokens, new Set(repoMacroNames(tokens)));
+}
+
+const mask = (source: string): string => masked(source).text;
+const parse = (source: string) => parser.parse(source)!;
+
+function calleeName(node: Node): Node {
+	if (node.type === "field_expression") return node.childForFieldName("field")!;
+	if (node.type === "scoped_identifier") return node.childForFieldName("name")!;
+	if (node.type === "generic_function")
+		return calleeName(node.childForFieldName("function")!);
+	return node;
+}
+
+function callsIn(source: string): string[] {
+	return parse(mask(source))
+		.rootNode.descendantsOfType("call_expression")
+		.map((call) => {
+			const name = calleeName(call!.childForFieldName("function")!);
+			return `${source.slice(name.startIndex, name.endIndex)}@${name.startIndex}`;
+		});
+}
+
+function expectClean(source: string): void {
+	const text = mask(source);
+	expect(text.length).toBe(source.length);
+	expect([...text.matchAll(/\r|\n/g)].map((m) => m.index)).toEqual(
+		[...source.matchAll(/\r|\n/g)].map((m) => m.index),
+	);
+	expect(parse(text).rootNode.hasError, text).toBe(false);
+}
+
+const texts = (source: string): string[] => lexRust(source).map((t) => t.text);
+
+const LISTED =
+	"assert assert_eq assert_ne debug_assert debug_assert_eq debug_assert_ne format print println eprint eprintln write writeln panic todo unimplemented unreachable dbg vec anyhow bail ensure matches".split(
+		" ",
+	);
+
+describe("maskRust", () => {
+	it.each(LISTED)("masks each listed macro: %s", (name) => {
+		const src =
+			name === "vec"
+				? "fn f() { vec![parse(), 1]; }"
+				: `fn f() { ${name}!(parse(), 1); }`;
+		expect(callsIn(src)).toContain(`parse@${src.indexOf("parse")}`);
+		expect(mask(src).length).toBe(src.length);
+		expectClean(src);
+	});
+
+	it("lists exactly the macros of the spec", () =>
+		expect([...LISTED_MACROS].sort()).toEqual([...LISTED].sort()));
+
+	it("masks nested uses and keeps lines", () => {
+		const src =
+			'fn f() {\n\tassert!(matches!(a(), Some(x) if x), "{}",\n\t\tformat!("{}", b()));\n}';
+		expect(callsIn(src)).toEqual(
+			expect.arrayContaining([
+				`a@${src.indexOf("a()")}`,
+				`b@${src.indexOf("b()")}`,
+			]),
+		);
+		expect(mask(src).split("\n").length).toBe(4);
+		expectClean(src);
+	});
+
+	it("leaves a macro alone when the repo defines that name", () => {
+		const src =
+			"macro_rules! ensure { () => {}; }\nfn f() { ensure!(parse()); }";
+		expect(callsIn(src)).toEqual([]);
+		expect(mask(src)).toBe(src);
+	});
+
+	it("parses a variable named raw behind &", () => {
+		const src = "fn f(raw: u8) { g(&raw); h(&raw const raw); }";
+		expect(parse(mask(src)).rootNode.hasError).toBe(false);
+	});
+
+	it("keeps raw borrows and every other use of raw", () => {
+		const borrows = "fn f() { let p = &raw const x; let q = &raw mut y; }";
+		expect(mask(borrows)).toBe(borrows);
+		expectClean(borrows);
+		expectClean(
+			"fn f(raw: S) { g(&&raw); g(&mut raw); g(&raw.a); g(&raw[0]); dbg!(&raw); }",
+		);
+		const lifetime = "struct S<'raw> { a: &'raw str }";
+		expect(mask(lifetime)).toBe(lifetime);
+	});
+
+	it("masks all three delimiters", () => {
+		const src =
+			'fn f() { println!["{}", a()]; println!{"{}", b()}; let v = vec!(c()); let w = vec!{d()}; }';
+		expect(callsIn(src)).toEqual(
+			expect.arrayContaining(
+				["a", "b", "c", "d"].map((n) => `${n}@${src.indexOf(`${n}()`)}`),
+			),
+		);
+		expectClean(src);
+	});
+
+	it("leaves a braced macro that would run into the next statement", () => {
+		const src = 'fn f() { println!{"{}", a()} let x = 1; }';
+		expect(mask(src)).toBe(src);
+		expectClean(src);
+	});
+
+	it("leaves strings untouched", () => {
+		const src =
+			'fn f() { format!("{} vec![x()] &raw", x); let s = r#"assert!(y())"#; }';
+		expect(mask(src)).toContain('"{} vec![x()] &raw", x)');
+		expect(mask(src)).toContain('r#"assert!(y())"#');
+		expectClean(src);
+	});
+
+	it("reads only the first argument of matches as code", () => {
+		const src =
+			"fn f() { let a = matches!(x.kind::<Map<K, V>, u8>(), Kind::A(y) if check(y)); }";
+		expect(callsIn(src)).toEqual([`kind@${src.indexOf("kind")}`]);
+		expectClean(src);
+		expectClean(
+			"fn f() { matches!(<Pair<A, B>>::get(), 1); matches!(); matches!(x); }",
+		);
+	});
+
+	it("never writes back into the blanked rest of matches", () => {
+		const src =
+			'fn f() {\r\n\tmatches!(a(), Some(x) if assert!(x, "\u{1F600}") && vec![&raw].is_empty()\r\n\t);\r\n}';
+		expect(callsIn(src)).toEqual([`a@${src.indexOf("a()")}`]);
+		expect(masked(src).vecStarts.size).toBe(0);
+		expectClean(src);
+	});
+
+	it("masks macros written with a path", () => {
+		const src =
+			'fn f() { std::format!("{}", a()); ::std::vec![b()]; core::matches!(c(), 1); tracing::info!("{}", d()); }';
+		expect(callsIn(src)).toEqual(
+			expect.arrayContaining(
+				["a", "b", "c"].map((n) => `${n}@${src.indexOf(`${n}()`)}`),
+			),
+		);
+		expect(mask(src)).toContain('tracing::info!("{}", d())');
+		expectClean(src);
+		expectClean("fn f() -> Vec<u8> { return ::std::vec![a()]; }");
+		expectClean("macro_rules! m { ($x:expr) => { $crate::vec![$x] }; }");
+	});
+
+	it("parses argument forms that are normal code", () => {
+		expectClean(
+			"fn f() { let v = vec![x(); 3]; let e: Vec<u8> = vec![]; println!(); panic!(); }",
+		);
+		expectClean(
+			'fn f() { println!("{a}", a = b()); bail!(Error::Bad { code: 1, name }); }',
+		);
+		expectClean('fn f() { assert!(v.iter().all(|(a, b)| a == b), "{v:?}",); }');
+		expectClean(
+			"const _: () = assert!(size() == 8);\nfn f() -> bool { if matches!(x, 1) {} vec![1].is_empty() }",
+		);
+	});
+
+	it("records the bracket of each vec", () => {
+		const src = "fn f() { let v = vec![vec!(1)]; let a = [1]; }";
+		expect([...masked(src).vecStarts]).toEqual([
+			src.indexOf("["),
+			src.indexOf("(1"),
+		]);
+		expect(mask(src)).toContain("[    [1]]");
+	});
+
+	it("leaves a spaced or unclosed macro as it is", () => {
+		for (const src of [
+			"fn f() { assert !(a()); }",
+			"fn f() { assert!(a(); ",
+			"fn f() { if vec != (1) {} }",
+		]) {
+			expect(mask(src)).toBe(src);
+		}
+	});
+});
+
+describe("lexRust", () => {
+	it("ignores strings, raw strings, nested comments, lifetimes and chars", () => {
+		expect(
+			lexRust("r#\"a(\"# /* b( /* c( */ */ 'x' '(' 'life // d(\n e(").map(
+				(t) => t.text,
+			),
+		).toEqual(["life", "e", "("]);
+	});
+
+	it("skips every kind of string and char literal", () => {
+		const source = [
+			'r##"a"# b"##',
+			'b"c\\""',
+			'br#"d""#',
+			'c"e"',
+			'cr#"f\\"#',
+			"b'x'",
+			"b'\\''",
+			"'\\''",
+			"'\\\\'",
+			"'\\u{1F600}'",
+			"'\u{1F600}'",
+			'"g \\" h \\\\"',
+			"/// doc(\n",
+			"//! doc(\n",
+			"/** i( */",
+			"end",
+		].join(" ");
+		expect(texts(source)).toEqual(["end"]);
+	});
+
+	it("survives unterminated input", () => {
+		for (const source of [
+			'a "b(',
+			'a r#"b" ',
+			"a /* b /* c */",
+			"a // b",
+			'a "b\\',
+		]) {
+			expect(texts(source)).toEqual(["a"]);
+		}
+		expect(texts("a '")).toEqual(["a"]);
+	});
+
+	it("reads lifetimes, labels and raw identifiers", () => {
+		expect(texts("<'a, 'static> 'outer: r#type br b r")).toEqual([
+			"<",
+			"a",
+			",",
+			"static",
+			">",
+			"outer",
+			":",
+			"r#type",
+			"br",
+			"b",
+			"r",
+		]);
+	});
+
+	it("splits numbers, ranges and tuple fields", () => {
+		expect(
+			texts("1..2 1.0f32 1e-5 2.5E+3 t.0.1 1.max(2) 0x1F_u8 ..=3 1."),
+		).toEqual([
+			"1",
+			"..",
+			"2",
+			"1.0f32",
+			"1e-5",
+			"2.5E+3",
+			"t",
+			".",
+			"0",
+			".",
+			"1",
+			"1",
+			".",
+			"max",
+			"(",
+			"2",
+			")",
+			"0x1F_u8",
+			"..=",
+			"3",
+			"1.",
+		]);
+	});
+
+	it("gives offsets as string indices", () => {
+		const source = '"\u{1F600}" \u00e9t\u00e9::x';
+		for (const token of lexRust(source))
+			expect(source.slice(token.start, token.end)).toBe(token.text);
+		expect(texts(source)).toEqual(["\u00e9t\u00e9", "::", "x"]);
+	});
+});
+
+describe("callTokens", () => {
+	const names = (source: string): string[] =>
+		callTokens(lexRust(source)).map((c) => c.name);
+
+	it("finds plain and turbofish calls", () => {
+		expect(
+			names(
+				"a(); b::<A<B>>(); c::<fn() -> u8>(); d::<{ 1 > 0 }>(); Vec::<u8>::new();",
+			),
+		).toEqual(["a", "b", "c", "d", "new"]);
+	});
+
+	it("skips definitions, fragments, macros and lifetimes", () => {
+		expect(names("fn a() {} $b() c!() x: &'d (u8, u8) e::<u8>::F")).toEqual([]);
+	});
+
+	it("marks a method call but not the end of a range", () => {
+		const calls = callTokens(lexRust("x.a(); y..b(); z..=c(); 1.d();"));
+		expect(calls.map((c) => [c.name, c.afterDot])).toEqual([
+			["a", true],
+			["b", false],
+			["c", false],
+			["d", true],
+		]);
+	});
+
+	it("gives the range from the name to the closing parenthesis", () => {
+		const source = 'r#type(f(1), ")")';
+		expect(callTokens(lexRust(source))).toEqual([
+			{
+				name: "type",
+				start: 0,
+				nameEnd: 6,
+				close: source.length - 1,
+				afterDot: false,
+			},
+			{ name: "f", start: 7, nameEnd: 8, close: 10, afterDot: false },
+		]);
+		expect(callTokens(lexRust("g(1, 2"))).toEqual([
+			{ name: "g", start: 0, nameEnd: 1, close: 6, afterDot: false },
+		]);
+	});
+});
+
+describe("repoMacroNames", () => {
+	it("lists the names defined with macro_rules", () => {
+		const source =
+			"#[macro_export]\nmacro_rules! one { () => {} }\nmacro_rules!two(() => {});\n// macro_rules! no\none!();";
+		expect(repoMacroNames(lexRust(source))).toEqual(["one", "two"]);
+	});
+});
