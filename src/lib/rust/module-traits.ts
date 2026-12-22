@@ -1,0 +1,227 @@
+import type { Decl, UseDecl } from "./declarations.js";
+import {
+	type Import,
+	type Module,
+	type ModuleGraph,
+	modulesAt,
+	type Scope,
+	type TraitName,
+} from "./module-graph.js";
+import { localImports } from "./module-imports.js";
+import { isConditional, isUnresolved, visible } from "./module-lookup.js";
+import {
+	PRELUDE_TRAIT_MODULES,
+	PRELUDE_TRAITS,
+	STD_CRATES,
+} from "./prelude.js";
+
+/** An import in effect in a scope that can matter for traits or leads out of the repo. */
+type Brought = { conditional: boolean } & (
+	| { decl: Decl }
+	| { path: readonly string[]; glob: boolean }
+	| { unresolved: true }
+);
+
+/** Whether code in `scope` may name a method or field with this visibility. */
+export function canSee(
+	graph: ModuleGraph,
+	scope: Scope,
+	item: {
+		file: string;
+		modPath: readonly string[];
+		visibility: Decl["visibility"];
+	},
+): boolean {
+	if (item.visibility === "pub") return true;
+	const owners = modulesAt(graph, item.file, item.modPath);
+	return modulesAt(graph, scope.file, scope.modPath).some((viewer) =>
+		owners.some((owner) => visible(viewer, item.visibility, owner)),
+	);
+}
+
+/** The traits and outside paths that the imports of `scope` bring, through repo globs, in source order. */
+function broughtInto(
+	graph: ModuleGraph,
+	scope: Module,
+	locals: readonly UseDecl[],
+): Brought[] {
+	const found: Brought[] = [];
+	const seen = new Set<string>();
+	const walk = (
+		at: Module,
+		viewer: Module,
+		shadowed: ReadonlySet<string>,
+		conditional: boolean,
+		imports: Import[],
+	): void => {
+		const key = `${at.id}:${viewer.id}:${conditional}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		for (const [name, entries] of at.items) {
+			for (const entry of entries) {
+				if (
+					entry.target.kind === "decl" &&
+					entry.target.decl.kind === "interface" &&
+					!shadowed.has(name) &&
+					visible(viewer, entry.visibility, at)
+				)
+					found.push({
+						decl: entry.target.decl,
+						conditional: conditional || isConditional(entry.conditions, at),
+					});
+			}
+		}
+		for (const imp of imports) {
+			if (at !== scope && !visible(viewer, imp.use.visibility, at)) continue;
+			const uncertain = conditional || isConditional(imp.conditions, at);
+			const unresolved = (): void => {
+				found.push({ unresolved: true, conditional: uncertain });
+			};
+			if (isUnresolved(imp)) {
+				unresolved();
+			} else if (!imp.use.glob) {
+				for (const target of imp.type ?? []) {
+					if (target.kind === "unknown") unresolved();
+					else if (target.kind === "outside")
+						found.push({
+							path: target.path,
+							glob: false,
+							conditional: uncertain,
+						});
+					else if (
+						target.kind === "decl" &&
+						target.decl.kind === "interface" &&
+						!(imp.name && shadowed.has(imp.name))
+					)
+						found.push({ decl: target.decl, conditional: uncertain });
+				}
+				// An outside import has a value half as well, which names the same thing.
+				if (!imp.type?.length)
+					for (const target of imp.value ?? []) {
+						if (target.kind === "outside")
+							found.push({
+								path: target.path,
+								glob: false,
+								conditional: uncertain,
+							});
+					}
+			} else {
+				for (const source of imp.type ?? []) {
+					if (source.kind === "module") {
+						const names = new Set(shadowed);
+						for (const [name, entries] of at.items) {
+							if (entries.some((e) => e.type)) names.add(name);
+						}
+						for (const other of at.imports) {
+							if (other.name && other.type?.length) names.add(other.name);
+						}
+						walk(source.module, at, names, uncertain, source.module.imports);
+					} else if (source.kind === "outside") {
+						found.push({
+							path: source.path,
+							glob: true,
+							conditional: uncertain,
+						});
+					} else if (source.kind === "unknown") {
+						unresolved();
+					}
+				}
+			}
+		}
+		if (at.unlisted) found.push({ unresolved: true, conditional });
+	};
+	walk(scope, scope, new Set(), false, [
+		...localImports(graph, scope, locals),
+		...scope.imports,
+	]);
+	return found;
+}
+
+/** Two std paths name one trait when the last names are equal and so are the modules, `prelude` standing for any. */
+function sameTrait(a: readonly string[], b: readonly string[]): boolean {
+	if (!STD_CRATES.has(a[0]) || !STD_CRATES.has(b[0]))
+		return a.join("::") === b.join("::");
+	return (
+		a.at(-1) === b.at(-1) &&
+		(a[1] === b[1] || a[1] === "prelude" || b[1] === "prelude")
+	);
+}
+
+function traitIn(
+	graph: ModuleGraph,
+	module: Module,
+	locals: readonly UseDecl[],
+	trait: TraitName,
+): "in" | "out" | "unknown" {
+	let unsure = false;
+	if ("path" in trait && STD_CRATES.has(trait.path[0])) {
+		const name = trait.path.at(-1)!;
+		const since = PRELUDE_TRAITS.get(name);
+		const prelude = since
+			? ["std", PRELUDE_TRAIT_MODULES.get(name)!, name]
+			: null;
+		if (prelude && sameTrait(trait.path, prelude)) {
+			const { crate, noStd } = module.crate;
+			const inEdition = since === "2015" || (crate && crate.edition >= since!);
+			// A `no_std` crate has the prelude of core, without these two.
+			const std = name === "ToOwned" || name === "ToString" ? noStd : "no";
+			if (inEdition && std === "no") return "in";
+			unsure = std === "maybe" || !crate;
+		}
+	}
+	for (const brought of broughtInto(graph, module, locals)) {
+		let hit = false;
+		if ("unresolved" in brought) {
+			unsure = true;
+		} else if ("decl" in brought) {
+			hit = "decl" in trait && brought.decl === trait.decl;
+		} else if ("path" in trait) {
+			const std = STD_CRATES.has(brought.path[0]);
+			if (brought.glob) {
+				// A glob of std brings std only; one of a dependency may re-export anything.
+				if (!std || STD_CRATES.has(trait.path[0])) unsure = true;
+			} else if (sameTrait(brought.path, trait.path)) {
+				hit = true;
+			} else if (!std && brought.path.at(-1) === trait.path.at(-1)) {
+				unsure = true;
+			}
+		}
+		if (hit && !brought.conditional) return "in";
+		if (hit) unsure = true;
+	}
+	return unsure ? "unknown" : "out";
+}
+
+export function traitScope(
+	graph: ModuleGraph,
+	scope: Scope,
+	trait: TraitName,
+): "in" | "out" | "unknown" {
+	const answers = new Set(
+		modulesAt(graph, scope.file, scope.modPath).map((module) =>
+			traitIn(graph, module, scope.locals, trait),
+		),
+	);
+	const [answer] = answers;
+	return answers.size === 1 ? answer : "unknown";
+}
+
+/** The imports in effect in a scope that lead out of the repo; null for one that does not resolve. */
+export function outsideImports(
+	graph: ModuleGraph,
+	scope: Scope,
+): Array<{ path: readonly string[]; glob: boolean } | null> {
+	const found = new Map<
+		string,
+		{ path: readonly string[]; glob: boolean } | null
+	>();
+	for (const module of modulesAt(graph, scope.file, scope.modPath)) {
+		for (const brought of broughtInto(graph, module, scope.locals)) {
+			if ("decl" in brought) continue;
+			const entry =
+				"path" in brought ? { path: brought.path, glob: brought.glob } : null;
+			found.set(JSON.stringify(entry), entry);
+		}
+	}
+	return [...found.values()];
+}

@@ -1,0 +1,130 @@
+import type { Node } from "web-tree-sitter";
+import type { ImportEdge, SymbolKind } from "../models.js";
+import type { Crate } from "./cargo.js";
+import type { Decl, FileDecls, UseDecl } from "./declarations.js";
+
+export type Resolution =
+	| { kind: "decls"; decls: Decl[] } // more than one key = ambiguous
+	| { kind: "module"; file: string }
+	| { kind: "outside"; path: readonly string[] } // certainly not in the repo; the full path, such as std::fmt::Display
+	| { kind: "unknown" };
+
+export type Scope = {
+	file: string;
+	modPath: readonly string[];
+	locals: readonly UseDecl[]; // `use` lines inside the function
+};
+
+export type TraitName = { decl: Decl } | { path: readonly string[] }; // a repo trait, or the full path of another one
+
+export const NAMESPACES = ["type", "value", "macro"] as const;
+export type Namespace = (typeof NAMESPACES)[number];
+
+export type Target =
+	| { kind: "decl"; decl: Decl }
+	| { kind: "module"; module: Module }
+	| { kind: "outside"; path: readonly string[] }
+	| { kind: "unknown" };
+
+export type Visibility = Decl["visibility"];
+
+/** An item that a module declares, `mod` included. */
+export type Entry = {
+	target: Target;
+	visibility: Visibility;
+	conditions: readonly string[];
+} & Record<Namespace, boolean>;
+
+export type Import = {
+	use: UseDecl;
+	name: string | null; // what it binds, if anything
+	externCrate: boolean;
+	conditions: readonly string[];
+	// null = not resolved yet, [] = nothing in this namespace
+} & Record<Namespace, Target[] | null>;
+
+export type Module = {
+	id: number;
+	crate: CrateContext;
+	file: string;
+	modPath: readonly string[]; // inline modules within the file
+	path: readonly string[]; // from the crate root
+	parent: Module | null;
+	conditions: ReadonlySet<string>;
+	items: Map<string, Entry[]>;
+	imports: Import[];
+	// null when every name defined here is listed; otherwise the words that an unlisted one may be taken from
+	unlisted: ReadonlySet<string> | null;
+};
+
+/** One crate, or a file that no crate reaches. */
+export type CrateContext = {
+	crate: Crate | null;
+	root: Module;
+	macros: Map<string, Target[]>; // every `macro_rules!`, exported or not
+	noStd: "no" | "yes" | "maybe";
+};
+
+export type ModuleGraph = {
+	files: ReadonlyMap<string, FileDecls>;
+	modules: Module[];
+	byScope: Map<string, Module[]>;
+	libraries: Map<string, CrateContext>;
+	members: Map<string, Decl[]>;
+	modEdges: ImportEdge[];
+	frozen: boolean;
+	lookups: Map<string, Lookup>;
+	inherent: Map<string, Decl[]> | null;
+	expanding: Set<Decl>; // the type aliases that a lookup is inside of
+	traitMembers: Set<string> | null;
+};
+
+/** What else may bring a name, besides what was found. */
+export type Doubt = {
+	unresolved: boolean; // a glob whose source is not known
+	hidden: boolean; // the name is there, but private
+	macros: Set<string> | null; // item macros that may define it, by the words they were given
+	outside: (readonly string[])[]; // globs from outside the repo
+};
+
+export type Lookup = Doubt & { found: Target[] };
+
+export const KEYWORD_SEGMENTS = new Set(["", "crate", "self", "super", "Self"]);
+export const UNKNOWN: Target = { kind: "unknown" };
+
+export const scopeKey = (file: string, modPath: readonly string[]): string =>
+	`${file}\0${modPath.join(".")}`;
+
+export const memberKey = (
+	file: string,
+	modPath: readonly string[],
+	owner: string,
+): string => `${scopeKey(file, modPath)}\0${owner}`;
+
+export const modulesAt = (
+	graph: ModuleGraph,
+	file: string,
+	modPath: readonly string[],
+): Module[] => graph.byScope.get(scopeKey(file, modPath)) ?? [];
+
+export const textIn = (source: string, node: Node): string =>
+	source.slice(node.startIndex, node.endIndex);
+
+export function namespacesOf(decl: Decl): Record<Namespace, boolean> {
+	const byKind: Partial<Record<SymbolKind, [boolean, boolean]>> = {
+		struct: [true, false],
+		enum: [true, false],
+		interface: [true, false],
+		type: [true, false],
+		enum_member: [true, true],
+		function: [false, true],
+		method: [false, true],
+		variable: [false, true],
+	};
+	const [type, value] = byKind[decl.kind] ?? [false, false];
+	// A tuple struct and a unit struct are also the value that makes them.
+	const constructs =
+		decl.node.type === "struct_item" &&
+		decl.node.childForFieldName("body")?.type !== "field_declaration_list";
+	return { type, value: value || constructs, macro: decl.kind === "macro" };
+}

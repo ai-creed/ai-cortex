@@ -1,0 +1,161 @@
+import type { UseDecl } from "./declarations.js";
+import {
+	type Import,
+	type Module,
+	type ModuleGraph,
+	type Namespace,
+	NAMESPACES,
+	type Target,
+	UNKNOWN,
+} from "./module-graph.js";
+import {
+	crateNamed,
+	isOutsideModule,
+	resolveSegments,
+	useBase,
+} from "./module-lookup.js";
+import { conditionsOf, importOf } from "./module-tree.js";
+
+const MAX_ROUNDS = 20;
+
+const signature = (targets: Target[] | null): string =>
+	(targets ?? [])
+		.map((t) =>
+			t.kind === "decl"
+				? `d${t.decl.file}:${t.decl.node.startIndex}`
+				: t.kind === "module"
+					? `m${t.module.id}`
+					: t.kind === "outside"
+						? `o${t.path.join("::")}`
+						: "u",
+		)
+		.join(",") + (targets ? "" : "?");
+
+/** Resolves an import again, and gives the namespaces in which that changed what it brings. */
+function settle(
+	imp: Import,
+	resolve: (ns: Namespace) => Target[],
+): Namespace[] {
+	return NAMESPACES.filter((ns) => {
+		const before = signature(imp[ns]);
+		imp[ns] = imp.use.glob && ns !== "type" ? [] : resolve(ns);
+		return before !== signature(imp[ns]);
+	});
+}
+
+/** Imports depend on each other in any order and in cycles, so they are resolved again until nothing changes. */
+export function resolveImports(graph: ModuleGraph): void {
+	let unsettled: [Import, Namespace[]][] = [];
+	for (let round = 0; round < MAX_ROUNDS; round++) {
+		unsettled = [];
+		for (const module of graph.modules) {
+			for (const imp of module.imports) {
+				const changed = settle(imp, (ns) => resolveUse(graph, module, imp, ns));
+				if (changed.length > 0) unsettled.push([imp, changed]);
+			}
+		}
+		if (unsettled.length === 0) return;
+	}
+	// A name can be settled as a type while its value goes on changing.
+	for (const [imp, changing] of unsettled)
+		for (const ns of changing) imp[ns] = [UNKNOWN];
+}
+
+/**
+ * Whether an import brings what an outside crate calls by its own name, such as `anyhow::anyhow`. rustc accepts
+ * `use anyhow::{anyhow, Context}` either way: a module or a type would hide the crate from `Context`, a macro or a
+ * function does not. Crates give their name to a macro or a function, so the crate stays visible. Both readings leave
+ * the repo, so this never makes a link.
+ */
+function hasNameOfItsCrate(
+	graph: ModuleGraph,
+	module: Module,
+	{ name }: Import,
+	target: Target,
+): boolean {
+	if (
+		name === null ||
+		target.kind !== "outside" ||
+		target.path.at(-1) !== name ||
+		isOutsideModule(target.path)
+	)
+		return false;
+	const crate = crateNamed(graph, module.crate, name);
+	if (crate && crate.kind !== "outside") return false;
+	return target.path[0] === (crate?.path[0] ?? name);
+}
+
+/** What an import brings into a namespace in which its path means `targets`. */
+function broughtBy(
+	graph: ModuleGraph,
+	module: Module,
+	imp: Import,
+	ns: Namespace,
+	targets: Target[],
+): Target[] {
+	if (targets.every((t) => t.kind === "unknown")) return [];
+	return ns === "type"
+		? targets.filter((t) => !hasNameOfItsCrate(graph, module, imp, t))
+		: targets;
+}
+
+function resolveUse(
+	graph: ModuleGraph,
+	module: Module,
+	imp: Import,
+	ns: Namespace,
+): Target[] {
+	const { path: segments } = imp.use;
+	if (imp.externCrate && segments[0] === "") {
+		const found = crateNamed(graph, module.crate, segments[1]);
+		return [
+			found ??
+				(module.crate.crate
+					? { kind: "outside", path: [segments[1]] }
+					: UNKNOWN),
+		];
+	}
+	const targets = resolveSegments(
+		graph,
+		useBase(module, segments),
+		[],
+		segments,
+		ns,
+		imp,
+		true,
+	);
+	return broughtBy(graph, module, imp, ns, targets);
+}
+
+/** The `use` lines of a function body, resolved in the module around it. */
+export function localImports(
+	graph: ModuleGraph,
+	module: Module,
+	locals: readonly UseDecl[],
+): Import[] {
+	if (locals.length === 0) return [];
+	const { source } = graph.files.get(module.file)!;
+	const block = locals.map((use) =>
+		importOf(use, conditionsOf(use.node, source, true)),
+	);
+	const resolve = (imp: Import, ns: Namespace): Target[] => {
+		const targets = resolveSegments(
+			graph,
+			useBase(module, imp.use.path),
+			block.filter((other) => other !== imp),
+			imp.use.path,
+			ns,
+			undefined,
+			true,
+		);
+		return broughtBy(graph, module, imp, ns, targets);
+	};
+	// They may name each other in any order, so each round sees what the one before found.
+	for (let round = 0; round <= block.length; round++) {
+		let changed = false;
+		for (const imp of block)
+			if (settle(imp, (ns) => resolve(imp, ns)).length > 0) changed = true;
+		if (!changed) break;
+	}
+	return block;
+}

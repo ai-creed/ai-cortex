@@ -1,0 +1,513 @@
+import path from "node:path";
+import type { Node, Tree } from "web-tree-sitter";
+import type { Crate } from "./cargo.js";
+import {
+	attributesOf,
+	type Decl,
+	type FileDecls,
+	readVisibility,
+	stringValue,
+	type UseDecl,
+} from "./declarations.js";
+import { isIdentifier, lexRust } from "./lexer.js";
+import {
+	type CrateContext,
+	type Entry,
+	type Import,
+	KEYWORD_SEGMENTS,
+	memberKey,
+	type Module,
+	type ModuleGraph,
+	type Namespace,
+	namespacesOf,
+	scopeKey,
+	type Target,
+	textIn,
+	UNKNOWN,
+} from "./module-graph.js";
+
+// A file that several `mod` lines name is one module for each; more than this is not real code.
+const MAX_MODULES_PER_FILE = 4;
+
+const dirOf = (file: string): string => {
+	const dir = path.posix.dirname(file);
+	return dir === "." ? "" : dir;
+};
+
+const joinPath = (...parts: string[]): string => {
+	const joined = path.posix.join(...parts);
+	return joined === "." ? "" : joined;
+};
+
+function attributeHead(attribute: Node, source: string): string {
+	const head = attribute.namedChildren[0];
+	return head ? textIn(source, head) : "";
+}
+
+/** The name of the derive macro that a function of a proc-macro crate defines. */
+function derivedName(node: Node, source: string): string | undefined {
+	const attribute = attributesOf(node).find(
+		(a) => attributeHead(a, source) === "proc_macro_derive",
+	);
+	return attribute && wordsIn(textIn(source, attribute))[1];
+}
+
+// Reading the children of a node once per item in it takes quadratic time in a large file.
+const innerConditions = new WeakMap<Tree, Map<number, string[]>>();
+
+function cfgText(attributes: Node[], source: string): string[] {
+	return attributes
+		.filter((attribute) => attributeHead(attribute, source) === "cfg")
+		.map((attribute) => textIn(source, attribute).replace(/\s/gu, ""));
+}
+
+function innerConditionsOf(node: Node, source: string): string[] {
+	let known = innerConditions.get(node.tree);
+	if (!known) {
+		known = new Map();
+		for (const inner of node.tree.rootNode.descendantsOfType(
+			"inner_attribute_item",
+		)) {
+			const id = inner?.parent?.id;
+			const attribute = inner?.namedChildren[0];
+			if (id === undefined || !attribute) continue;
+			known.set(id, [
+				...(known.get(id) ?? []),
+				...cfgText([attribute], source),
+			]);
+		}
+		innerConditions.set(node.tree, known);
+	}
+	return known.get(node.id) ?? [];
+}
+
+/** The `cfg` attributes on `node` and on everything around it, up to the function around it when `inFunction`. */
+export function conditionsOf(
+	node: Node,
+	source: string,
+	inFunction = false,
+): string[] {
+	const found: string[] = [];
+	for (let current: Node | null = node; current; current = current.parent) {
+		if (inFunction && current.type === "function_item") break;
+		found.push(
+			...cfgText(attributesOf(current), source),
+			...innerConditionsOf(current, source),
+		);
+	}
+	return found;
+}
+
+const wordsIn = (text: string): string[] =>
+	lexRust(text)
+		.filter(isIdentifier)
+		.map((token) => token.text.replace(/^r#/u, ""));
+
+/** The words of every `macro_rules!` of the repo, by the name of the macro. */
+function macroBodies(
+	files: ReadonlyMap<string, FileDecls>,
+): Map<string, string[]> {
+	const bodies = new Map<string, string[]>();
+	for (const file of files.values()) {
+		for (const decl of file.decls) {
+			if (decl.kind !== "macro") continue;
+			const words = wordsIn(textIn(file.source, decl.node));
+			bodies.set(decl.name, [...(bodies.get(decl.name) ?? []), ...words]);
+		}
+	}
+	return bodies;
+}
+
+/**
+ * The words from which the items that `container` holds but the index does not list can take their names: those of
+ * its item macros and of what they expand to, and those of what does not parse. Null when there are none.
+ */
+function unlistedNames(
+	container: Node,
+	source: string,
+	bodies: ReadonlyMap<string, string[]>,
+): Set<string> | null {
+	if (container.type === "ERROR")
+		return new Set(wordsIn(textIn(source, container)));
+	let names: Set<string> | null = null;
+	for (const child of container.namedChildren) {
+		const item =
+			child?.type === "expression_statement" ? child.namedChildren[0] : child;
+		if (item?.type === "ERROR") {
+			names ??= new Set();
+			for (const word of wordsIn(textIn(source, item))) names.add(word);
+		} else if (item?.type === "macro_invocation") {
+			names ??= new Set();
+			const called = item.childForFieldName("macro");
+			const given = item.namedChildren.find((c) => c?.type === "token_tree");
+			const queue = given ? wordsIn(textIn(source, given)) : [];
+			for (const word of queue) names.add(word);
+			if (called) queue.push(...wordsIn(textIn(source, called)).slice(-1));
+			const expanded = new Set<string>();
+			// The queue grows while it is read.
+			for (const word of queue) {
+				const body = bodies.get(word);
+				if (!body || expanded.has(word)) continue;
+				expanded.add(word);
+				for (const inner of body) {
+					names.add(inner);
+					queue.push(inner);
+				}
+			}
+		}
+	}
+	return names;
+}
+
+/** The items of one inline module of a file, the file itself included. */
+type Block = {
+	items: Decl[];
+	macros: Decl[];
+	namespaces: Decl[];
+	unlisted: Set<string> | null;
+};
+
+function blocksOf(
+	file: FileDecls,
+	members: Map<string, Decl[]>,
+	bodies: ReadonlyMap<string, string[]>,
+): Map<string, Block> {
+	const blocks = new Map<string, Block>();
+	const blockAt = (modPath: readonly string[]): Block => {
+		const key = modPath.join(".");
+		let block = blocks.get(key);
+		if (!block) {
+			block = { items: [], macros: [], namespaces: [], unlisted: null };
+			blocks.set(key, block);
+		}
+		return block;
+	};
+	const root = file.tree.rootNode;
+	blockAt([]).unlisted = unlistedNames(root, file.source, bodies);
+	for (const decl of file.decls) {
+		const qualified = decl.symbol.qualifiedName;
+		if (decl.kind === "namespace") {
+			blockAt(decl.modPath).namespaces.push(decl);
+			const body = decl.node.childForFieldName("body");
+			const names = body && unlistedNames(body, file.source, bodies);
+			if (names) {
+				const block = blockAt([...decl.modPath, decl.name]);
+				block.unlisted = new Set([...(block.unlisted ?? []), ...names]);
+			}
+		} else if (qualified === [...decl.modPath, decl.name].join(".")) {
+			const { items, macros } = blockAt(decl.modPath);
+			(decl.kind === "macro" ? macros : items).push(decl);
+		} else {
+			const owner = qualified.slice(0, -decl.name.length - 1);
+			const key = memberKey(decl.file, decl.modPath, owner);
+			const list = members.get(key);
+			if (list) list.push(decl);
+			else members.set(key, [decl]);
+		}
+	}
+	return blocks;
+}
+
+const MODULE: Record<Namespace, boolean> = {
+	type: true,
+	value: false,
+	macro: false,
+};
+const MACRO: Record<Namespace, boolean> = {
+	type: false,
+	value: false,
+	macro: true,
+};
+
+function addTo<T>(map: Map<string, T[]>, name: string, value: T): void {
+	const list = map.get(name);
+	if (list) list.push(value);
+	else map.set(name, [value]);
+}
+
+type Position = {
+	file: string;
+	modPath: readonly string[];
+	path: readonly string[];
+	parent: Module | null;
+	conditions: ReadonlySet<string>;
+	dir: string; // where the files of its `mod` lines are looked up
+	relative: string | null; // added to `dir` for a file such as `a.rs`
+};
+
+class Builder {
+	private readonly blocks = new Map<string, Map<string, Block>>();
+	private crate!: CrateContext;
+	private ancestors = new Set<string>();
+	private instances = new Map<string, number>();
+	private bodies: Map<string, string[]> | undefined;
+
+	constructor(readonly graph: ModuleGraph) {}
+
+	addCrate(crate: Crate | null, root: string): CrateContext {
+		const file = this.graph.files.get(root)!;
+		const inner = file.tree.rootNode.namedChildren
+			.filter((child) => child?.type === "inner_attribute_item")
+			.map((child) => textIn(file.source, child!).replace(/\s/gu, ""));
+		this.crate = {
+			crate,
+			root: undefined as unknown as Module,
+			macros: new Map(),
+			noStd: inner.includes("#![no_std]")
+				? "yes"
+				: inner.some((a) => a.includes("no_std"))
+					? "maybe"
+					: "no",
+		};
+		this.instances = new Map();
+		this.ancestors = new Set([root]);
+		this.module({
+			file: root,
+			modPath: [],
+			path: [],
+			parent: null,
+			conditions: new Set(conditionsOf(file.tree.rootNode, file.source)),
+			dir: dirOf(root),
+			relative: null,
+		});
+		return this.crate;
+	}
+
+	private module(at: Position): Module {
+		const file = this.graph.files.get(at.file)!;
+		let blocks = this.blocks.get(at.file);
+		if (!blocks) {
+			this.bodies ??= macroBodies(this.graph.files);
+			blocks = blocksOf(file, this.graph.members, this.bodies);
+			this.blocks.set(at.file, blocks);
+		}
+		const key = at.modPath.join(".");
+		const block = blocks.get(key);
+		const module: Module = {
+			id: this.graph.modules.length,
+			crate: this.crate,
+			file: at.file,
+			modPath: at.modPath,
+			path: at.path,
+			parent: at.parent,
+			conditions: at.conditions,
+			items: new Map(),
+			imports: [],
+			unlisted: block?.unlisted ?? null,
+		};
+		this.crate.root ??= module;
+		this.graph.modules.push(module);
+		const scope = scopeKey(at.file, at.modPath);
+		const here = this.graph.byScope.get(scope);
+		if (here) here.push(module);
+		else this.graph.byScope.set(scope, [module]);
+
+		const add = (name: string, entry: Entry): void =>
+			addTo(module.items, name, entry);
+		for (const decl of block?.items ?? []) {
+			const entry = {
+				target: { kind: "decl" as const, decl },
+				visibility: decl.visibility,
+				conditions: conditionsOf(decl.node, file.source),
+			};
+			add(decl.name, { ...entry, ...namespacesOf(decl) });
+			const derived =
+				decl.kind === "function" && derivedName(decl.node, file.source);
+			if (derived) add(derived, { ...entry, ...MACRO });
+		}
+		for (const decl of block?.macros ?? []) {
+			const target: Target = { kind: "decl", decl };
+			addTo(this.crate.macros, decl.name, target);
+			// `#[macro_export]` puts a macro at the root of its crate, whatever module it is in.
+			if (decl.visibility === "pub")
+				addTo(this.crate.root.items, decl.name, {
+					target,
+					...MACRO,
+					visibility: "pub",
+					conditions: conditionsOf(decl.node, file.source),
+				});
+		}
+		for (const use of file.uses) {
+			if (use.modPath.join(".") === key)
+				module.imports.push(importOf(use, conditionsOf(use.node, file.source)));
+		}
+		this.inlineModules(module, at, block?.namespaces ?? [], add);
+		for (const mod of file.mods) {
+			if (mod.modPath.join(".") === key) this.fileModules(module, at, mod, add);
+		}
+		return module;
+	}
+
+	private inlineModules(
+		module: Module,
+		at: Position,
+		namespaces: Decl[],
+		add: (name: string, entry: Entry) => void,
+	): void {
+		const { source } = this.graph.files.get(at.file)!;
+		const byName = new Map<string, Decl[]>();
+		for (const decl of namespaces) {
+			const list = byName.get(decl.name);
+			if (list) list.push(decl);
+			else byName.set(decl.name, [decl]);
+		}
+		// Modules of one name under different `cfg`s are one module here.
+		for (const [name, decls] of byName) {
+			const conditions = decls.map((d) => conditionsOf(d.node, source));
+			const attribute = attributesOf(decls[0].node).find(
+				(a) => attributeHead(a, source) === "path",
+			);
+			const value = attribute?.childForFieldName("value");
+			const moved = value ? stringValue(textIn(source, value)) : null;
+			const child = this.module({
+				file: at.file,
+				modPath: [...at.modPath, name],
+				path: [...at.path, name],
+				parent: module,
+				conditions: new Set(
+					conditions[0].filter((c) => conditions.every((l) => l.includes(c))),
+				),
+				dir:
+					moved === null
+						? joinPath(at.dir, at.relative ?? "", name)
+						: joinPath(at.dir, moved),
+				relative: null,
+			});
+			decls.forEach((decl, i) => {
+				add(name, {
+					target: { kind: "module", module: child },
+					...MODULE,
+					visibility: decl.visibility,
+					conditions: conditions[i],
+				});
+			});
+		}
+	}
+
+	private fileModules(
+		module: Module,
+		at: Position,
+		mod: FileDecls["mods"][number],
+		add: (name: string, entry: Entry) => void,
+	): void {
+		const { source } = this.graph.files.get(at.file)!;
+		const conditions = conditionsOf(mod.node, source);
+		const entry = (target: Target): void =>
+			add(mod.name, {
+				target,
+				...MODULE,
+				visibility: readVisibility(mod.node, source).visibility,
+				conditions,
+			});
+		// Without a crate the rules for finding the file do not apply.
+		if (!this.crate.crate) return entry(UNKNOWN);
+
+		const moved: string[] = [];
+		if (mod.pathAttribute !== null) moved.push(mod.pathAttribute);
+		for (const attribute of attributesOf(mod.node)) {
+			if (attributeHead(attribute, source) !== "cfg_attr") continue;
+			for (const match of textIn(source, attribute).matchAll(
+				/\bpath\s*=\s*r?#*"([^"]*)"/gu,
+			))
+				moved.push(match[1]);
+		}
+		const found = moved.map((relative) => {
+			const file = joinPath(at.dir, relative);
+			return { file, dir: dirOf(file), relative: null as string | null };
+		});
+		if (mod.pathAttribute === null) {
+			const base = joinPath(at.dir, at.relative ?? "");
+			found.push(
+				{
+					file: joinPath(base, `${mod.name}.rs`),
+					dir: base,
+					relative: mod.name,
+				},
+				{
+					file: joinPath(base, mod.name, "mod.rs"),
+					dir: joinPath(base, mod.name),
+					relative: null,
+				},
+			);
+		}
+
+		let any = false;
+		for (const next of found) {
+			const count = this.instances.get(next.file) ?? 0;
+			if (
+				!this.graph.files.has(next.file) ||
+				this.ancestors.has(next.file) ||
+				count >= MAX_MODULES_PER_FILE
+			)
+				continue;
+			any = true;
+			this.instances.set(next.file, count + 1);
+			this.ancestors.add(next.file);
+			const { tree, source: text } = this.graph.files.get(next.file)!;
+			const child = this.module({
+				...next,
+				modPath: [],
+				path: [...at.path, mod.name],
+				parent: module,
+				conditions: new Set([
+					...module.conditions,
+					...conditions,
+					...conditionsOf(tree.rootNode, text),
+				]),
+			});
+			this.ancestors.delete(next.file);
+			this.graph.modEdges.push({ from: at.file, to: next.file });
+			entry({ kind: "module", module: child });
+		}
+		if (!any) entry(UNKNOWN);
+	}
+}
+
+export function importOf(use: UseDecl, conditions: readonly string[]): Import {
+	const last = use.path.at(-1) ?? "";
+	return {
+		use,
+		name:
+			use.glob ||
+			use.alias === "_" ||
+			(use.alias === null && KEYWORD_SEGMENTS.has(last))
+				? null
+				: (use.alias ?? last),
+		externCrate: use.node.type === "extern_crate_declaration",
+		conditions,
+		type: null,
+		value: null,
+		macro: null,
+	};
+}
+
+/** Every module of every crate with its items. The imports are listed, but not resolved. */
+export function buildTree(
+	crates: Crate[],
+	files: ReadonlyMap<string, FileDecls>,
+): ModuleGraph {
+	const graph: ModuleGraph = {
+		files,
+		modules: [],
+		byScope: new Map(),
+		libraries: new Map(),
+		members: new Map(),
+		modEdges: [],
+		frozen: false,
+		lookups: new Map(),
+		inherent: null,
+		expanding: new Set(),
+		traitMembers: null,
+	};
+	const builder = new Builder(graph);
+	for (const crate of crates) {
+		if (!files.has(crate.root)) continue;
+		const context = builder.addCrate(crate, crate.root);
+		if (crate.kind === "lib") graph.libraries.set(crate.root, context);
+	}
+	const reached = new Set(graph.modules.map((m) => m.file));
+	for (const file of files.keys()) {
+		if (!reached.has(file)) builder.addCrate(null, file);
+	}
+	return graph;
+}
