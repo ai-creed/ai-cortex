@@ -688,6 +688,16 @@ const tokensOf = (entry: string): string[] =>
 export const aliased = (type: string, args: Ty[]): Ty =>
 	build(tokensOf(type), { A: args[0] ?? UNKNOWN, B: args[1] ?? UNKNOWN });
 
+const entryOf = (receiver: Ty, name: string): string | undefined =>
+	receiver.k !== "std"
+		? undefined
+		: (METHODS.get(receiver.name)?.get(name) ??
+			// Whatever std method has this name is `ToString::to_string`.
+			(name === "to_string" ? "String" : undefined));
+
+export const hasStdMethod = (receiver: Ty, name: string): boolean =>
+	entryOf(receiver, name) !== undefined;
+
 /**
  * Result and closure parameter types of a std method; unknown when there is no entry. What std returns by value keeps
  * its type, what it returns behind a reference is maybeRef.
@@ -699,12 +709,8 @@ export function stdMethod(
 	name: string,
 	closureResult: Ty,
 ): { result: Ty; params: Ty[] } {
-	if (receiver.k !== "std") return { result: UNKNOWN, params: [] };
-	const entry =
-		METHODS.get(receiver.name)?.get(name) ??
-		// Whatever std method has this name is `ToString::to_string`.
-		(name === "to_string" ? "String" : undefined);
-	if (!entry) return { result: UNKNOWN, params: [] };
+	const entry = entryOf(receiver, name);
+	if (receiver.k !== "std" || !entry) return { result: UNKNOWN, params: [] };
 	const values = {
 		A: receiver.args[0] ?? UNKNOWN,
 		B: receiver.args[1] ?? UNKNOWN,

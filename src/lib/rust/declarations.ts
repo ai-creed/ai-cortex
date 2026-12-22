@@ -90,9 +90,12 @@ export function attributesOf(node: Node): Node[] {
 }
 
 export function readVisibility(node: Node, source: string): Visibility {
-	const modifier = node.namedChildren.find(
-		(child) => child?.type === "visibility_modifier",
-	);
+	const modifier =
+		node.type === "visibility_modifier"
+			? node
+			: node.namedChildren.find(
+					(child) => child?.type === "visibility_modifier",
+				);
 	if (!modifier) return PRIVATE;
 	const words = lexRust(
 		source.slice(modifier.startIndex, modifier.endIndex),

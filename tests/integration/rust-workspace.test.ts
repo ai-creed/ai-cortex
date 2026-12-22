@@ -9,6 +9,7 @@ import { resolveRepoIdentity } from "../../src/lib/repo-identity.js";
 import { suggestRepo } from "../../src/lib/suggest.js";
 import { initRepo, makeTempRoot } from "../helpers/git-repos.js";
 import { indexFixture } from "../helpers/index-fixture.js";
+import { targets } from "../helpers/rust-analyze.js";
 
 const FIXTURE = new URL("../fixtures/rust-workspace", import.meta.url);
 
@@ -279,4 +280,103 @@ describe("refresh without Rust changes", () => {
 		expect(rustRows(next)).toEqual({ imports: [], symbols: [] });
 		expect(next.functions.some((f) => f.file.endsWith(".rs"))).toBe(false);
 	});
+});
+
+const S = "crates/core/src/store/mod.rs";
+const O = "crates/core/src/outcomes.rs";
+
+it.each([
+	["path or bare call", "row_path", "deep", [`${S}::deep`, `${S}::deep`]],
+	["receiver is a repo type", "row_receiver", "save", [`${S}::Store.save`]],
+	["two candidates", "row_ambiguous", "pick", ["::pick"]],
+	["anything else", "row_unproved", "save", ["::save"]],
+])("gives each outcome: %s", (_n, fn, name, want) => {
+	expect(targets(cache, `${O}::${fn}`, name)).toEqual(want);
+});
+
+/** "name line:column target" for each refs row of kind call from the function, in source order. */
+const callRefs = (from: string): string[] =>
+	(cache.refs ?? [])
+		.filter((r) => r.kind === "call" && r.from === from)
+		.sort(
+			(a, b) => a.range.line - b.range.line || a.range.column - b.range.column,
+		)
+		.map((r) => `${r.name} ${r.range.line}:${r.range.column} ${r.to ?? "-"}`);
+
+it("gives each outcome: local callees", () => {
+	expect(callRefs(`${O}::row_local`)).toEqual([
+		"deep 45:5 -",
+		"save 46:5 -",
+		"call_me 47:5 -",
+	]);
+	expect(cache.calls.filter((c) => c.from === `${O}::row_local`)).toEqual([]);
+});
+
+it("gives each outcome: certainly outside", () => {
+	expect(callRefs(`${O}::row_outside`)).toEqual([
+		"clone 51:18 -",
+		"trim 52:18 -",
+		"drop 53:15 -",
+	]);
+	expect(targets(cache, `${O}::row_outside`, "trim")).toEqual(["none"]);
+	expect(targets(cache, `${O}::row_outside`, "drop")).toEqual(["none"]);
+});
+
+it.each([
+	["mod.rs", "app/src/main.rs::main", "deep", "core/src/store/mod.rs::deep"],
+	[
+		"#[path]",
+		"app/src/main.rs::main",
+		"moved_fn",
+		"core/src/odd/place.rs::moved_fn",
+	],
+	[
+		"workspace dependency",
+		"app/src/main.rs::build",
+		"open",
+		"core/src/store/mod.rs::Store.open",
+	],
+	[
+		"renamed path dependency",
+		"app/src/main.rs::main",
+		"parse",
+		"util/src/lib.rs::parse_util",
+	],
+	[
+		"pub use chain",
+		"app/src/main.rs::main",
+		"surfaced",
+		"core/src/store/mod.rs::deep",
+	],
+	[
+		"glob import",
+		"app/src/main.rs::main",
+		"flush",
+		"core/src/store/disk.rs::Store.flush",
+	],
+	[
+		"shared helper",
+		"app/tests/one.rs::uses_setup",
+		"setup",
+		"app/tests/common/mod.rs::setup",
+	],
+	[
+		"undeclared crate name",
+		"core/src/lib.rs::undeclared.asks_undeclared",
+		"parse_util",
+		"none",
+	],
+])("links each module case: %s", (_n, from, name, to) => {
+	const full = (key: string) => (key === "none" ? key : `crates/${key}`);
+	expect(targets(cache, full(from), name)).toEqual([full(to)]);
+	if (name === "setup")
+		expect(
+			targets(cache, full(from.replace("one.rs", "two.rs")), name),
+		).toEqual([full(to)]);
+});
+
+it("links a method in another file than its type", () => {
+	expect(targets(cache, "crates/app/src/main.rs::main", "flush")).toEqual([
+		"crates/core/src/store/disk.rs::Store.flush",
+	]);
 });

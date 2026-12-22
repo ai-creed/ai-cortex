@@ -228,8 +228,8 @@ function fromDecl(context: Context, decl: Decl, written: Ty[]): Ty {
 }
 
 /** Whether every crate of the file locks the package to versions that the one read stands for. */
-function dependencyFits(
-	context: Context,
+export function dependencyFits(
+	context: Pick<Context, "graph" | "scope">,
 	crate: string,
 	version: string,
 ): boolean {
@@ -517,6 +517,18 @@ export function typeOf(
 ): Ty {
 	const context = { scope, self, generics, graph, aliases: new Set<Decl>() };
 	return node ? read(context, node) : UNKNOWN;
+}
+
+/** The type that a path names, also a path written where a value is, such as the `Store` of `Store::open`. */
+export function namedType(
+	node: Node,
+	scope: Scope,
+	self: Ty,
+	generics: ReadonlyMap<string, Ty>,
+	graph: ModuleGraph,
+): Ty {
+	const context = { scope, self, generics, graph, aliases: new Set<Decl>() };
+	return named(context, node);
 }
 
 /** The type of a generic parameter from its bounds, or of `dyn` and `impl` with these bounds. */

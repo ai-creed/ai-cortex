@@ -1,10 +1,13 @@
 import type { Parser, Tree } from "web-tree-sitter";
 import type { RepoAnalysis } from "../lang-adapter.js";
+import type { CallEdge, ModuleCall, RefEdge } from "../models.js";
 import { readCrates } from "./cargo.js";
 import { collectDeclarations, type FileDecls } from "./declarations.js";
 import { lexRust, repoMacroNames, type Token } from "./lexer.js";
+import { buildMethodIndex } from "./methods.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
 import { maskRust, parseRust } from "./source.js";
+import { type TrackedCall, trackFile } from "./tracker.js";
 
 /** `contents` holds the `.rs`, `Cargo.toml` and `Cargo.lock` files of one repo, by repo-relative path. */
 export function analyzeRust(
@@ -46,15 +49,57 @@ export function analyzeRust(
 			new Map(files.map((f) => [f.file, f])),
 		);
 		setContainers(graph);
+		const index = buildMethodIndex(graph.files, graph);
+		const tracked = files.flatMap((file) => {
+			try {
+				return trackFile(file, graph, index);
+			} catch {
+				// The rows of the other files are still good.
+				return [];
+			}
+		});
 		return {
 			symbols: files.flatMap((f) => f.decls.map((decl) => decl.symbol)),
-			calls: [],
-			refs: [],
+			...rowsOf(tracked),
 			imports: importEdges(graph),
 			traitImpls: [],
-			moduleCalls: [],
 		};
 	} finally {
 		for (const tree of trees) tree.delete();
 	}
+}
+
+/** A call without a `calls` row keeps only its `refs` row; one outside any symbol goes to `moduleCalls`. */
+function rowsOf(tracked: TrackedCall[]): {
+	calls: CallEdge[];
+	refs: RefEdge[];
+	moduleCalls: ModuleCall[];
+} {
+	const calls: CallEdge[] = [];
+	const refs: RefEdge[] = [];
+	const moduleCalls: ModuleCall[] = [];
+	for (const call of tracked) {
+		const { outcome, kind, site, file } = call;
+		const from = call.from?.key;
+		refs.push({
+			file,
+			name: call.writtenName,
+			kind: kind === "new" ? "new" : "call",
+			range: call.nameRange,
+			...(outcome.kind === "linked" ? { to: outcome.key } : {}),
+			...(from ? { from } : {}),
+		});
+		if (outcome.kind !== "linked" && outcome.kind !== "unproved") continue;
+		const row = {
+			to: outcome.kind === "linked" ? outcome.key : `::${outcome.name}`,
+			kind,
+			site,
+			...(outcome.kind === "linked" && outcome.traitDispatch
+				? { traitDispatch: true }
+				: {}),
+		};
+		if (from) calls.push({ from, ...row });
+		else moduleCalls.push({ file, ...row });
+	}
+	return { calls, refs, moduleCalls };
 }

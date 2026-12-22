@@ -1,0 +1,742 @@
+import { describe, expect, it } from "vitest";
+import { POINTERS } from "../../../../src/lib/rust/std-table.js";
+import { analyze, targets } from "../../../helpers/rust-analyze.js";
+
+const PRELUDE = `
+pub struct Store;
+impl Store {
+	pub fn hit(&self) {}
+	pub fn me(&self) -> &Store { self }
+	pub fn make() -> Self { Store }
+	pub fn open() -> Result<Store, ()> { Ok(Store) }
+	pub async fn later() -> Store { Store }
+}
+pub struct Decoy;
+impl Decoy { pub fn hit(&self) {} }
+pub struct Holder { pub store: Store, pub list: Vec<Store>, pub pair: (Store, u8) }
+pub struct Wrap(pub Store);
+pub enum Slot { Full(Store), Named { store: Store }, Empty }
+pub fn build() -> Store { Store }
+pub static GLOBAL: Store = Store;
+pub const FIXED: Store = Store;
+`;
+
+const T = "src/lib.rs::t";
+const HIT = "src/lib.rs::Store.hit";
+
+/** The outcomes of the calls to `name` in `fn t(params) { body }`, after `items`. */
+async function probe(
+	items: string,
+	params: string,
+	body: string,
+	name: string,
+): Promise<string[]> {
+	const a = await analyze({
+		"src/lib.rs": `${items}\npub async fn t(${params}) { ${body} }`,
+	});
+	return targets(a, T, name);
+}
+
+it.each([
+	["parameter", "s: Store", "s.hit();"],
+	["let type", "", "let s: Store = todo!(); s.hit();"],
+	["field", "h: Holder", "h.store.hit();"],
+	["const", "", "FIXED.hit();"],
+	["static", "", "GLOBAL.hit();"],
+	["return type", "", "build().hit();"],
+	["struct literal", "", "let s = Store {}; s.hit();"],
+	["constructor", "", "Wrap(Store).0.hit();"],
+	["Self", "", "Store::make().hit();"],
+	["mut", "", "let mut s = Store; s.hit();"],
+	["ref", "", "let ref s = Store; s.hit();"],
+	["tuple", "h: Holder", "let (s, _) = h.pair; s.hit();"],
+	["tuple struct", "w: Wrap", "let Wrap(s) = w; s.hit();"],
+	[
+		"struct shorthand",
+		"h: Holder",
+		"let Holder { store, .. } = h; store.hit();",
+	],
+	["struct renamed", "h: Holder", "let Holder { store: s, .. } = h; s.hit();"],
+	["reference pattern", "p: &(Store, u8)", "let &(ref s, _) = p; s.hit();"],
+	["slice pattern", "l: [Store; 2]", "let [first, ..] = l; first.hit();"],
+	[
+		"or pattern",
+		"s: Slot",
+		"match s { Slot::Full(x) | Slot::Named { store: x } => x.hit(), Slot::Empty => {} }",
+	],
+	[
+		"captured pattern",
+		"o: Option<Store>",
+		"if let Some(x @ Store) = o { x.hit(); }",
+	],
+	["parameter pattern", "(s, _): (Store, u8)", "s.hit();"],
+	["if let", "o: Option<Store>", "if let Some(s) = o { s.hit(); }"],
+	["let chain", "o: Option<Store>", "if let Some(s) = o && true { s.hit(); }"],
+	[
+		"while let",
+		"mut l: Vec<Store>",
+		"while let Some(s) = l.pop() { s.hit(); }",
+	],
+	["let else", "o: Option<Store>", "let Some(s) = o else { return }; s.hit();"],
+	[
+		"match guard",
+		"o: Option<Store>",
+		"match o { Some(s) if { s.hit(); true } => {}, _ => {} }",
+	],
+	[
+		"match value",
+		"n: u8",
+		"let s = match n { 0 => Store, _ => Store }; s.hit();",
+	],
+	["if value", "b: bool", "let s = if b { Store } else { Store }; s.hit();"],
+	["block value", "", "let s = { let t = Store; t }; s.hit();"],
+	["for", "h: Holder", "for s in &h.list { s.hit(); }"],
+	[
+		"for with a pattern",
+		"h: Holder",
+		"for (_, s) in h.list.iter().enumerate() { s.hit(); }",
+	],
+	["closure parameter", "o: Option<Store>", "o.map(|s| s.hit());"],
+	["typed closure", "", "let f = |s: Store| s.hit();"],
+	["closure result", "", "let f = || Store; f().hit();"],
+	["question mark", "", "Store::open()?.hit();"],
+	["await", "", "Store::later().await.hit();"],
+	["reference", "", "(&Store).hit();"],
+	["dereference", "s: &Store", "(*s).hit();"],
+	["index", "h: Holder", "h.list[0].hit();"],
+	["method chain", "", "Store.me().me().hit();"],
+])("tracks a type through: %s", async (_n, params, body) => {
+	expect(await probe(PRELUDE, params, body, "hit")).toEqual([HIT]);
+});
+
+const MODULES: Record<string, string> = {
+	Box: "boxed",
+	Rc: "rc",
+	Arc: "sync",
+	Cow: "borrow",
+	Pin: "pin",
+	MutexGuard: "sync",
+	RwLockReadGuard: "sync",
+	RwLockWriteGuard: "sync",
+	Ref: "cell",
+	RefMut: "cell",
+	ManuallyDrop: "mem",
+	LazyLock: "sync",
+	LazyCell: "cell",
+};
+
+it.each([...POINTERS])("looks through %s", async (pointer) => {
+	// A `Pin` holds a pointer and dereferences to what that points to.
+	const inner = pointer === "Pin" ? "&mut Store" : "Store";
+	const params = `p: std::${MODULES[pointer]}::${pointer}<${inner}>`;
+	expect(await probe(PRELUDE, params, "p.hit();", "hit")).toEqual([HIT]);
+});
+
+const IMPORTS = `
+use std::{borrow::Cow, mem::ManuallyDrop, pin::Pin, rc::Rc};
+use std::sync::{Arc, MutexGuard};
+`;
+
+const CLONING = `${IMPORTS}
+pub struct Store;
+impl Store {
+	pub fn hit(&self) {}
+	pub fn clone(&self) -> Store { Store }
+}
+`;
+
+it.each([
+	["Rc<&Store>", "hit", HIT],
+	["Box<&mut Store>", "hit", HIT],
+	["Arc<Box<&Store>>", "hit", HIT],
+	["Pin<&mut Store>", "hit", HIT],
+	["&&Rc<&&Store>", "hit", HIT],
+	["Rc<&Store>", "clone", "none"],
+	["MutexGuard<&Store>", "clone", "src/lib.rs::Store.clone"],
+	["MutexGuard<&&Store>", "clone", "none"],
+])("keeps references inside pointers: %s.%s", async (type, method, want) => {
+	const got = await probe(CLONING, `p: ${type}`, `p.${method}();`, method);
+	expect(got).toEqual([want]);
+});
+
+it("looks through a repo type's own Deref", async () => {
+	const items = `${PRELUDE}
+pub struct Guard;
+impl std::ops::Deref for Guard {
+	type Target = Store;
+	fn deref(&self) -> &Store { todo!() }
+}`;
+	expect(await probe(items, "g: Guard", "g.hit();", "hit")).toEqual([HIT]);
+});
+
+const NAMESAKES = `${IMPORTS}
+pub struct Store;
+impl Store {
+	pub fn into_owned(&self) {}
+	pub fn to_mut(&self) {}
+	pub fn clone(&self) {}
+	pub fn clone_from(&self) {}
+	pub fn as_ref(&self) {}
+	pub fn set(&self) {}
+	pub fn write(&self) {}
+	pub fn len(&self) {}
+	pub fn get(&self) {}
+}
+`;
+
+it.each([
+	["Cow", "into_owned", "none"],
+	["Cow", "to_mut", "none"],
+	["Cow", "clone", "none"],
+	["Cow", "clone_from", "none"],
+	["Arc", "clone", "none"],
+	["Arc", "clone_from", "none"],
+	["Rc", "clone", "none"],
+	["Rc", "clone_from", "none"],
+	["Box", "as_ref", "none"],
+	["Pin", "as_ref", "none"],
+	["Pin", "set", "::set"],
+	["Arc", "write", "src/lib.rs::Store.write"],
+	["Box", "len", "src/lib.rs::Store.len"],
+	["MutexGuard", "get", "src/lib.rs::Store.get"],
+])(
+	"checks the pointer's own methods first: %s.%s",
+	async (pointer, method, want) => {
+		const inner = pointer === "Pin" ? "&mut Store" : "Store";
+		const got = await probe(
+			NAMESAKES,
+			`p: ${pointer}<${inner}>`,
+			`p.${method}();`,
+			method,
+		);
+		expect(got).toEqual([want]);
+	},
+);
+
+const DEREFS = `
+pub struct Store;
+impl Store {
+	pub fn deref(&self) {}
+	pub fn deref_mut(&self) {}
+}
+`;
+
+it.each([
+	["Arc", "deref_mut", "", "src/lib.rs::Store.deref_mut"],
+	[
+		"Arc",
+		"deref_mut",
+		"use std::ops::DerefMut;",
+		"src/lib.rs::Store.deref_mut",
+	],
+	["Arc", "deref", "", "src/lib.rs::Store.deref"],
+	["Arc", "deref", "use std::ops::Deref;", "none"],
+	["Box", "deref_mut", "", "src/lib.rs::Store.deref_mut"],
+	["Box", "deref_mut", "use std::ops::DerefMut;", "none"],
+	["Box", "deref_mut", "use dep::prelude::*;", "::deref_mut"],
+])(
+	"uses a pointer's trait only when it is in scope: %s.%s with '%s'",
+	async (pointer, method, use, want) => {
+		const items = `use std::sync::Arc;\n${use}\n${DEREFS}`;
+		const got = await probe(
+			items,
+			`s: ${pointer}<Store>`,
+			`s.${method}();`,
+			method,
+		);
+		expect(got).toEqual([want]);
+	},
+);
+
+it("an unknown binding hides the outer one", async () => {
+	const body = "let s = Store; { let s = mystery(); s.hit(); }";
+	expect(await probe(PRELUDE, "", body, "hit")).toEqual(["::hit"]);
+});
+
+it("skips a field that the call cannot see", async () => {
+	const items = `${PRELUDE}
+pub mod a {
+	pub struct Guard { store: crate::Decoy }
+	impl std::ops::Deref for Guard {
+		type Target = crate::Holder;
+		fn deref(&self) -> &crate::Holder { todo!() }
+	}
+	pub fn inside(g: Guard) { g.store.hit(); }
+}`;
+	const a = await analyze({
+		"src/lib.rs": `${items}\npub fn t(g: a::Guard) { g.store.hit(); }`,
+	});
+	expect(targets(a, T, "hit")).toEqual([HIT]);
+	expect(targets(a, "src/lib.rs::a.inside", "hit")).toEqual([
+		"src/lib.rs::Decoy.hit",
+	]);
+});
+
+it("never links by a unique name", async () => {
+	const items = "pub struct S; impl S { pub fn only_here(&self) {} }";
+	expect(await probe(items, "", "mystery().only_here();", "only_here")).toEqual(
+		["::only_here"],
+	);
+});
+
+it("never links a call to a local fn to the item outside", async () => {
+	const a = await analyze({
+		"src/lib.rs": "fn free() {}\nfn outer() { fn free() {} free(); }",
+	});
+	expect(targets(a, "src/lib.rs::outer", "free")).toEqual(["none"]);
+});
+
+it("records constructors as new in refs and calls", async () => {
+	const a = await analyze({
+		"src/lib.rs": `${PRELUDE}\npub fn t() {
+	Holder { store: Store, list: vec![], pair: (Store, 0) };
+	Wrap(Store);
+	Slot::Full(Store);
+	Slot::Named { store: Store };
+}`,
+	});
+	const rows = <R extends { kind: string; from?: string }>(list: R[]) =>
+		list.filter((r) => r.kind === "new" && r.from === T);
+	expect(rows(a.refs).map((r) => [r.name, r.to])).toEqual([
+		["Holder", "src/lib.rs::Holder"],
+		["Wrap", "src/lib.rs::Wrap"],
+		["Full", "src/lib.rs::Slot.Full"],
+		["Named", "src/lib.rs::Slot.Named"],
+	]);
+	expect(rows(a.calls).map((c) => c.to)).toEqual([
+		"src/lib.rs::Holder",
+		"src/lib.rs::Wrap",
+		"src/lib.rs::Slot.Full",
+		"src/lib.rs::Slot.Named",
+	]);
+});
+
+const TWO_PARSERS = `
+mod a { pub fn parse() {} }
+mod b { pub fn parse() {} }
+#[cfg(any())]
+use a::parse as p;
+#[cfg(not(any()))]
+use b::parse as p;
+`;
+
+it("stores the original name of an aliased call", async () => {
+	const a = await analyze({
+		"src/lib.rs": `${TWO_PARSERS}\npub fn t() { p(); }`,
+	});
+	expect(a.calls.map((c) => c.to)).toEqual(["::parse"]);
+	expect(a.refs.filter((r) => r.kind === "call").map((r) => r.name)).toEqual([
+		"p",
+	]);
+});
+
+it("names the caller", async () => {
+	const a = await analyze({
+		"src/lib.rs": `
+const fn f() -> u8 { 1 }
+pub fn outer() {
+	let c = || f();
+	fn nested() { f(); }
+	struct Local;
+	impl Local { fn m(&self) { f(); } }
+}
+pub const A: u8 = f();
+pub static B: u8 = f();
+pub struct X;
+impl X { pub const A: u8 = f(); }
+`,
+	});
+	const made = (from: string) => targets(a, `src/lib.rs::${from}`, "f");
+	const F = "src/lib.rs::f";
+	expect(made("outer")).toEqual([F, F, F]);
+	expect(made("A")).toEqual([F]);
+	expect(made("B")).toEqual([F]);
+	expect(made("X.A")).toEqual([F]);
+	expect(a.calls).toHaveLength(6);
+});
+
+it("reads every cfg branch", async () => {
+	const a = await analyze({
+		"src/lib.rs": "fn hit_me() {}\n#[cfg(any())]\nfn a() { hit_me(); }",
+	});
+	expect(targets(a, "src/lib.rs::a", "hit_me")).toEqual(["src/lib.rs::hit_me"]);
+});
+
+it("links same-file calls in a file no crate reaches", async () => {
+	const a = await analyze({
+		"src/lib.rs": "",
+		"src/orphan.rs": "fn b() {}\nfn a() { b(); mystery::c(); }",
+	});
+	expect(targets(a, "src/orphan.rs::a", "b")).toEqual(["src/orphan.rs::b"]);
+	expect(targets(a, "src/orphan.rs::a", "c")).toEqual(["::c"]);
+});
+
+it("treats two targets from two crates as unproved", async () => {
+	const a = await analyze({
+		"src/lib.rs": "mod shared;\npub fn pick() {}",
+		"src/main.rs": "mod shared;\nfn pick() {}\nfn main() {}",
+		"src/shared.rs": "pub fn t() { crate::pick(); }",
+	});
+	expect(targets(a, "src/shared.rs::t", "pick")).toEqual(["::pick"]);
+});
+
+it("does not link a build-only dependency from the library", async () => {
+	const a = await analyze({
+		"Cargo.toml":
+			'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n[build-dependencies]\ngen = { path = "gen" }\n',
+		"gen/Cargo.toml":
+			'[package]\nname = "gen"\nversion = "0.1.0"\nedition = "2021"\n',
+		"gen/src/lib.rs": "pub fn make() {}",
+		"src/lib.rs": "pub fn t() { gen::make(); }",
+		"build.rs": "fn main() { gen::make(); }",
+	});
+	expect(targets(a, T, "make")).toEqual(["none"]);
+	expect(targets(a, "build.rs::main", "make")).toEqual([
+		"gen/src/lib.rs::make",
+	]);
+});
+
+it("resolves T of a repo method without a match to unproved", async () => {
+	expect(await probe(PRELUDE, "", "Store.nope();", "nope")).toEqual(["::nope"]);
+});
+
+const EDGES = `${PRELUDE}
+use std::{collections::HashMap, rc::Rc};
+impl Store {
+	pub fn own(&self) -> Store { Store }
+	pub fn id<T>(&self, t: T) -> T { t }
+	pub const MAX: u8 = 1;
+}
+#[derive(Clone)]
+pub struct Copyable;
+impl Copyable { pub fn hit(&self) {} }
+pub fn free() {}
+pub fn id<T>(t: T) -> T { t }
+pub mod helpers { pub fn assist() {} }
+pub mod other { pub fn assist() {} }
+pub struct Deep(pub (u8, Wrap));
+pub fn matches_hit() {}
+`;
+
+it.each([
+	[
+		"a shadow in a nested block",
+		"s: Store",
+		"{ let s = Decoy; } s.hit();",
+		[HIT],
+	],
+	[
+		"a shadow in a match arm",
+		"s: Store, o: Option<Decoy>",
+		"match o { Some(s) => s.hit(), None => s.hit() }",
+		["src/lib.rs::Decoy.hit", HIT],
+	],
+	[
+		"a shadow in a closure",
+		"s: Store",
+		"let c = |s: Decoy| s.hit(); s.hit();",
+		["src/lib.rs::Decoy.hit", HIT],
+	],
+	[
+		"a binding made from the one it hides",
+		"s: Copyable",
+		"let s = s.clone(); s.hit();",
+		["src/lib.rs::Copyable.hit"],
+	],
+	[
+		"else if let",
+		"a: Option<Store>, b: Option<Decoy>",
+		"if let Some(x) = a { x.hit(); } else if let Some(x) = b { x.hit(); }",
+		[HIT, "src/lib.rs::Decoy.hit"],
+	],
+	[
+		"a binding that ends with its if",
+		"s: Decoy, a: Option<Store>",
+		"if let Some(s) = a { } else { s.hit(); } s.hit();",
+		["src/lib.rs::Decoy.hit", "src/lib.rs::Decoy.hit"],
+	],
+	["a break value", "", "let s = loop { break Store; }; s.hit();", ["::hit"]],
+	[
+		"a labeled block",
+		"b: bool",
+		"let s = 'a: { if b { break 'a Decoy; } Store }; s.hit();",
+		["::hit"],
+	],
+	[
+		"a question mark in a closure",
+		"",
+		"let f = || { Store::open()?.hit(); Some(()) };",
+		[HIT],
+	],
+	["an async block", "", "let s = async { Store }.await; s.hit();", [HIT]],
+	[
+		"branches that differ",
+		"b: bool",
+		"let s = if b { Store } else { Decoy }; s.hit();",
+		["::hit"],
+	],
+	[
+		"a branch that leaves",
+		"o: Option<u8>",
+		"let s = match o { Some(_) => Store, None => return }; s.hit();",
+		[HIT],
+	],
+	[
+		"a written type with a hole",
+		"",
+		"let v: Vec<_> = Vec::<Store>::new(); v[0].hit();",
+		[HIT],
+	],
+	[
+		"a hole that the value does not fill",
+		"",
+		"let v: Vec<_> = mystery(); v[0].hit();",
+		["::hit"],
+	],
+	[
+		"a written Arc with a hole",
+		"",
+		"let v: std::sync::Arc<_> = std::sync::Arc::new(Store); v.hit();",
+		[HIT],
+	],
+	["vec!", "", "let v = vec![Store]; v[0].hit();", [HIT]],
+	[
+		"an index of unknown type",
+		"h: Holder",
+		"h.list[mystery()].hit();",
+		["::hit"],
+	],
+	["a range index", "h: Holder", "h.list[1..].hit();", ["::hit"]],
+	[
+		"get with an index",
+		"h: Holder",
+		"if let Some(s) = h.list.get(0) { s.hit(); }",
+		[HIT],
+	],
+	["a map index", "m: HashMap<u8, Store>", "m[&1].hit();", [HIT]],
+	[
+		"a tuple of a tuple",
+		"d: Deep",
+		"(d.0).1.0.hit(); d.0.1.0.hit();",
+		[HIT, HIT],
+	],
+	["a reborrow", "s: &mut Store", "(&mut *s).hit();", [HIT]],
+	[
+		"a match on a tuple",
+		"s: Store",
+		"match (s, Decoy) { (a, b) => { a.hit(); b.hit(); } }",
+		[HIT, "src/lib.rs::Decoy.hit"],
+	],
+	[
+		"matches! is a bool",
+		"s: Store",
+		"let b = matches!(s, Store); b.hit();",
+		["::hit"],
+	],
+	["a generic function", "", "id(Store).hit();", ["::hit"]],
+	[
+		"a generic method with a turbofish",
+		"s: Store",
+		"s.id::<Store>(todo!()).hit();",
+		[HIT],
+	],
+	[
+		"a closure that returns",
+		"b: bool",
+		"let f = || { if b { return Decoy; } Store }; f().hit();",
+		["::hit"],
+	],
+])("follows the edge case: %s", async (_n, params, body, want) => {
+	expect(await probe(EDGES, params, body, "hit")).toEqual(want);
+});
+
+it.each([
+	["a closure in a variable", "let free = || (); free();", "free", ["none"]],
+	[
+		"a variable with the name of a function",
+		"let free = mystery(); free();",
+		"free",
+		["none"],
+	],
+	[
+		"a function declared further down",
+		"free(); fn free() {}",
+		"free",
+		["none"],
+	],
+	["a body-local tuple struct", "struct Wrap(u8); Wrap(1);", "Wrap", ["none"]],
+	[
+		"a body-local module",
+		"assist(); mod m {} m::assist();",
+		"assist",
+		["::assist", "::assist"],
+	],
+	[
+		"a body-local use",
+		"{ use helpers::assist; assist(); }",
+		"assist",
+		["src/lib.rs::helpers.assist"],
+	],
+	[
+		"a body use beside the block",
+		"{ use helpers::assist; } assist();",
+		"assist",
+		["::assist"],
+	],
+	[
+		"a local variable outside a nested fn",
+		"let free = 1; fn n() { free(); }",
+		"free",
+		["src/lib.rs::free"],
+	],
+	[
+		"a body-local type",
+		"struct Store; impl Store { fn hit(&self) {} } Store.hit(); Store::hit(&Store);",
+		"hit",
+		["::hit", "::hit"],
+	],
+	[
+		"an alias of a type",
+		"use Store as Other; Other::make();",
+		"make",
+		["src/lib.rs::Store.make"],
+	],
+	[
+		"a variant through an import",
+		"use Slot::Full; Full(Store);",
+		"Full",
+		["src/lib.rs::Slot.Full"],
+	],
+	["a std path", 'let x = String::from("a");', "from", ["none"]],
+	["an outside value's method", '"a".trim();', "trim", ["none"]],
+	["an unnamed receiver", "mystery().unheard_of();", "unheard_of", ["none"]],
+])("names the callee: %s", async (_n, body, name, want) => {
+	expect(await probe(EDGES, "", body, name)).toEqual(want);
+});
+
+it("reads Self in a literal, a constructor and a nested impl", async () => {
+	const a = await analyze({
+		"src/lib.rs": `
+pub struct A { pub n: u8 }
+pub struct B(u8);
+impl A {
+	pub fn hit(&self) {}
+	pub fn t(&self) {
+		let a = Self { n: 1 };
+		a.hit();
+		let c = Self { ..a };
+		c.hit();
+		struct L;
+		impl L { fn go(&self) { self.hit(); } }
+	}
+}
+impl B {
+	pub fn hit(&self) {}
+	pub fn t() { Self(1).hit(); }
+}
+`,
+	});
+	expect(targets(a, "src/lib.rs::A.t", "hit")).toEqual([
+		"src/lib.rs::A.hit",
+		"src/lib.rs::A.hit",
+		"::hit",
+	]);
+	expect(targets(a, "src/lib.rs::B.t", "hit")).toEqual(["src/lib.rs::B.hit"]);
+});
+
+it.each([
+	[
+		"a by-value trait method",
+		"pub trait Go { fn hit(self); }\nimpl Go for Store { fn hit(self) {} }",
+	],
+	[
+		"a default of a by-value trait method",
+		"pub trait Go { fn hit(self) {} }\nimpl Go for Store {}",
+	],
+	[
+		"an impl inside a function",
+		"pub trait Go { fn hit(self); }\nfn f() { impl Go for Store { fn hit(self) {} } }",
+	],
+	[
+		"an impl inside a const block",
+		"pub trait Go { fn hit(self); }\nconst _: () = { impl Go for Store { fn hit(self) {} } };",
+	],
+	["a blanket impl", "pub trait Go { fn hit(self) {} }\nimpl<T> Go for T {}"],
+	["a dependency import that may be a trait", "use dep::Other;"],
+])("does not link past what a trait may give: %s", async (_n, extra) => {
+	const items = `${PRELUDE}\n${extra}`;
+	expect(await probe(items, "s: Store", "s.hit();", "hit")).toEqual(["::hit"]);
+});
+
+it("does not link past a trait method that takes the pointer", async () => {
+	const items = `${PRELUDE}\npub trait Go { fn hit(self: Box<Self>); }\nimpl Go for Store { fn hit(self: Box<Self>) {} }`;
+	expect(await probe(items, "s: Box<Store>", "s.hit();", "hit")).toEqual([
+		"::hit",
+	]);
+});
+
+it("links the inherent method that no trait can take the place of", async () => {
+	const items = `${PRELUDE}\npub trait Go { fn hit(&self); }\nimpl Go for Store { fn hit(&self) {} }`;
+	expect(await probe(items, "s: &Store", "s.hit();", "hit")).toEqual([HIT]);
+});
+
+it("does not link an associated function that a repo trait may give", async () => {
+	const a = await analyze({
+		"src/lib.rs": `
+pub struct A;
+pub trait Make { fn from(n: u8) -> Self; }
+impl Make for String { fn from(n: u8) -> Self { todo!() } }
+pub struct B;
+impl From<A> for B { fn from(a: A) -> B { B } }
+pub fn t() { let s = String::from("a"); let v = Vec::<u8>::from([1]); }
+`,
+	});
+	expect(targets(a, T, "from")).toEqual(["::from", "none"]);
+});
+
+it("puts a call outside any function into the module calls", async () => {
+	const a = await analyze({
+		"src/lib.rs":
+			"const fn f() -> u8 { 1 }\nmod m { pub struct S { pub a: [u8; 1] } }\nthread_local!(static X: u8 = 1);\nconst _: u8 = f();",
+	});
+	expect(a.calls).toEqual([]);
+	expect(a.moduleCalls).toEqual([
+		expect.objectContaining({ file: "src/lib.rs", to: "src/lib.rs::f" }),
+	]);
+	expect(targets(a, null, "f")).toEqual(["src/lib.rs::f"]);
+});
+
+it("gives no rows for a listed macro and reads its arguments", async () => {
+	const a = await analyze({
+		"src/lib.rs":
+			'fn f() -> u8 { 1 }\nfn t() { println!("{}", f()); assert_eq!(f(), 1); }',
+	});
+	expect(a.refs.filter((r) => r.kind === "call").map((r) => r.name)).toEqual([
+		"f",
+		"f",
+	]);
+	expect(a.calls).toHaveLength(2);
+});
+
+describe("deep expressions", () => {
+	const HITS = `${PRELUDE}\npub fn t(s: &Store, b: bool) {`;
+
+	it.each([
+		["a long chain", `s${".me()".repeat(3000)}.hit();`],
+		["nested parentheses", `${"(".repeat(2000)}s${")".repeat(2000)}.hit();`],
+		["a long sum", `let n = ${"1 + ".repeat(5000)}1; s.hit();`],
+		["a long else chain", `${"if b {} else ".repeat(3000)}{} s.hit();`],
+	])("reads %s", async (_n, body) => {
+		const a = await analyze({ "src/lib.rs": `${HITS} ${body} }` });
+		expect(targets(a, T, "hit")).toEqual([HIT]);
+	});
+
+	it("keeps the rows of the other files when one file cannot be read", async () => {
+		const depth = 50_000;
+		const a = await analyze({
+			"src/lib.rs": "mod deep;\nfn f() {}\nfn t() { f(); }",
+			"src/deep.rs": `fn g(x: u8) -> u8 { x }\nfn u() { ${"g(".repeat(depth)}1${")".repeat(depth)}; }`,
+		});
+		expect(targets(a, T, "f")).toEqual(["src/lib.rs::f"]);
+	});
+});
