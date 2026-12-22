@@ -1,0 +1,72 @@
+// tests/helpers/index-fixture.ts
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
+import { queryBlastRadiusDb } from "../../src/lib/blast-radius.js";
+import { getCacheDbFilePath } from "../../src/lib/cache-store.js";
+import { indexRepo } from "../../src/lib/indexer.js";
+import type { RepoCache } from "../../src/lib/models.js";
+import { initRepo } from "./git-repos.js";
+
+const FIXTURES = fileURLToPath(new URL("../fixtures", import.meta.url));
+
+/** Copies tests/fixtures/<name> into `root`, commits it with initRepo and indexes it. */
+export async function indexFixture(
+	name: string,
+	root: string,
+): Promise<{ dir: string; dbPath: string; cache: RepoCache }> {
+	const dir = path.join(root, name);
+	fs.cpSync(path.join(FIXTURES, name), dir, { recursive: true });
+	initRepo(dir);
+	const cache = await indexRepo(dir);
+	const dbPath = getCacheDbFilePath(cache.repoKey, cache.worktreeKey);
+	return { dir, dbPath, cache };
+}
+
+// Columns are listed by name so that a column added later does not change these rows.
+const COLUMNS = {
+	imports: "from_path, to_path",
+	functions:
+		"qualified_name, file, exported, is_default_export, line, is_declaration_only, col, end_line, end_col, id",
+	calls: "from_key, to_key, kind, site_line, site_col, site_end_line, site_end_col",
+	symbols:
+		"key, file, qualified_name, name, kind, container_key, exported, is_default_export, is_declaration_only, " +
+		"line, col, end_line, end_col, name_line, name_col, name_end_line, name_end_col",
+	refs: "file, name, kind, line, col, end_line, end_col, to_key, from_key",
+	reexports: "file, exported_name, source_name, specifier",
+};
+
+/** Keys: imports, functions, calls, symbols, refs, reexports (every 3.2 column under its SQL name, rows in rowid order)
+ *  and blast (queryBlastRadiusDb for each functions row, in that order). */
+export function contractRows(dbPath: string): Record<string, unknown[]> {
+	const rows: Record<string, unknown[]> = {};
+	const db = new Database(dbPath, { readonly: true });
+	try {
+		for (const [table, columns] of Object.entries(COLUMNS)) {
+			rows[table] = db
+				.prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid`)
+				.all();
+		}
+	} finally {
+		db.close();
+	}
+	const functions = rows.functions as Array<{
+		qualified_name: string;
+		file: string;
+	}>;
+	rows.blast = functions.map((fn) =>
+		queryBlastRadiusDb(dbPath, {
+			qualifiedName: fn.qualified_name,
+			file: fn.file,
+		}),
+	);
+	return rows;
+}
+
+export const OTHER_LANGUAGE_FIXTURES = [
+	"symbols",
+	"nav-acceptance",
+	"c-cpp-mixed",
+	"python-basic",
+] as const;
