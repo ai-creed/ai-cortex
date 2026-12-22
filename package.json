@@ -78,6 +78,7 @@
 		"js-yaml": "^4.3.2",
 		"picomatch": "^4.0.4",
 		"react": "^19.2.6",
+		"smol-toml": "^1.9.1",
 		"three": "^0.184.0",
 		"three-spritetext": "^1.10.0",
 		"tree-sitter-c": "^0.23.6",
