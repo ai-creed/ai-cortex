@@ -92,6 +92,14 @@ export const isReceiver = (parameter: Node): boolean =>
 export const genericsIn = (list: Node | null, source: string): Entry[] =>
 	entriesOf(list, source).filter(({ node }) => !node.type.includes("lifetime"));
 
+/** What a predicate of a `where` clause bounds, without the `for<'a>` before it. */
+export function subjectOf(predicate: Node): Node | null {
+	const left = predicate.childForFieldName("left");
+	return left?.type === "higher_ranked_trait_bound"
+		? left.childForFieldName("type")
+		: left;
+}
+
 /** The bounds of the generic parameter `name` of an item: inline, for each `cfg` variant of it, and after `where`. */
 export function boundsOf(item: Node, name: string, source: string): Node[] {
 	const isNamed = (node: Node | null) =>
@@ -103,7 +111,7 @@ export function boundsOf(item: Node, name: string, source: string): Node[] {
 		),
 		...where
 			.flatMap((clause) => entriesOf(clause, source))
-			.filter(({ node }) => isNamed(node.childForFieldName("left"))),
+			.filter(({ node }) => isNamed(subjectOf(node))),
 	]
 		.flatMap(({ node }) => entriesOf(node.childForFieldName("bounds"), source))
 		.map(({ node }) => node);

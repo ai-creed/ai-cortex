@@ -6,7 +6,13 @@ import {
 	type FileDecls,
 	type ImplDecl,
 } from "../declarations.js";
-import { boundsOf, entriesOf, genericsIn, isReceiver } from "../lists.js";
+import {
+	boundsOf,
+	entriesOf,
+	genericsIn,
+	isReceiver,
+	subjectOf,
+} from "../lists.js";
 import { addTo, memberKey } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { conditionsOf } from "../module-tree.js";
@@ -233,7 +239,9 @@ function headerOf(
 		.flatMap((clause) => entriesOf(clause, file.source))
 		.flatMap(({ node }) => {
 			const left = node.childForFieldName("left");
-			if (!left || names.includes(textIn(file.source, left))) return [];
+			const subject = subjectOf(node);
+			if (!left || !subject || names.includes(textIn(file.source, subject)))
+				return [];
 			const bounds = entriesOf(node.childForFieldName("bounds"), file.source);
 			return [
 				{
@@ -497,6 +505,31 @@ function addRest(
 	}
 }
 
+const writtenDefaults = new WeakMap<FileDecls, Map<string, string[]>>();
+
+/** The methods with a body of each trait that a file writes, in modules or bodies, by the name of the trait. */
+function defaultsIn(file: FileDecls): Map<string, string[]> {
+	let found = writtenDefaults.get(file);
+	if (!found) {
+		found = new Map();
+		for (const node of file.tree.rootNode.descendantsOfType("trait_item")) {
+			const name = node?.childForFieldName("name");
+			if (!name) continue;
+			const trait = textIn(file.source, name);
+			const list = found.get(trait) ?? [];
+			for (const child of node!.childForFieldName("body")?.namedChildren ??
+				[]) {
+				const method = child?.childForFieldName("name");
+				if (child?.type === "function_item" && method)
+					list.push(textIn(file.source, method));
+			}
+			found.set(trait, list);
+		}
+		writtenDefaults.set(file, found);
+	}
+	return found;
+}
+
 /** The methods with a body of the traits of this name: those of modules, and those in bodies of the file. */
 function defaultsOf(
 	index: MethodIndex,
@@ -506,20 +539,7 @@ function defaultsOf(
 	const ofModules = [...index.traits.values()]
 		.filter((info) => info.decls[0].name === trait)
 		.flatMap((info) => [...info.defaults]);
-	const ofBodies = file.tree.rootNode
-		.descendantsOfType("trait_item")
-		.filter((node) => {
-			const name = node?.childForFieldName("name");
-			return name && textIn(file.source, name) === trait;
-		})
-		.flatMap((node) => node!.childForFieldName("body")?.namedChildren ?? [])
-		.flatMap((child) => {
-			const name = child?.childForFieldName("name");
-			return child?.type === "function_item" && name
-				? [textIn(file.source, name)]
-				: [];
-		});
-	return [...ofModules, ...ofBodies];
+	return [...ofModules, ...(defaultsIn(file).get(trait) ?? [])];
 }
 
 const DERIVE = /\bderive\s*\(([^)]*)\)/u;

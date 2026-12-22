@@ -645,12 +645,12 @@ export const fromImport = (type: Ty): Candidate =>
 	});
 
 /**
- * A type that is not of the repo or std may have a `&self` method of its own, which a reference to it reaches. It
- * matters only when a repo method has the name, because no other method can be linked.
+ * A type that is not of the repo or std may have a method of its own, which a reference or a pointer to it reaches, such
+ * as one that takes `self: Arc<Self>`. It matters only when a repo method has the name, because no other method can be linked.
  */
 function ownUnseen(query: Query, type: Ty, shape: string): Candidate[] {
 	const base = type.k === "maybeRef" ? type.to : type;
-	return shape.includes("&") &&
+	return shape !== "Self" &&
 		(base.k === "outside" || base.k === "unknown") &&
 		query.env.index.methodNames.has(query.name)
 		? [candidate(type, { target: "outside", inherent: true })]

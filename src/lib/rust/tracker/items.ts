@@ -1,6 +1,12 @@
 import type { Node } from "web-tree-sitter";
 import type { Decl } from "../declarations.js";
-import { boundsOf, entriesOf, genericsIn, isReceiver } from "../lists.js";
+import {
+	boundsOf,
+	entriesOf,
+	genericsIn,
+	isReceiver,
+	subjectOf,
+} from "../lists.js";
 import { readBounds } from "../methods.js";
 import { conditionsOf } from "../module-tree.js";
 import type { TraitName } from "../modules.js";
@@ -54,6 +60,10 @@ function itemFrame(
 		const bounds = [
 			...boundsOf(node, name, source),
 			...(member ? boundsOf(member, name, source) : []),
+			// In a blanket `impl`, `Self` is the parameter itself.
+			...(member && name === selfParameter(walk, node)
+				? boundsOf(member, "Self", source)
+				: []),
 		];
 		const bound = boundOf(
 			bounds,
@@ -85,7 +95,7 @@ function askedBy(
 		.filter((child) => child.type === "where_clause")
 		.flatMap((clause) => entriesOf(clause, source))
 		.filter(({ node: predicate }) => {
-			const left = predicate.childForFieldName("left");
+			const left = subjectOf(predicate);
 			return left !== null && !own.has(textOf(walk, left));
 		});
 	if (predicates.length === 0) return context.asked;
@@ -111,15 +121,23 @@ const parametersOf = (walk: Walk, node: Node): string[] =>
 			nameOf(walk, parameter.childForFieldName("name") ?? parameter),
 	);
 
+/** The generic parameter that an `impl` is written for, if it is for one. */
+function selfParameter(walk: Walk, node: Node): string | null {
+	const type = node.childForFieldName("type");
+	const name = type && textOf(walk, type);
+	return name && parametersOf(walk, node).includes(name) ? name : null;
+}
+
 /** The names of the `impl` or trait `node` that the `where` clause of one of its methods bounds. */
 function boundByMember(walk: Walk, node: Node, member: Node): string[] {
 	const outer = new Set(parametersOf(walk, node));
-	if (node.type === "trait_item") outer.add("Self");
+	if (node.type === "trait_item" || selfParameter(walk, node) !== null)
+		outer.add("Self");
 	return childrenOf(member)
 		.filter((child) => child.type === "where_clause")
 		.flatMap((clause) => entriesOf(clause, walk.file.source))
 		.flatMap(({ node: predicate }) => {
-			const left = predicate.childForFieldName("left");
+			const left = subjectOf(predicate);
 			const name = left && textOf(walk, left);
 			return name && outer.has(name) ? [name] : [];
 		});

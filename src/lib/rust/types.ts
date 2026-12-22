@@ -1,6 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
-import { entriesOf, genericsIn, rangesOf } from "./lists.js";
+import { entriesOf, genericsIn, rangesOf, subjectOf } from "./lists.js";
 import { type ModuleGraph, modulesAt } from "./module-graph.js";
 import { resolvePath, type Scope } from "./modules.js";
 import { PRIMITIVES, STD_CRATES } from "./prelude.js";
@@ -330,7 +330,7 @@ function traitBringsSized(
 		.filter((child) => child.type === "where_clause")
 		.flatMap(childrenOf)
 		.filter((predicate) => {
-			const left = predicate.childForFieldName("left");
+			const left = subjectOf(predicate);
 			return left && textOf(inside, left) === "Self";
 		});
 	const bounds = [trait.node, ...onSelf].flatMap((node) =>
@@ -426,6 +426,23 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 	return { k: "bound", traits, outside, dyn, sized, target };
 }
 
+/** Whether a node stands in what a function gives back. */
+function isReturned(node: Node): boolean {
+	for (let child = node; child.parent; child = child.parent) {
+		const { type } = child.parent;
+		if (type === "function_item" || type === "function_signature_item")
+			return child.parent.childForFieldName("return_type")?.id === child.id;
+	}
+	return false;
+}
+
+function implTrait(context: Context, node: Node): Ty {
+	const type = bounded(context, [node], false);
+	return type.k === "bound" && isReturned(node)
+		? { ...type, opaque: true }
+		: type;
+}
+
 function read(context: Context, node: Node): Ty {
 	const field = (name: string): Ty => {
 		const child = node.childForFieldName(name);
@@ -488,12 +505,13 @@ function read(context: Context, node: Node): Ty {
 		case "dynamic_type":
 			return bounded(context, [node], true);
 		case "abstract_type":
-			return bounded(context, [node], false);
+			return implTrait(context, node);
 		case "bounded_type": {
 			let first: Node | undefined = node;
 			while (first?.type === "bounded_type") first = childrenOf(first)[0];
-			return first?.type === "dynamic_type" || first?.type === "abstract_type"
-				? bounded(context, [node], first.type === "dynamic_type")
+			if (first?.type === "dynamic_type") return bounded(context, [node], true);
+			return first?.type === "abstract_type"
+				? implTrait(context, node)
 				: UNKNOWN;
 		}
 		default:

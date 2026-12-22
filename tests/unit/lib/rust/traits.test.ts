@@ -2001,3 +2001,103 @@ pub fn call(f: Foo) { f.go(); }
 	expect(await calls(source, "go")).toEqual(["Foo.go"]);
 	expect(Date.now() - started).toBeLessThan(10_000);
 }, 30_000);
+
+const BASE = `
+mod m { pub trait Base { fn go(&self) {} } }
+pub trait Two { fn go(&self) {} }
+impl<T> Two for T {}
+`;
+
+it.each([
+	[
+		"Self beside it",
+		"pub trait Try: m::Base + Sized { fn chk(self) -> Result<Self, impl core::fmt::Debug> { Ok::<Self, u8>(self) } fn call(self) { self.chk().unwrap().go(); } }",
+		"Try.call",
+	],
+	[
+		"a parameter beside it",
+		"pub struct W<T>(T);\nimpl<T> W<T> { fn pair(&self) -> (&T, impl Sized) { (&self.0, 1u8) } }\nfn call(w: W<impl m::Base>) { w.pair().0.go() }",
+		"call",
+	],
+])(
+	"marks only the returned impl Trait, not %s",
+	async (_name, rest, caller) => {
+		expect(await calls(`${BASE}${rest}`, "go", caller)).toEqual([
+			"m.Base.go+trait",
+		]);
+	},
+);
+
+it("reads many impls in function bodies without scanning the file for each", async () => {
+	const source =
+		"pub struct A;\n" +
+		Array.from(
+			{ length: 1000 },
+			(_, i) =>
+				`fn f${i}() {\n\ttrait L${i} { fn go${i}(&self) {} }\n\timpl L${i} for A {}\n${"\tlet _ = (1, 2);\n".repeat(10)}}\n`,
+		).join("");
+	const started = Date.now();
+	await analyze({ [LIB]: source });
+	expect(Date.now() - started).toBeLessThan(5_000);
+}, 60_000);
+
+it("asks anew for a field after a lookup that ran out of questions", async () => {
+	const source = `
+pub trait Ser {}
+pub struct Foo;
+impl Foo { pub fn go(&self) {} }
+pub trait Ext { fn go(&self) {} }
+impl<T: Ser> Ext for T {}
+impl<T> Ser for T where Box<T>: Ser, Vec<T>: Ser, Option<T>: Ser {}
+pub struct Leaf;
+impl Leaf { pub fn hit(&self) {} }
+pub struct Inner { pub leaf: Leaf }
+pub trait Mk {}
+pub struct M;
+impl Mk for M {}
+pub struct D<T>(T, Inner);
+impl<T: Mk> core::ops::Deref for D<T> { type Target = Inner; fn deref(&self) -> &Inner { &self.1 } }
+pub fn call(f: Foo, d: D<M>) { f.go(); let l = &d.leaf; l.hit(); }
+`;
+	expect(await calls(source, "hit")).toEqual(["Leaf.hit"]);
+}, 30_000);
+
+it.each([
+	[
+		"where Self of a method of a blanket impl",
+		"pub trait S { fn go(&mut self) {} fn g(&self) where Self: m::B; }\nimpl<T> S for T { fn g(&self) where Self: m::B { self.go(); } }",
+		"T.g",
+	],
+	[
+		"a bound behind for<'a>",
+		"mod n { pub trait B<'a> { fn go(&self) {} } }\nfn f<T: A>(mut t: T) where for<'a> T: n::B<'a> { t.go(); }",
+		"f",
+	],
+	[
+		"a bound behind for<'a> of a method",
+		"mod n { pub trait B<'a> { fn go(&self) {} } }\npub struct V<T>(T);\nimpl<T: A> V<T> { fn f(&self, mut t: T) where for<'a> T: n::B<'a> { t.go(); } }",
+		"V.f",
+	],
+])("adds %s", async (_name, rest, caller) => {
+	const want = rest.includes("mod n") ? "n.B.go+trait" : "m.B.go+trait";
+	expect(await calls(`${BOUNDS}${rest}`, "go", caller)).toEqual([want]);
+});
+
+it.each([
+	["an Arc of another crate", "a: std::sync::Arc<dep::Conn>", "a.go();"],
+	["a Box of another crate", "a: Box<dep::Conn>", "a.go();"],
+	[
+		"an Arc of an unknown value",
+		"",
+		"let a = std::sync::Arc::new(mystery()); a.go();",
+	],
+])(
+	"leaves a method that takes self by value unproved on %s",
+	async (_name, parameter, body) => {
+		const files = {
+			[LIB]: `pub trait Spawn { fn go(self) {} }\nimpl<T> Spawn for T {}\npub fn call(${parameter}) { ${body} }`,
+			"Cargo.toml": manifest("dep"),
+		};
+		expect(await calls(files, "go")).toEqual(["::go"]);
+	},
+);

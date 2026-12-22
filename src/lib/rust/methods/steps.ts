@@ -12,6 +12,7 @@ import {
 	isPointer,
 	match,
 	mayBeLoose,
+	newLookup,
 	substitute,
 	tyKey,
 } from "./traits.js";
@@ -52,8 +53,10 @@ export function bindings(pattern: Ty, actual: Ty): Map<string, Ty> {
 }
 
 /** `derefOf` for a type outside any call. */
-export const nextStep = (index: MethodIndex, step: Ty): Ty | null =>
-	derefOf(envOf(index, new Set(), new Set()), step);
+export function nextStep(index: MethodIndex, step: Ty): Ty | null {
+	newLookup(index);
+	return derefOf(envOf(index, new Set(), new Set()), step);
+}
 
 /** Where rustc looks after `step`; null when it looks no further. */
 export function derefOf(env: Env, step: Ty): Ty | null {
