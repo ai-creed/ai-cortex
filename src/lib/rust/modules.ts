@@ -1,5 +1,5 @@
 import type { Crate } from "./cargo.js";
-import type { FileDecls } from "./declarations.js";
+import type { FileDecls, UseDecl } from "./declarations.js";
 import {
 	type ModuleGraph,
 	modulesAt,
@@ -8,7 +8,7 @@ import {
 	type Target,
 } from "./module-graph.js";
 import { localImports, resolveImports } from "./module-imports.js";
-import { resolveSegments, unique } from "./module-lookup.js";
+import { mayBring, resolveSegments, unique } from "./module-lookup.js";
 import { buildTree } from "./module-tree.js";
 
 export { importEdges, setContainers } from "./module-edges.js";
@@ -29,6 +29,20 @@ export function buildModules(
 	resolveImports(graph);
 	graph.frozen = true;
 	return graph;
+}
+
+/** Whether the glob `use` of a body may bring a value called `name`, which then hides a variable of an outer block. */
+export function globMayBring(
+	graph: ModuleGraph,
+	scope: Scope,
+	use: UseDecl,
+	name: string,
+): boolean {
+	return modulesAt(graph, scope.file, scope.modPath).some((module) =>
+		localImports(graph, module, scope.locals).some(
+			(imp) => imp.use === use && mayBring(graph, module, imp, name),
+		),
+	);
 }
 
 function resolutionOf(targets: Target[]): Resolution {

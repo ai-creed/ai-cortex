@@ -2,12 +2,14 @@ import type { Node } from "web-tree-sitter";
 import { rangeFromNode } from "../adapters/_range.js";
 import type { CallEdge, Range } from "../models.js";
 import {
+	attributesOf,
 	type Decl,
 	type FileDecls,
 	type ImplDecl,
 	readVisibility,
 	type UseDecl,
 } from "./declarations.js";
+import { lexRust } from "./lexer.js";
 import {
 	bindings,
 	findFunction,
@@ -22,10 +24,12 @@ import {
 import { conditionsOf } from "./module-tree.js";
 import {
 	canSee,
+	globMayBring,
 	type ModuleGraph,
 	type Resolution,
 	resolvePath,
 	type Scope,
+	type TraitName,
 } from "./modules.js";
 import { PRIMITIVES, STD_CRATES } from "./prelude.js";
 import { stdMethod, words } from "./std-table.js";
@@ -44,7 +48,8 @@ export type TrackedCall = {
 	outcome: Outcome;
 };
 
-type BodyItem = { value?: Node; type?: Node };
+/** The declarations that share a name: more than one when `cfg` picks between them. */
+type BodyItem = { value: Node[]; type: Node[] };
 
 /** The names that a block, a function or a match arm adds. */
 type Frame = {
@@ -53,7 +58,7 @@ type Frame = {
 	vars: Map<string, Ty>;
 	items: Map<string, BodyItem>;
 	uses: Set<string>; // names that the `use` lines of the block bind
-	glob: boolean;
+	globs: ((name: string) => boolean)[]; // whether a glob of the block may bring a value of the name
 	locals: readonly UseDecl[]; // of this block and of the ones around it
 };
 
@@ -61,6 +66,7 @@ type Context = {
 	from: Decl | null;
 	modPath: readonly string[];
 	self: Ty;
+	trait: TraitName | null; // of the `impl` or trait around, which rustc has in scope there
 	generics: ReadonlyMap<string, Ty>;
 	conditions: ReadonlySet<string>;
 	poisoned: boolean; // the source around did not parse, so bindings may be missing
@@ -76,11 +82,15 @@ type Walk = {
 	calls: TrackedCall[];
 	decls: Map<number, Decl>; // by the start of the node
 	uses: Map<number, UseDecl[]>; // `use` lines in blocks, by the start of the node
+	aliases: Map<number, Ty>; // the targets of `type` items in bodies, by the start of the node
+	expected: Map<number, Ty>; // the types written where closures stand, by the start of the closure
 };
 
 const UNKNOWN: Ty = { k: "unknown" };
 // The type of an expression that does not return. A branch of this type leaves the others to decide.
 const NEVER: Ty = { k: "unknown" };
+// A type argument that the expression leaves open, such as the `T` of `None`. Another branch may decide it.
+const FREE: Ty = { k: "unknown" };
 
 const std = (name: string, ...args: Ty[]): Ty => ({ k: "std", name, args });
 
@@ -100,6 +110,17 @@ const UNIT_MACROS = words(
 	"assert assert_eq assert_ne debug_assert debug_assert_eq debug_assert_ne print println eprint eprintln ensure",
 );
 const COMPARISONS = words("== != < > <= >= && ||");
+const COLLECTIONS = words("Vec VecDeque HashSet BTreeSet");
+// The functions of std that return `!`.
+const DIVERGING = words(
+	"process::exit process::abort panic::panic_any panic::resume_unwind hint::unreachable_unchecked alloc::handle_alloc_error",
+);
+// What may stand around a name that a macro takes as a pattern.
+const BEFORE_PATTERN = words("let mut ref");
+const AFTER_PATTERN = words("= => in |");
+const SEPARATORS = words("( [ { ) ] } , ; : =>");
+// The calls that hand on to their argument the type that is expected of them.
+const HANDS_ON = words("Box::new Rc::new Arc::new Some");
 const INTEGERS = words("u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize");
 
 const childrenOf = (node: Node | null | undefined): Node[] =>
@@ -150,7 +171,33 @@ function keyOf(t: Ty): string {
 	}
 }
 
-/** The type of branches that must agree. */
+/** `t` with what was left open now simply not known. */
+function thaw(t: Ty): Ty {
+	if (t === FREE) return UNKNOWN;
+	if (t.k === "ref" || t.k === "maybeRef") return { ...t, to: thaw(t.to) };
+	return t.k === "std" || t.k === "repo" ? { ...t, args: t.args.map(thaw) } : t;
+}
+
+/** Two branches: what one leaves open, the other decides. */
+function merge(a: Ty, b: Ty): Ty {
+	if (a === NEVER || a === FREE) return b;
+	if (b === NEVER || b === FREE) return a;
+	const both = (args: Ty[], other: Ty[]) =>
+		args.map((arg, i) => merge(arg, other[i]));
+	if (a.k === "ref" && b.k === "ref" && a.mut === b.mut)
+		return { ...a, to: merge(a.to, b.to) };
+	if (a.k === "std" && b.k === "std" && a.name === b.name)
+		if (a.args.length === b.args.length)
+			return { ...a, args: both(a.args, b.args) };
+	if (a.k === "repo" && b.k === "repo" && a.decl === b.decl)
+		return { ...a, args: both(a.args, b.args) };
+	return join([a, b]);
+}
+
+const mergeAll = (types: Ty[]): Ty =>
+	types.length === 0 ? UNKNOWN : types.reduce(merge);
+
+/** The type that all of `types` agree on. */
 function join(types: Ty[]): Ty {
 	const live = types.filter((t) => t !== NEVER);
 	if (live.length === 0) return types.length > 0 ? NEVER : UNKNOWN;
@@ -271,12 +318,47 @@ const scopeOf = (walk: Walk, frame: Frame, context: Context): Scope => ({
 	locals: frame.locals,
 });
 
+/**
+ * `context.generics` and the types that the bodies around declare, which module paths do not see: an alias stands for
+ * its target, any other is not known.
+ */
+function typeNames(
+	walk: Walk,
+	frame: Frame,
+	context: Context,
+): ReadonlyMap<string, Ty> {
+	const names = new Map<string, Ty>();
+	for (let at: Frame | null = frame; at; at = at.parent)
+		for (const [name, { type }] of at.items)
+			if (type.length > 0 && !names.has(name))
+				names.set(
+					name,
+					join(type.map((item) => aliasType(walk, item, at, context))),
+				);
+	return names.size === 0
+		? context.generics
+		: new Map([...context.generics, ...names]);
+}
+
+function aliasType(walk: Walk, item: Node, frame: Frame, context: Context): Ty {
+	const known = walk.aliases.get(item.startIndex);
+	if (known) return known;
+	walk.aliases.set(item.startIndex, UNKNOWN);
+	const target =
+		item.type === "type_item" && !item.childForFieldName("type_parameters")
+			? item.childForFieldName("type")
+			: null;
+	const type = target ? written(walk, target, frame, context) : UNKNOWN;
+	walk.aliases.set(item.startIndex, type);
+	return type;
+}
+
 const written = (walk: Walk, node: Node, frame: Frame, context: Context): Ty =>
 	typeOf(
 		node,
 		scopeOf(walk, frame, context),
 		context.self,
-		context.generics,
+		typeNames(walk, frame, context),
 		walk.graph,
 	);
 
@@ -286,9 +368,29 @@ const newFrame = (parent: Frame | null, boundary = false): Frame => ({
 	vars: new Map(),
 	items: new Map(),
 	uses: new Set(),
-	glob: false,
+	globs: [],
 	locals: parent?.locals ?? [],
 });
+
+/** Whether a line has a `cfg` of its own, so that it may not be there. */
+const isGated = (walk: Walk, node: Node, context: Context): boolean =>
+	attributesOf(node).some((attribute) => {
+		const text = textOf(walk, attribute);
+		return /^cfg\s*\(/u.test(text) && !context.conditions.has(text);
+	});
+
+/** Binds through `bind` something that may or may not take the place of what the names were before. */
+function bindGated(frame: Frame, bind: (into: Frame) => void): void {
+	const into = newFrame(frame);
+	bind(into);
+	for (const [name, type] of into.vars) {
+		const before = lookupName(frame, name, "value");
+		frame.vars.set(
+			name,
+			before?.k === "variable" ? thaw(join([before.type, type])) : type,
+		);
+	}
+}
 
 type Named =
 	| { k: "variable"; type: Ty }
@@ -299,17 +401,20 @@ type Named =
 /** What a name means inside the function, as a value or as the head of a path. */
 function lookupName(frame: Frame, name: string, ns: "value" | "type"): Named {
 	let outside = false;
-	let glob = false;
+	const globs: Frame["globs"] = [];
 	for (let at: Frame | null = frame; at; at = at.parent) {
 		if (ns === "value" && !outside) {
 			const type = at.vars.get(name);
-			// A glob of an inner block ranks above the variable.
-			if (type) return glob ? { k: "doubt" } : { k: "variable", type };
+			// A glob of an inner block ranks above the variable. None brings `self`.
+			if (type)
+				return name !== "self" && globs.some((brings) => brings(name))
+					? { k: "doubt" }
+					: { k: "variable", type };
 		}
 		const item = at.items.get(name);
-		if (item?.[ns]) return { k: "item", item };
+		if (item && item[ns].length > 0) return { k: "item", item };
 		if (at.uses.has(name)) return null;
-		glob ||= at.glob;
+		globs.push(...at.globs);
 		outside ||= at.boundary;
 	}
 	return null;
@@ -407,6 +512,89 @@ function made(walk: Walk, constructor: Decl, args: Ty[] = []): Ty {
 }
 
 /** The type of a field, or null when the struct or variant has no such field that the call can see. */
+const byKey = new WeakMap<FileDecls, Map<string, Decl[]>>();
+
+/** `decl` and the other declarations that `cfg` may pick in its place. */
+function variantDecls(walk: Walk, decl: Decl): Decl[] {
+	const file = walk.graph.files.get(decl.file)!;
+	let map = byKey.get(file);
+	if (!map) {
+		map = new Map();
+		for (const d of file.decls) {
+			const key = `${d.kind} ${d.key}`;
+			const list = map.get(key);
+			if (list) list.push(d);
+			else map.set(key, [d]);
+		}
+		byKey.set(file, map);
+	}
+	return map.get(`${decl.kind} ${decl.key}`) ?? [decl];
+}
+
+type Field = { type: Node; visibility: Decl["visibility"] };
+
+/** The fields that may be the one called `field`: several when `cfg` picks between them. */
+function fieldsNamed(walk: Walk, owner: Decl, field: string | number): Field[] {
+	const { source } = walk.graph.files.get(owner.file)!;
+	const body = owner.node.childForFieldName("body");
+	const found: Field[] = [];
+	if (body?.type === "field_declaration_list") {
+		for (const child of childrenOf(body)) {
+			const name = child.childForFieldName("name");
+			const type = child.childForFieldName("type");
+			if (!name || !type) continue;
+			const text = source.slice(name.startIndex, name.endIndex);
+			if (text.replace(/^r#/u, "") === String(field))
+				found.push({ type, ...readVisibility(child, source) });
+		}
+	} else if (
+		body?.type === "ordered_field_declaration_list" &&
+		typeof field === "number"
+	) {
+		// A field under `cfg` moves the ones behind it, so each has a range of positions.
+		let surely = 0;
+		let maybe = 0;
+		let gated = false;
+		let modifier: Node | null = null;
+		for (const child of childrenOf(body)) {
+			if (child.type === "attribute_item")
+				gated ||= /^#\s*\[\s*cfg\s*\(/u.test(
+					source.slice(child.startIndex, child.endIndex),
+				);
+			else if (child.type === "visibility_modifier") modifier = child;
+			else {
+				if (field >= surely && field <= maybe)
+					found.push({
+						type: child,
+						visibility: modifier
+							? readVisibility(modifier, source).visibility
+							: ["self"],
+					});
+				maybe++;
+				if (!gated) surely++;
+				gated = false;
+				modifier = null;
+			}
+		}
+	}
+	return found;
+}
+
+/** How many positional fields a constructor has; NaN when `cfg` decides it. */
+function fieldCount(walk: Walk, constructor: Decl): number {
+	const body = childrenOf(constructor.node.childForFieldName("body"));
+	const gated = body.some(
+		(c) =>
+			c.type === "attribute_item" &&
+			/^#\s*\[\s*cfg\s*\(/u.test(textOf(walk, c)),
+	);
+	const fields = body.filter(
+		(c) => !["attribute_item", "visibility_modifier"].includes(c.type),
+	);
+	return gated ? NaN : fields.length;
+}
+
+/** The type of a field, or null when the struct or variant has no such field that the call can see. */
 function fieldOf(
 	walk: Walk,
 	owner: Decl,
@@ -414,63 +602,41 @@ function fieldOf(
 	args: Ty[],
 	scope: Scope,
 ): Ty | null {
-	const file = walk.graph.files.get(owner.file)!;
-	const body = owner.node.childForFieldName("body");
-	let type: Node | null = null;
-	let visibility: Decl["visibility"] = "pub";
-	if (body?.type === "field_declaration_list") {
-		for (const child of childrenOf(body)) {
-			const name = child.childForFieldName("name");
-			if (!name) continue;
-			const text = file.source.slice(name.startIndex, name.endIndex);
-			if (text.replace(/^r#/u, "") !== String(field)) continue;
-			type = child.childForFieldName("type");
-			visibility = readVisibility(child, file.source).visibility;
-			break;
-		}
-	} else if (body?.type === "ordered_field_declaration_list") {
-		let position = 0;
-		let modifier: Node | null = null;
-		for (const child of childrenOf(body)) {
-			if (child.type === "attribute_item") continue;
-			if (child.type === "visibility_modifier") {
-				modifier = child;
-				continue;
-			}
-			if (position++ === field) {
-				type = child;
-				visibility = modifier
-					? readVisibility(modifier, file.source).visibility
-					: ["self"];
-				break;
-			}
-			modifier = null;
-		}
+	const types: Ty[] = [];
+	let without = false;
+	for (const decl of variantDecls(walk, owner)) {
+		const file = walk.graph.files.get(decl.file)!;
+		const fields = fieldsNamed(walk, decl, field).filter(
+			({ visibility }) =>
+				// The fields of a variant are as visible as its enum.
+				decl.kind === "enum_member" ||
+				canSee(walk.graph, scope, {
+					file: decl.file,
+					modPath: decl.modPath,
+					visibility,
+				}),
+		);
+		without ||= fields.length === 0;
+		if (fields.length === 0) continue;
+		const self = made(walk, decl, args);
+		const names = parameterNames(
+			file,
+			typeDeclOf(walk, decl).node.childForFieldName("type_parameters"),
+		);
+		const generics = new Map(names.map((n, i) => [n, args[i] ?? UNKNOWN]));
+		for (const { type } of fields)
+			types.push(
+				typeOf(
+					type,
+					{ file: decl.file, modPath: decl.modPath, locals: [] },
+					self,
+					generics,
+					walk.graph,
+				),
+			);
 	}
-	if (!type) return null;
-	// The fields of a variant are as visible as its enum.
-	if (
-		owner.kind !== "enum_member" &&
-		!canSee(walk.graph, scope, {
-			file: owner.file,
-			modPath: owner.modPath,
-			visibility,
-		})
-	)
-		return null;
-	const self = made(walk, owner, args);
-	const names = parameterNames(
-		file,
-		typeDeclOf(walk, owner).node.childForFieldName("type_parameters"),
-	);
-	const generics = new Map(names.map((n, i) => [n, args[i] ?? UNKNOWN]));
-	return typeOf(
-		type,
-		{ file: owner.file, modPath: owner.modPath, locals: [] },
-		self,
-		generics,
-		walk.graph,
-	);
+	if (types.length === 0) return null;
+	return without ? UNKNOWN : join(types);
 }
 
 function fieldAccess(
@@ -495,18 +661,51 @@ function fieldAccess(
 
 const impls = new WeakMap<FileDecls, Map<number, ImplDecl>>();
 
-/** The `impl` around a method. */
+/** The `impl` around a method or associated item. */
 function implOf(walk: Walk, decl: Decl): ImplDecl | undefined {
 	const file = walk.graph.files.get(decl.file)!;
-	let byMethod = impls.get(file);
-	if (!byMethod) {
-		byMethod = new Map();
+	let byMember = impls.get(file);
+	if (!byMember) {
+		byMember = new Map();
 		for (const impl of file.impls)
-			for (const method of impl.methods)
-				byMethod.set(method.node.startIndex, impl);
-		impls.set(file, byMethod);
+			for (const member of impl.members)
+				byMember.set(member.node.startIndex, impl);
+		impls.set(file, byMember);
 	}
-	return byMethod.get(decl.node.startIndex);
+	return byMember.get(decl.node.startIndex);
+}
+
+/** What `Self` and the generic names stand for in the `impl` around `decl`, given the type it was found on. */
+function implNames(
+	walk: Walk,
+	decl: Decl,
+	owner: Ty | null,
+): { scope: Scope; self: Ty; generics: Map<string, Ty> } {
+	const file = walk.graph.files.get(decl.file)!;
+	const impl = implOf(walk, decl);
+	const scope = { file: decl.file, modPath: decl.modPath, locals: [] };
+	if (!impl) return { scope, self: UNKNOWN, generics: new Map() };
+	const names = parameterNames(file, impl.generics);
+	const markers = new Map(names.map((n) => [n, parameterType(n)]));
+	const pattern = typeOf(impl.type, scope, UNKNOWN, markers, walk.graph);
+	const bound = owner ? bindings(pattern, peel(owner)) : new Map();
+	const generics = new Map(names.map((n) => [n, bound.get(n) ?? UNKNOWN]));
+	const self = typeOf(impl.type, scope, UNKNOWN, generics, walk.graph);
+	return { scope, self, generics };
+}
+
+const isAsync = (node: Node): boolean =>
+	childrenOf(node).some(
+		(child) =>
+			child.type === "function_modifiers" &&
+			child.children.some((c) => c?.type === "async"),
+	);
+
+/** What a function gives back, its return type read by `read`. */
+function declaredResult(node: Node, read: (type: Node) => Ty): Ty {
+	const type = node.childForFieldName("return_type");
+	const result = !type ? UNIT : type.type === "never_type" ? NEVER : read(type);
+	return isAsync(node) ? std("Future", result) : result;
 }
 
 /** The result of a call to a repo function. `owner`: the type that the method or function was found on. */
@@ -521,31 +720,15 @@ function returnType(
 		decl.node.type !== "function_signature_item"
 	)
 		return UNKNOWN;
+	if (decl.kind === "method" && !implOf(walk, decl)) return UNKNOWN;
+	const { scope, self, generics } = implNames(walk, decl, owner);
 	const file = walk.graph.files.get(decl.file)!;
-	const impl = implOf(walk, decl);
-	if (decl.kind === "method" && !impl) return UNKNOWN;
-	const scope = { file: decl.file, modPath: decl.modPath, locals: [] };
-	let generics = new Map<string, Ty>();
-	let self = UNKNOWN;
-	if (impl) {
-		const names = parameterNames(file, impl.generics);
-		const markers = new Map(names.map((n) => [n, parameterType(n)]));
-		const pattern = typeOf(impl.type, scope, UNKNOWN, markers, walk.graph);
-		const bound = owner ? bindings(pattern, peel(owner)) : new Map();
-		generics = new Map(names.map((n) => [n, bound.get(n) ?? UNKNOWN]));
-		self = typeOf(impl.type, scope, UNKNOWN, generics, walk.graph);
-	}
 	parameterNames(file, decl.node.childForFieldName("type_parameters")).forEach(
 		(name, i) => generics.set(name, explicit[i] ?? UNKNOWN),
 	);
-	const node = decl.node.childForFieldName("return_type");
-	const result = node ? typeOf(node, scope, self, generics, walk.graph) : UNIT;
-	const isAsync = childrenOf(decl.node).some(
-		(child) =>
-			child.type === "function_modifiers" &&
-			child.children.some((c) => c?.type === "async"),
+	return declaredResult(decl.node, (type) =>
+		typeOf(type, scope, self, generics, walk.graph),
 	);
-	return isAsync ? std("Future", result) : result;
 }
 
 const resultOfAll = (
@@ -581,15 +764,14 @@ function constructorOf(
 	const [head, ...rest] = segments;
 	if (head === "Self") {
 		if (context.self.k !== "repo") return null;
-		if (rest.length === 0) return { decl: context.self.decl };
-		const found = resolve(
-			walk,
-			[context.self.decl.name, ...rest],
-			"value",
-			frame,
-			context,
-		);
-		return found.kind === "decls" ? { decl: found.decls[0] } : null;
+		const self = context.self.decl;
+		if (rest.length === 0) return { decl: self };
+		// Under the type of the `impl`, whose name may mean something else here.
+		const key = `${self.key}.${rest.join(".")}`;
+		const variant = walk.graph.files
+			.get(self.file)!
+			.decls.find((d) => d.kind === "enum_member" && d.key === key);
+		return variant ? { decl: variant } : null;
 	}
 	if (lookupName(frame, head, "type")) return null;
 	for (const ns of ["value", "type"] as const) {
@@ -653,7 +835,8 @@ function bindPattern(
 	const value = settled(type);
 	const inner = (child: Node, t: Ty) =>
 		bindPattern(walk, child, t, false, frame, context);
-	const bindName = (name: Node, t: Ty) => frame.vars.set(nameOf(walk, name), t);
+	const bindName = (name: Node, t: Ty) =>
+		frame.vars.set(nameOf(walk, name), thaw(t));
 	const scope = scopeOf(walk, frame, context);
 	switch (node.type) {
 		case "identifier":
@@ -737,10 +920,7 @@ function bindPattern(
 			);
 			const count =
 				constructor && "decl" in constructor
-					? childrenOf(constructor.decl.node.childForFieldName("body")).filter(
-							(c) =>
-								!["attribute_item", "visibility_modifier"].includes(c.type),
-						).length
+					? fieldCount(walk, constructor.decl)
 					: 1;
 			bindList(items, (i, fromEnd) =>
 				partOf(walk, constructor, fromEnd ? count - i : i, value, scope),
@@ -967,6 +1147,28 @@ function literal(walk: Walk, node: Node): Ty {
 	}
 }
 
+/** The type of `Self::NAME`, looked up where the type itself is declared. */
+function selfConstant(walk: Walk, segments: string[], context: Context): Ty {
+	if (context.self.k !== "repo" || segments.length !== 2) return UNKNOWN;
+	const { decl: self } = context.self;
+	const found = resolvePath(
+		walk.graph,
+		{ file: self.file, modPath: self.modPath, locals: [] },
+		[self.name, segments[1]],
+		"value",
+	);
+	if (found.kind !== "decls") return UNKNOWN;
+	return join(
+		found.decls.map((decl) => {
+			const type =
+				decl.kind === "variable" && decl.node.childForFieldName("type");
+			if (!type) return UNKNOWN;
+			const names = implNames(walk, decl, context.self);
+			return typeOf(type, names.scope, names.self, names.generics, walk.graph);
+		}),
+	);
+}
+
 /** A name or path used as a value. */
 function pathValue(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 	const segments = segmentsOf(walk, node);
@@ -977,7 +1179,7 @@ function pathValue(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 		const constructor = constructorOf(walk, node, frame, context);
 		return constructor && "decl" in constructor
 			? made(walk, constructor.decl)
-			: UNKNOWN;
+			: selfConstant(walk, segments, context);
 	}
 	const named = lookupName(
 		frame,
@@ -988,31 +1190,27 @@ function pathValue(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 		if (segments.length > 1) return UNKNOWN;
 		if (named.k === "variable") return named.type;
 		if (named.k !== "item") return UNKNOWN;
-		const item = named.item.value!;
-		const type = item.childForFieldName("type");
-		return ["const_item", "static_item"].includes(item.type) && type
-			? written(walk, type, frame, context)
-			: UNKNOWN;
+		return join(
+			named.item.value.map((item) => {
+				const type = item.childForFieldName("type");
+				return ["const_item", "static_item"].includes(item.type) && type
+					? written(walk, type, frame, context)
+					: UNKNOWN;
+			}),
+		);
 	}
 	const found = resolve(walk, segments, "value", frame, context);
 	if (found.kind === "outside")
 		return found.path.at(-1) === "None" && STD_CRATES.has(found.path[0])
-			? std("Option", UNKNOWN)
+			? std("Option", FREE)
 			: UNKNOWN;
 	if (found.kind !== "decls") return UNKNOWN;
 	return join(
 		found.decls.map((decl) => {
 			if (decl.kind === "variable") {
 				const type = decl.node.childForFieldName("type");
-				return type
-					? typeOf(
-							type,
-							{ file: decl.file, modPath: decl.modPath, locals: [] },
-							UNKNOWN,
-							new Map(),
-							walk.graph,
-						)
-					: UNKNOWN;
+				const { scope, self, generics } = implNames(walk, decl, null);
+				return type ? typeOf(type, scope, self, generics, walk.graph) : UNKNOWN;
 			}
 			// A name alone is a value only for a unit struct or a unit variant; with fields it is a function.
 			const isUnit =
@@ -1061,7 +1259,7 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			if (length) expression(walk, length, frame, context);
 			return std(
 				followsMacro(walk, node, "vec") ? "Vec" : "array",
-				settled(join(types)),
+				items.length === 0 ? FREE : settled(mergeAll(types)),
 			);
 		}
 		case "struct_expression":
@@ -1144,8 +1342,6 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			condition(walk, node, frame, context);
 			return BOOL;
 		case "macro_invocation":
-			hideByMacro(walk, node, frame);
-			return UNKNOWN;
 		case "generic_function":
 		case "metavariable":
 			return UNKNOWN;
@@ -1156,11 +1352,60 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 	}
 }
 
-/** A macro may bind the names that it is given, so what they were before no longer holds. */
+/**
+ * A macro that is a statement may bind a name that stands in its arguments where a pattern can stand, so for the rest of
+ * the block what the name was before no longer holds. Hygiene keeps every other name.
+ */
 function hideByMacro(walk: Walk, node: Node, frame: Frame): void {
-	for (const name of textOf(walk, node).match(/\w+/gu) ?? []) {
-		const named = lookupName(frame, name, "value");
-		if (named?.k === "variable") frame.vars.set(name, UNKNOWN);
+	const tree = childrenOf(node).find((c) => c.type === "token_tree");
+	if (!tree) return;
+	const tokens = lexRust(textOf(walk, tree)).map((token) => token.text);
+	tokens.forEach((token, i) => {
+		const [before, after] = [tokens[i - 1], tokens[i + 1]];
+		const isPattern =
+			BEFORE_PATTERN.has(before) ||
+			AFTER_PATTERN.has(after) ||
+			(SEPARATORS.has(before) && SEPARATORS.has(after));
+		// A receiver, a callee and the start of a path are not patterns, and neither is a field.
+		const used = before === "." || [".", "(", "::"].includes(after);
+		if (!isPattern || used || token === "self") return;
+		const named = lookupName(frame, token, "value");
+		if (named?.k === "variable") frame.vars.set(token, UNKNOWN);
+	});
+}
+
+/** Tells the closures in `node` what type is written where they stand. */
+function expect(walk: Walk, node: Node | null, type: Ty): void {
+	if (!node || type.k === "unknown") return;
+	switch (node.type) {
+		case "closure_expression":
+			walk.expected.set(node.startIndex, type);
+			return;
+		case "reference_expression":
+			expect(walk, node.childForFieldName("value"), peel(type));
+			return;
+		case "tuple_expression": {
+			const { k, args } = type as { k: Ty["k"]; args?: Ty[] };
+			if (k === "std")
+				childrenOf(node).forEach((c, i) =>
+					expect(walk, c, args![i] ?? UNKNOWN),
+				);
+			return;
+		}
+		case "array_expression":
+			for (const child of childrenOf(node))
+				expect(walk, child, argOf(peel(type)));
+			return;
+		case "call_expression": {
+			const callee = node.childForFieldName("function");
+			const [inner] = childrenOf(node.childForFieldName("arguments"));
+			if (callee && inner && HANDS_ON.has(textOf(walk, callee)))
+				expect(
+					walk,
+					inner,
+					type.k === "std" && type.name === "Option" ? argOf(type) : type,
+				);
+		}
 	}
 }
 
@@ -1171,11 +1416,25 @@ function structLiteral(
 	context: Context,
 ): Ty {
 	const path = node.childForFieldName("name");
+	const constructor = path && constructorOf(walk, path, frame, context);
 	for (const field of childrenOf(node.childForFieldName("body"))) {
 		const value =
 			field.type === "field_initializer"
 				? field.childForFieldName("value")
 				: childrenOf(field)[0];
+		const name = field.childForFieldName("field");
+		if (name && value && constructor && "decl" in constructor)
+			expect(
+				walk,
+				value,
+				fieldOf(
+					walk,
+					constructor.decl,
+					nameOf(walk, name),
+					[],
+					scopeOf(walk, frame, context),
+				) ?? UNKNOWN,
+			);
 		expression(walk, value, frame, context);
 	}
 	if (!path) return UNKNOWN;
@@ -1185,7 +1444,6 @@ function structLiteral(
 			: path;
 	const name = scoped.childForFieldName("name") ?? scoped;
 	const segments = segmentsOf(walk, path);
-	const constructor = constructorOf(walk, path, frame, context);
 	let outcome: Outcome;
 	if (constructor && "decl" in constructor) {
 		outcome = {
@@ -1228,12 +1486,14 @@ function structLiteral(
 
 type Target = {
 	outcome: Outcome;
+	takes: () => Ty[]; // what is written for the arguments
 	type: (args: Ty[]) => Ty;
 	kind: CallEdge["kind"];
 };
 
 const unprovedTarget = (name: string): Target => ({
 	outcome: { kind: "unproved", name },
+	takes: () => [],
 	type: () => UNKNOWN,
 	kind: "call",
 });
@@ -1255,13 +1515,15 @@ function resolved(
 		return {
 			outcome: { kind: "outside" },
 			kind: /^[A-Z]/u.test(last) ? "new" : "call",
+			takes: () => [],
 			type: ([arg = UNKNOWN]) => {
-				if (found.path.join("::") === "std::process::exit") return NEVER;
-				if (!STD_CRATES.has(found.path[0]) || !wrap) return UNKNOWN;
+				if (!STD_CRATES.has(found.path[0])) return UNKNOWN;
+				if (DIVERGING.has(found.path.slice(-2).join("::"))) return NEVER;
+				if (!wrap) return UNKNOWN;
 				if (wrap === "Some") return std("Option", arg);
 				return wrap === "Ok"
-					? std("Result", arg, UNKNOWN)
-					: std("Result", UNKNOWN, arg);
+					? std("Result", arg, FREE)
+					: std("Result", FREE, arg);
 			},
 		};
 	}
@@ -1279,14 +1541,137 @@ function resolved(
 		return {
 			outcome: link,
 			kind: "call",
+			takes: () => parametersOfAll(walk, decls, null, false),
 			type: () => resultOfAll(walk, decls, null, explicit),
 		};
 	if (first.kind === "struct" || first.kind === "enum_member")
-		return { outcome: link, kind: "new", type: () => made(walk, first) };
+		return {
+			outcome: link,
+			kind: "new",
+			takes: () => {
+				const count = fieldCount(walk, first);
+				const scope = scopeOf(walk, frame, context);
+				return Array.from(
+					{ length: count || 0 },
+					(_, i) => fieldOf(walk, first, i, [], scope) ?? UNKNOWN,
+				);
+			},
+			type: () => made(walk, first),
+		};
 	// A `const` or `static` holds a function.
 	return first.kind === "variable"
-		? { outcome: { kind: "local" }, type: () => UNKNOWN, kind: "call" }
+		? {
+				outcome: { kind: "local" },
+				kind: "call",
+				takes: () => [],
+				type: () => UNKNOWN,
+			}
 		: unproved();
+}
+
+/** The `Fn` signature that a parameter or one of its bounds writes, as a function type. */
+function signatureOf(node: Node): Node | null {
+	switch (node.type) {
+		case "function_type":
+			return node.childForFieldName("trait") ? node : null;
+		case "reference_type":
+		case "higher_ranked_trait_bound": {
+			const inner = node.childForFieldName("type");
+			return inner && signatureOf(inner);
+		}
+		case "abstract_type":
+		case "dynamic_type": {
+			const inner = node.childForFieldName("trait");
+			return inner && signatureOf(inner);
+		}
+		case "generic_type": {
+			const [inner] = childrenOf(node.childForFieldName("type_arguments"));
+			return inner?.type === "dynamic_type" || inner?.type === "bounded_type"
+				? signatureOf(inner)
+				: null;
+		}
+		case "bounded_type": {
+			const [inner] = childrenOf(node);
+			return inner ? signatureOf(inner) : null;
+		}
+		default:
+			return null;
+	}
+}
+
+/** The bounds of the generic parameter `name` of a function, inline and after `where`. */
+function boundsOf(walk: Walk, decl: Decl, name: string): Node[] {
+	const { source } = walk.graph.files.get(decl.file)!;
+	const text = (node: Node | null) =>
+		node ? source.slice(node.startIndex, node.endIndex) : "";
+	return [
+		...childrenOf(decl.node.childForFieldName("type_parameters")).filter(
+			(p) => text(p.childForFieldName("name")) === name,
+		),
+		...childrenOf(decl.node)
+			.filter((c) => c.type === "where_clause")
+			.flatMap(childrenOf)
+			.filter((p) => text(p.childForFieldName("left")) === name),
+	].flatMap((bounded) => childrenOf(bounded.childForFieldName("bounds")));
+}
+
+/**
+ * The types that a function writes for its parameters. A generic of its own is not known here, because the call decides
+ * it. `withSelf`: `self` is passed outside the argument list, so it has no place.
+ */
+function parameterTypes(
+	walk: Walk,
+	decl: Decl,
+	owner: Ty | null,
+	method: boolean,
+): Ty[] {
+	const { scope, self, generics } = implNames(walk, decl, owner);
+	const file = walk.graph.files.get(decl.file)!;
+	const own = parameterNames(
+		file,
+		decl.node.childForFieldName("type_parameters"),
+	);
+	for (const name of own) generics.set(name, UNKNOWN);
+	const read = (node: Node) => typeOf(node, scope, self, generics, walk.graph);
+	const types: Ty[] = [];
+	for (const parameter of childrenOf(
+		decl.node.childForFieldName("parameters"),
+	)) {
+		if (parameter.type === "self_parameter") {
+			if (!method) types.push(UNKNOWN);
+			continue;
+		}
+		const type =
+			parameter.type === "parameter"
+				? parameter.childForFieldName("type")
+				: null;
+		if (!type) continue;
+		const name = file.source.slice(type.startIndex, type.endIndex);
+		const signature = own.includes(name)
+			? boundsOf(walk, decl, name).map(signatureOf).find(Boolean)
+			: signatureOf(type);
+		if (!signature) types.push(read(type));
+		else {
+			const inputs = childrenOf(
+				signature.childForFieldName("parameters"),
+			).filter((c) => c.type !== "attribute_item");
+			const output = signature.childForFieldName("return_type");
+			types.push(std("fn", ...inputs.map(read), output ? read(output) : UNIT));
+		}
+	}
+	return types;
+}
+
+function parametersOfAll(
+	walk: Walk,
+	decls: Decl[],
+	owner: Ty | null,
+	method: boolean,
+): Ty[] {
+	const all = decls.map((d) => parameterTypes(walk, d, owner, method));
+	return (all[0] ?? []).map((_, i) =>
+		join(all.map((list) => list[i] ?? UNKNOWN)),
+	);
 }
 
 /** What the result of a call to a function on a std or repo type is. */
@@ -1302,11 +1687,30 @@ function functionResult(
 	if (outcome.kind === "linked")
 		return resultOfAll(walk, outcome.candidates, found.owner, explicit);
 	if (outcome.kind !== "outside") return UNKNOWN;
+	const [first] = args;
+	if (name === "clone" && args.length === 1 && first.k === "ref") {
+		const to = first.to;
+		const same =
+			(type.k === "repo" && to.k === "repo" && to.decl === type.decl) ||
+			(type.k === "std" && to.k === "std" && to.name === type.name);
+		return same ? to : UNKNOWN;
+	}
 	if (type.k === "repo") return name === "default" ? type : UNKNOWN;
 	if (type.k !== "std") return UNKNOWN;
 	if (WRAPPERS.has(type.name) && name === "new")
-		return std(type.name, args[0] ?? UNKNOWN);
-	return BUILDERS.has(type.name) && BUILDS.has(name) ? type : UNKNOWN;
+		return std(type.name, first ?? UNKNOWN);
+	if (!BUILDERS.has(type.name) || !BUILDS.has(name)) return UNKNOWN;
+	// What goes into a new collection is for what happens to it later to show.
+	const slots = type.name.endsWith("Map")
+		? 2
+		: COLLECTIONS.has(type.name)
+			? 1
+			: 0;
+	return slots > 0 &&
+		name !== "from" &&
+		type.args.every((a) => a.k === "unknown")
+		? std(type.name, ...Array<Ty>(slots).fill(FREE))
+		: type;
 }
 
 /** What a call of a name or path calls. */
@@ -1330,14 +1734,25 @@ function pathCall(
 			context.conditions,
 			trait,
 		);
+		const { outcome } = found;
 		return {
-			outcome: found.outcome,
+			outcome,
 			kind: "call",
+			takes: () =>
+				outcome.kind === "linked"
+					? parametersOfAll(walk, outcome.candidates, found.owner, false)
+					: [],
 			type: (args) => functionResult(walk, found, type, name, explicit, args),
 		};
 	};
 	const namedPrefix = () =>
-		namedType(prefix!, scope, context.self, context.generics, walk.graph);
+		namedType(
+			prefix!,
+			scope,
+			context.self,
+			typeNames(walk, frame, context),
+			walk.graph,
+		);
 
 	if (prefix?.type === "bracketed_type") {
 		const [inner] = childrenOf(prefix);
@@ -1352,13 +1767,29 @@ function pathCall(
 		const named = lookupName(frame, head, "value");
 		if (named) {
 			if (named.k === "doubt") return unprovedTarget(name);
-			const result =
+			const signature =
 				named.k === "variable" &&
 				named.type.k === "std" &&
 				named.type.name === "fn"
-					? named.type.args.at(-1)!
-					: UNKNOWN;
-			return { outcome: { kind: "local" }, kind: "call", type: () => result };
+					? named.type.args
+					: [];
+			const declared =
+				named.k === "item"
+					? named.item.value.filter((n) => n.type === "function_item")
+					: [];
+			return {
+				outcome: { kind: "local" },
+				kind: "call",
+				takes: () => signature.slice(0, -1),
+				type: () =>
+					declared.length === 0
+						? (signature.at(-1) ?? UNKNOWN)
+						: join(
+								declared.map((fn) =>
+									declaredResult(fn, (t) => written(walk, t, frame, context)),
+								),
+							),
+			};
 		}
 		if (head === "Self")
 			return context.self.k === "repo"
@@ -1370,6 +1801,7 @@ function pathCall(
 							traitDispatch: false,
 						},
 						kind: "new",
+						takes: () => [],
 						type: () => context.self,
 					}
 				: unprovedTarget(name);
@@ -1399,8 +1831,16 @@ function pathCall(
 			: unprovedTarget(name);
 	}
 	// What a body declares, module paths do not see.
-	if (context.generics.has(head) || lookupName(frame, head, "type")) {
-		return unprovedTarget(name);
+	if (context.generics.has(head)) return unprovedTarget(name);
+	const local = lookupName(frame, head, "type");
+	if (local) {
+		const alias =
+			local.k === "item" &&
+			segments.length === 2 &&
+			local.item.type.every((n) => n.type === "type_item");
+		return alias
+			? onType(typeNames(walk, frame, context).get(head) ?? UNKNOWN, null)
+			: unprovedTarget(name);
 	}
 	const found = resolve(walk, segments, "value", frame, context);
 	const whole = () => resolved(walk, found, name, explicit, frame, context);
@@ -1413,6 +1853,9 @@ function pathCall(
 	if (type.k !== "unknown") return onType(type, last);
 	const owner = resolve(walk, segments.slice(0, -1), "type", frame, context);
 	if (owner.kind === "decls") return unprovedTarget(name);
+	// A trait's method named under an owner that is not known may run as the method of an `impl`.
+	if (found.kind === "decls" && found.decls.some((d) => d.kind === "method"))
+		return unprovedTarget(name);
 	// By convention a module is lower case and a type is not.
 	if (
 		owner.kind === "outside" &&
@@ -1466,6 +1909,7 @@ function methodCall(
 		name,
 		scopeOf(walk, frame, context),
 		context.conditions,
+		context.trait,
 	);
 	const params = found.chosen.map(
 		(chosen) => stdMethod(chosen, name, UNKNOWN).params,
@@ -1476,6 +1920,11 @@ function methodCall(
 	const args = childrenOf(node.childForFieldName("arguments")).filter(
 		(c) => c.type !== "attribute_item",
 	);
+	if (found.outcome.kind === "linked") {
+		const { candidates } = found.outcome;
+		const takes = parametersOfAll(walk, candidates, found.owner, true);
+		args.forEach((arg, i) => expect(walk, arg, takes[i] ?? UNKNOWN));
+	}
 	let closureResult = UNKNOWN;
 	const types = args.map((arg) => {
 		if (arg.type !== "closure_expression")
@@ -1491,7 +1940,7 @@ function methodCall(
 			walk,
 			outcome.candidates,
 			found.owner,
-			childrenOf(turbofish).map((t) => written(walk, t, frame, context)),
+			typeArguments(walk, turbofish, frame, context),
 		);
 	if (outcome.kind !== "outside") return UNKNOWN;
 	return join(
@@ -1523,21 +1972,26 @@ function call(
 	const args = childrenOf(node.childForFieldName("arguments")).filter(
 		(c) => c.type !== "attribute_item",
 	);
-	const types = args.map((arg) =>
-		settled(expression(walk, arg, frame, context)),
-	);
+	const walkArgs = (takes: Ty[]): Ty[] =>
+		args.map((arg, i) => {
+			expect(walk, arg, takes[i] ?? UNKNOWN);
+			return settled(expression(walk, arg, frame, context));
+		});
 	if (
 		!callee ||
 		(callee.type !== "identifier" && callee.type !== "scoped_identifier")
-	)
-		return first.k === "std" && first.name === "fn"
-			? (first.args.at(-1) ?? UNKNOWN)
-			: UNKNOWN;
+	) {
+		const signature =
+			first.k === "std" && first.name === "fn" ? first.args : [];
+		walkArgs(signature.slice(0, -1));
+		return signature.at(-1) ?? UNKNOWN;
+	}
 
 	const nameNode = callee.childForFieldName("name") ?? callee;
 	const name = textOf(walk, nameNode);
 	// A listed macro, whose `!` the masking took into the name.
 	if (name.endsWith("!")) {
+		const types = walkArgs([]);
 		walk.visited.add(nameNode.startIndex);
 		const macro = name.slice(0, -1).trim();
 		if (NEVER_MACROS.has(macro)) return NEVER;
@@ -1545,13 +1999,23 @@ function call(
 		if (macro === "format") return std("String");
 		return macro === "dbg" && types.length === 1 ? types[0] : UNKNOWN;
 	}
-	const explicit = childrenOf(turbofish).map((t) =>
-		written(walk, t, frame, context),
-	);
+	const explicit = typeArguments(walk, turbofish, frame, context);
 	const target = pathCall(walk, callee, explicit, frame, context);
+	const types = walkArgs(target.takes());
 	record(walk, nameNode, node, target.kind, target.outcome, context);
 	return target.type(types);
 }
+
+/** The types written in a turbofish. A lifetime takes no place among the type parameters. */
+const typeArguments = (
+	walk: Walk,
+	turbofish: Node | null,
+	frame: Frame,
+	context: Context,
+): Ty[] =>
+	childrenOf(turbofish)
+		.filter((child) => !["lifetime", "type_binding"].includes(child.type))
+		.map((child) => written(walk, child, frame, context));
 
 // ---- blocks, branches, closures
 
@@ -1565,6 +2029,11 @@ function closure(
 ): Ty {
 	const local = newFrame(frame);
 	const parameters = positions(node.childForFieldName("parameters")!);
+	const signature = walk.expected.get(node.startIndex);
+	const expected =
+		signature?.k === "std" && signature.name === "fn"
+			? signature.args.slice(0, -1)
+			: [];
 	const types = parameters.map((parameter, i) => {
 		const annotation =
 			parameter.type === "parameter"
@@ -1574,9 +2043,13 @@ function closure(
 			parameter.type === "parameter"
 				? parameter.childForFieldName("pattern")
 				: parameter;
+		// A written signature gives the parameter exactly; a std method's table says less.
+		const exact = expected[i] ?? UNKNOWN;
 		const type = annotation
 			? written(walk, annotation, frame, context)
-			: behind(hints[i] ?? UNKNOWN);
+			: exact.k !== "unknown"
+				? exact
+				: behind(hints[i] ?? UNKNOWN);
 		if (pattern) bindPattern(walk, pattern, type, true, local, context);
 		return type;
 	});
@@ -1633,7 +2106,7 @@ function branches(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 	}
 	if (!at) return UNIT;
 	types.push(block(walk, at, frame, context));
-	return join(types);
+	return mergeAll(types);
 }
 
 function match(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
@@ -1658,27 +2131,45 @@ function match(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			expression(walk, arm.childForFieldName("value"), local, context),
 		);
 	}
-	return join(types);
+	return mergeAll(types);
 }
 
 /** The items and `use` lines of a block, which hold in all of it, also above their line. */
-function hoist(walk: Walk, statements: Node[], frame: Frame): void {
-	const add = (name: Node, item: BodyItem) => {
+function hoist(
+	walk: Walk,
+	statements: Node[],
+	frame: Frame,
+	modPath: readonly string[],
+): void {
+	const add = (name: Node, item: Partial<BodyItem>) => {
 		const key = nameOf(walk, name);
-		frame.items.set(key, { ...frame.items.get(key), ...item });
+		const known = frame.items.get(key);
+		frame.items.set(key, {
+			value: [...(known?.value ?? []), ...(item.value ?? [])],
+			type: [...(known?.type ?? []), ...(item.type ?? [])],
+		});
 	};
 	for (const node of statements) {
 		if (node.type === "use_declaration") {
 			const uses = walk.uses.get(node.startIndex) ?? [];
 			frame.locals = [...frame.locals, ...uses];
 			for (const use of uses) {
-				if (use.glob) frame.glob = true;
-				else frame.uses.add(use.alias ?? use.path.at(-1)!);
+				if (!use.glob) frame.uses.add(use.alias ?? use.path.at(-1)!);
+				else {
+					const scope = {
+						file: walk.file.file,
+						modPath,
+						locals: frame.locals,
+					};
+					frame.globs.push((name) =>
+						globMayBring(walk.graph, scope, use, name),
+					);
+				}
 			}
 			continue;
 		}
 		if (node.type === "foreign_mod_item") {
-			hoist(walk, childrenOf(node.childForFieldName("body")), frame);
+			hoist(walk, childrenOf(node.childForFieldName("body")), frame, modPath);
 			continue;
 		}
 		const name = node.childForFieldName("name");
@@ -1688,12 +2179,12 @@ function hoist(walk: Walk, statements: Node[], frame: Frame): void {
 			case "function_signature_item":
 			case "const_item":
 			case "static_item":
-				add(name, { value: node });
+				add(name, { value: [node] });
 				break;
 			case "struct_item": {
 				const body = node.childForFieldName("body");
 				const constructs = body?.type !== "field_declaration_list";
-				add(name, { type: node, ...(constructs ? { value: node } : {}) });
+				add(name, { type: [node], value: constructs ? [node] : [] });
 				break;
 			}
 			case "enum_item":
@@ -1701,7 +2192,7 @@ function hoist(walk: Walk, statements: Node[], frame: Frame): void {
 			case "trait_item":
 			case "type_item":
 			case "mod_item":
-				add(name, { type: node });
+				add(name, { type: [node] });
 		}
 	}
 }
@@ -1713,23 +2204,39 @@ function letStatement(
 	context: Context,
 ): Ty {
 	const valueNode = node.childForFieldName("value");
+	const annotation = node.childForFieldName("type");
+	const declared = annotation
+		? written(walk, annotation, frame, context)
+		: UNKNOWN;
+	expect(walk, valueNode, declared);
 	const value = valueNode
 		? expression(walk, valueNode, frame, context)
 		: UNKNOWN;
 	const alternative = node.childForFieldName("alternative");
 	if (alternative) block(walk, alternative, frame, context);
-	const annotation = node.childForFieldName("type");
-	let type = settled(value);
-	if (annotation) {
-		const declared = written(walk, annotation, frame, context);
+	let type = thaw(settled(value));
+	if (annotation)
 		// Only a `_` is taken from the value: a type that is not known may convert the value into another one.
 		type = /(^|[<([,&;\s])_($|[>)\],;\s])/u.test(textOf(walk, annotation))
 			? fill(declared, type)
 			: declared;
-	}
 	const pattern = node.childForFieldName("pattern");
 	if (pattern) bindPattern(walk, pattern, type, true, frame, context);
 	return value === NEVER ? NEVER : UNIT;
+}
+
+function blockValue(
+	tails: readonly { type: Ty; isValue: boolean; gated: boolean }[],
+): Ty {
+	const values: Ty[] = [];
+	for (let i = tails.length - 1; i >= 0; i--) {
+		const { type, isValue, gated } = tails[i];
+		if (values.length > 0 && !isValue) break;
+		values.push(isValue ? type : UNIT);
+		if (!gated) break;
+	}
+	if (values.length === 0) return UNIT;
+	return values.length === 1 ? values[0] : thaw(join(values));
 }
 
 /** A block, with its own frame. */
@@ -1743,23 +2250,37 @@ function block(
 	if (node.type !== "block") return expression(walk, node, parent, context);
 	const frame = newFrame(parent);
 	const statements = childrenOf(node);
-	hoist(walk, statements, frame);
-	let result = UNIT;
+	hoist(walk, statements, frame, context.modPath);
+	// What may give the block its value: the last statement, and before one under `cfg` the one that may take its place.
+	const tails: { type: Ty; isValue: boolean; gated: boolean }[] = [];
 	let diverges = false;
 	let labeled = false;
-	for (const [i, statement] of statements.entries()) {
+	for (const statement of statements) {
 		let type = UNIT;
 		let isValue = false;
+		const gated = isGated(walk, statement, context);
 		switch (statement.type) {
 			case "label":
 				labeled = true;
 				continue;
 			case "let_declaration":
-				type = letStatement(walk, statement, frame, context);
+				if (gated)
+					bindGated(frame, (into) =>
+						letStatement(walk, statement, into, context),
+					);
+				else type = letStatement(walk, statement, frame, context);
 				break;
-			case "expression_statement":
-				type = expression(walk, childrenOf(statement)[0], frame, context);
+			case "expression_statement": {
+				const [inner] = childrenOf(statement);
+				type = expression(walk, inner, frame, context);
 				isValue = walk.file.source[statement.endIndex - 1] !== ";";
+				if (inner?.type === "macro_invocation") hideByMacro(walk, inner, frame);
+				break;
+			}
+			case "macro_invocation":
+				hideByMacro(walk, statement, frame);
+				isValue = true;
+				type = UNKNOWN;
 				break;
 			case "empty_statement":
 			case "attribute_item":
@@ -1786,9 +2307,10 @@ function block(
 				type = expression(walk, statement, frame, context);
 				isValue = true;
 		}
-		diverges ||= type === NEVER;
-		if (isValue && i === statements.length - 1) result = type;
+		diverges ||= !gated && type === NEVER;
+		tails.push({ type, isValue, gated });
 	}
+	let result = blockValue(tails);
 	if (diverges) result = result === UNIT ? NEVER : result;
 	// A `break` to the label of the block gives it another value.
 	if (labeled && /\bbreak\s*'/u.test(textOf(walk, node))) return UNKNOWN;
@@ -1860,8 +2382,12 @@ function fn(walk: Walk, node: Node, around: Frame, context: Context): void {
 		const annotation = parameter.childForFieldName("type");
 		if (!pattern || !annotation) continue;
 		const type = written(walk, annotation, frame, inner);
-		if (pattern.type === "self") frame.vars.set("self", type);
-		else bindPattern(walk, pattern, type, true, frame, inner);
+		const bind = (into: Frame) => {
+			if (pattern.type === "self") into.vars.set("self", type);
+			else bindPattern(walk, pattern, type, true, into, inner);
+		};
+		if (isGated(walk, parameter, inner)) bindGated(frame, bind);
+		else bind(frame);
 	}
 	block(walk, body, frame, inner);
 }
@@ -1877,12 +2403,19 @@ function members(
 	const scope = scopeOf(walk, around, context);
 	let self: Ty;
 	let generics: Map<string, Ty>;
+	let around_: TraitName | null = null;
 	if (node.type === "impl_item") {
 		generics = genericsOf(walk, node, new Map(), UNKNOWN, scope);
 		const type = node.childForFieldName("type");
 		self = type ? typeOf(type, scope, UNKNOWN, generics, walk.graph) : UNKNOWN;
+		const path = node.childForFieldName("trait");
+		const segments = path && segmentsOf(walk, path);
+		const found = segments && resolvePath(walk.graph, scope, segments, "type");
+		if (found?.kind === "decls") around_ = { decl: found.decls[0] };
+		else if (found?.kind === "outside") around_ = { path: found.path };
 	} else {
 		const trait = walk.decls.get(node.startIndex);
+		if (trait) around_ = { decl: trait };
 		self = trait
 			? {
 					k: "bound",
@@ -1896,7 +2429,13 @@ function members(
 		generics = genericsOf(walk, node, new Map(), self, scope);
 	}
 	for (const member of childrenOf(node.childForFieldName("body"))) {
-		const inner = { ...context, self, generics, from: callerOf(member) };
+		const inner = {
+			...context,
+			self,
+			generics,
+			trait: around_,
+			from: callerOf(member),
+		};
 		if (member.type === "function_item") fn(walk, member, around, inner);
 		else if (member.type === "const_item")
 			expression(
@@ -1915,7 +2454,12 @@ function bodyItem(
 	frame: Frame,
 	context: Context,
 ): void {
-	const own = { ...context, self: UNKNOWN, generics: new Map<string, Ty>() };
+	const own = {
+		...context,
+		self: UNKNOWN,
+		trait: null,
+		generics: new Map<string, Ty>(),
+	};
 	switch (node.type) {
 		case "function_item":
 			fn(walk, node, frame, own);
@@ -1940,7 +2484,7 @@ function bodyItem(
 			const hidden = { ...own, poisoned: true };
 			const inner = newFrame(frame, true);
 			const statements = childrenOf(node.childForFieldName("body"));
-			hoist(walk, statements, inner);
+			hoist(walk, statements, inner, own.modPath);
 			for (const child of statements) bodyItem(walk, child, inner, hidden);
 		}
 	}
@@ -1953,6 +2497,7 @@ function items(walk: Walk, nodes: Node[], modPath: readonly string[]): void {
 			from: walk.decls.get(node.startIndex) ?? null,
 			modPath,
 			self: UNKNOWN,
+			trait: null,
 			generics: new Map(),
 			conditions: new Set(conditionsOf(node, walk.file.source)),
 			poisoned: false,
@@ -2012,6 +2557,8 @@ export function trackFile(
 		calls: [],
 		decls: new Map(file.decls.map((d) => [d.node.startIndex, d])),
 		uses: new Map(),
+		aliases: new Map(),
+		expected: new Map(),
 	};
 	for (const use of file.localUses) {
 		const list = walk.uses.get(use.node.startIndex);

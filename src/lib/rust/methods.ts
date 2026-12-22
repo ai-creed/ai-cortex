@@ -29,7 +29,13 @@ import {
 	STD_UNSTABLE,
 } from "./std-names.js";
 import { hasStdMethod, POINTERS, words } from "./std-table.js";
-import { dependencyFits, type SelfForm, type Ty, typeOf } from "./types.js";
+import {
+	dependencyFits,
+	printTy,
+	type SelfForm,
+	type Ty,
+	typeOf,
+} from "./types.js";
 
 export type Outcome =
 	// candidates: the definitions that may run, one when the source decides it
@@ -115,6 +121,7 @@ type Query = {
 	name: string;
 	scope: Scope;
 	conditions: ReadonlySet<string>;
+	around?: TraitName | null; // of the `impl` or trait around the call
 };
 
 const UNKNOWN: Ty = { k: "unknown" };
@@ -143,7 +150,7 @@ const DERIVABLE = words(
 );
 
 // The functions without `self` that a derive gives.
-const DERIVED_FUNCTIONS = words("Default.default");
+const DERIVED_FUNCTIONS = words("Default.default Clone.clone");
 
 // What a blanket implementation of std needs, by the trait that it gives.
 const BLANKET_PREMISES: [string, string | null][] = [
@@ -309,14 +316,16 @@ function addFile(index: MethodIndex, file: FileDecls): void {
 		const methods = impl.methods.map(methodOf);
 		for (const method of methods) index.methodNames.add(method.decl.name);
 		if (impl.trait) {
-			const assoc = impl.members
-				.find((m) => m.kind === "type" && m.name === "Target")
-				?.node.childForFieldName("type");
+			// `cfg` may pick between several targets, and then they have to agree.
+			const targets = impl.members
+				.filter((m) => m.kind === "type" && m.name === "Target")
+				.flatMap((m) => m.node.childForFieldName("type") ?? [])
+				.map((node) => typeOf(node, scope, target, generics, graph));
+			const agreed = new Set(targets.map(printTy)).size === 1;
 			index.traitImpls.push({
 				...traitRef(graph, file, impl),
-				derefTarget: assoc
-					? typeOf(assoc, scope, target, generics, graph)
-					: null,
+				derefTarget:
+					targets.length === 0 ? null : agreed ? targets[0] : UNKNOWN,
 				target,
 				bounded: hasBounds(impl),
 				conditions: conditionsOf(impl.type.parent!, file.source),
@@ -447,8 +456,21 @@ function fit(pattern: Ty, actual: Ty): Fit {
 const scopeOf = (scope: Scope): string =>
 	`${scope.file}\0${scope.modPath.join(".")}\0${scope.locals.map((u) => u.node.startIndex)}`;
 
+/** Whether two names stand for the same trait of the repo or of std. */
+function isSameTrait(a: TraitName, b: TraitName): boolean {
+	if ("decl" in a) return "decl" in b && a.decl.key === b.decl.key;
+	return (
+		"path" in b &&
+		STD_CRATES.has(a.path[0]) &&
+		STD_CRATES.has(b.path[0]) &&
+		a.path.slice(-2).join("::") === b.path.slice(-2).join("::")
+	);
+}
+
 function inScope(query: Query, trait: TraitName): "in" | "out" | "unknown" {
-	const { index, scope } = query;
+	const { index, scope, around } = query;
+	// rustc has the trait of the `impl` or trait around in scope there.
+	if (around && isSameTrait(around, trait)) return "in";
 	const key = `${scopeOf(scope)}\0${"decl" in trait ? trait.decl.key : trait.path.join("::")}`;
 	let answer = index.scopes.get(key);
 	if (!answer) {
@@ -572,9 +594,13 @@ function inherentCandidates(
 				.map(() => unsure("unknown")),
 			...type.outside.flatMap((path) => {
 				if (!STD_CRATES.has(path[0])) return [unsure("unknown")];
-				return STD_TRAITS.get(path.at(-1)!)?.get(name) === form
-					? [unsure("outside")]
-					: [];
+				const trait = path.at(-1)!;
+				if (STD_TRAITS.get(trait)?.get(name) !== form) return [];
+				// What stands behind the bound may be a type of the repo, and then its `impl` runs.
+				const repo = implsWith(index, name).some(
+					(impl) => impl.trait.k === "std" && impl.trait.name === trait,
+				);
+				return [unsure(repo ? "unknown" : "outside")];
 			}),
 		];
 	}
@@ -708,10 +734,20 @@ function wrappedCandidates(query: Query, place: Ty): Candidate[] {
 	if (!isPointer(wrapper)) return [];
 	const inner = peel(wrapper.args[0] ?? UNKNOWN);
 	const { index, name } = query;
-	const byTrait = implsWith(index, name).some(
-		(impl) =>
-			formIn(index, impl, name) === "other" && fit(impl.target, inner) !== "no",
-	);
+	const byTrait =
+		implsWith(index, name).some(
+			(impl) =>
+				formIn(index, impl, name) === "other" &&
+				fit(impl.target, inner) !== "no",
+		) ||
+		// A `dyn` or a bounded generic has the methods of its bounds.
+		(inner.k === "bound" &&
+			(inner.traits.some((t) => index.traits.get(t)?.get(name) === "other") ||
+				inner.outside.some(
+					(path) =>
+						!STD_CRATES.has(path[0]) ||
+						STD_TRAITS.get(path.at(-1)!)?.get(name) === "other",
+				)));
 	return [
 		...(byTrait ? [unknownCandidate(inner)] : []),
 		...inherentOf(query, inner)
@@ -910,8 +946,9 @@ function chain(query: Query, receiver: Ty): Found {
 			const traits = here.filter((c) => !c.inherent && c.sure);
 			if (inherent.length > 0) return agreed(query, passed, inherent);
 			if (traits.length > 0) {
-				// A method of the type itself would win over the trait's, so the two must not differ.
-				const beside = here.filter((c) => c.inherent);
+				// A method of the type itself would win over the trait's, and one that may not be there could be a second
+				// candidate, so none of them may differ.
+				const beside = here.filter((c) => !traits.includes(c));
 				return agreed(query, [...passed, ...beside], traits);
 			}
 			passed.push(...here);
@@ -961,8 +998,9 @@ export function findMethod(
 	name: string,
 	scope: Scope,
 	conditions: ReadonlySet<string> = new Set(),
+	around: TraitName | null = null,
 ): Found {
-	const query = { index, name, scope, conditions };
+	const query = { index, name, scope, conditions, around };
 	if (receiver.k !== "maybeRef") return chain(query, receiver);
 	if (deeperImpl(query, receiver.to)) return unproved(name);
 	const all = CHAINS.map((refs) =>

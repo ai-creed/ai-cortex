@@ -182,6 +182,31 @@ function lookup(
 	return result;
 }
 
+/** Whether the glob `imp` of a body may bring a value called `name`, also when what it names cannot be read. */
+export function mayBring(
+	graph: ModuleGraph,
+	viewer: Module,
+	imp: Import,
+	name: string,
+): boolean {
+	const sources = imp.type ?? [];
+	if (sources.length === 0) return true;
+	return sources.some((source) => {
+		if (source.kind === "module") {
+			const found = lookup(graph, source.module, name, "value", viewer);
+			return (
+				found.found.length > 0 ||
+				found.unresolved ||
+				(found.macros?.has(name) ?? false) ||
+				found.outside.some(([crate]) => !STD_CRATES.has(crate))
+			);
+		}
+		if (source.kind === "decl" && source.decl.kind === "enum")
+			return variantsOf(graph, source.decl, name).length > 0;
+		return true;
+	});
+}
+
 /** What `name` means as the name of a crate; null when no manifest declares it. */
 export function crateNamed(
 	graph: ModuleGraph,

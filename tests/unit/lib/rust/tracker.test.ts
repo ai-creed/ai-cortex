@@ -718,6 +718,395 @@ it("gives no rows for a listed macro and reads its arguments", async () => {
 	expect(a.calls).toHaveLength(2);
 });
 
+const ON = "#[cfg(windows)]";
+const OFF = "#[cfg(not(windows))]";
+const MISS = "::hit";
+const DECOY = "src/lib.rs::Decoy.hit";
+
+/** The `to` of the calls rows of `caller` to a function named `name`, or "none". */
+async function rowsTo(
+	items: string,
+	caller: string,
+	name: string,
+): Promise<string[]> {
+	const a = await analyze({ "src/lib.rs": items });
+	return targets(a, `src/lib.rs::${caller}`, name);
+}
+
+it.each([
+	[
+		"named fields",
+		`pub struct C { ${ON} imp: Store, ${OFF} imp: Decoy }`,
+		"c: C",
+		"c.imp.hit();",
+		[MISS],
+	],
+	[
+		"tuple fields",
+		`pub struct C(${ON} Store, ${OFF} Decoy);`,
+		"c: C",
+		"c.0.hit(); let C(x) = c; x.hit();",
+		[MISS, MISS],
+	],
+	[
+		"a struct declared twice",
+		`${ON} pub struct C { f: Store }\n${OFF} pub struct C { f: Decoy }`,
+		"c: C",
+		"c.f.hit(); let C { f } = c; f.hit(); C { f: Decoy }.f.hit();",
+		[MISS, MISS, MISS],
+	],
+	[
+		"a variant declared twice",
+		`pub enum C { ${ON} V(Store), ${OFF} V(Decoy) }`,
+		"c: C",
+		"match c { C::V(x) => x.hit() }",
+		[MISS],
+	],
+	[
+		"a Deref target declared twice",
+		`pub struct C;\nimpl std::ops::Deref for C { ${ON} type Target = Store; ${OFF} type Target = Decoy; fn deref(&self) -> &Self::Target { todo!() } }`,
+		"c: C",
+		"c.hit();",
+		[MISS],
+	],
+	[
+		"a type alias declared twice",
+		`${ON} pub type C = Store;\n${OFF} pub type C = Decoy;`,
+		"c: C",
+		"c.hit();",
+		[MISS],
+	],
+	[
+		"two lets",
+		"",
+		"",
+		`${OFF} let x = Decoy; ${ON} let x = Store; x.hit();`,
+		[MISS],
+	],
+	[
+		"a let over another one",
+		"",
+		"",
+		`let x = Store; ${ON} let x = Decoy; x.hit();`,
+		[MISS],
+	],
+	[
+		"two tails",
+		"",
+		"",
+		`let x = { ${OFF} { Decoy } ${ON} { Store } }; x.hit();`,
+		[MISS],
+	],
+	[
+		"parameters",
+		"",
+		"",
+		`fn n(${ON} x: Store, ${OFF} x: Decoy) { x.hit(); }`,
+		[MISS],
+	],
+	[
+		"two local functions",
+		"",
+		"",
+		`${ON} fn n() -> Store { Store } ${OFF} fn n() -> Decoy { Decoy } n().hit();`,
+		[MISS],
+	],
+	[
+		"two local constants",
+		"",
+		"",
+		`${ON} const X: Store = Store; ${OFF} const X: Decoy = Decoy; X.hit();`,
+		[MISS],
+	],
+	[
+		"a statement that leaves",
+		"",
+		"b: bool",
+		`let x = if b { ${ON} return; Store } else { Decoy }; x.hit();`,
+		[MISS],
+	],
+	[
+		"fields of one type",
+		`pub struct C { ${ON} imp: Store, ${OFF} imp: Store }`,
+		"c: C",
+		"c.imp.hit();",
+		[HIT],
+	],
+	[
+		"lets of one type",
+		"",
+		"",
+		`${ON} let x = Store; ${OFF} let x = Store; x.hit();`,
+		[HIT],
+	],
+])("joins the cfg variants of %s", async (_n, items, params, body, want) => {
+	expect(await probe(`${PRELUDE}\n${items}`, params, body, "hit")).toEqual(
+		want,
+	);
+});
+
+it.each([
+	[
+		"into",
+		"impl Into<usize> for Sel { fn into(self) -> usize { 0 } }",
+		"let n: usize = Sel.into();",
+	],
+	[
+		"borrow",
+		"impl std::borrow::Borrow<u8> for Sel { fn borrow(&self) -> &u8 { &0 } }",
+		"use std::borrow::Borrow; let n: &u8 = Sel.borrow();",
+	],
+	[
+		"borrow_mut",
+		"impl std::borrow::Borrow<u8> for Sel { fn borrow(&self) -> &u8 { &0 } }\nimpl std::borrow::BorrowMut<u8> for Sel { fn borrow_mut(&mut self) -> &mut u8 { todo!() } }",
+		"use std::borrow::BorrowMut; let mut s = Sel; let n: &mut u8 = s.borrow_mut();",
+	],
+	[
+		"try_into",
+		"impl TryInto<u16> for Sel { type Error = (); fn try_into(self) -> Result<u16, ()> { Ok(0) } }",
+		"let n: u16 = Sel.try_into().unwrap();",
+	],
+])(
+	"keeps a repo impl of a trait that std gives too: %s",
+	async (name, impl, body) => {
+		const items = `pub struct Sel;\n${impl}`;
+		expect(await probe(items, "", body, name)).toEqual([`::${name}`]);
+	},
+);
+
+const NAMED = `
+pub struct Nm(String);
+impl std::ops::Deref for Nm { type Target = str; fn deref(&self) -> &str { &self.0 } }
+impl std::fmt::Display for Nm { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } }
+pub struct Us { nm: Nm }
+`;
+
+it("has the trait of the enclosing impl in scope", async () => {
+	const items = `${NAMED}
+impl std::fmt::Display for Us { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { self.nm.fmt(f) } }`;
+	expect(await rowsTo(items, "Us.fmt", "fmt")).toEqual(["::fmt"]);
+});
+
+it("has a repo trait of the enclosing impl in scope", async () => {
+	const items = `${PRELUDE}
+mod m { pub trait Go { fn go(&self) {} } }
+impl m::Go for Store {}
+pub struct U;
+impl m::Go for U { fn go(&self) { Store.go() } }`;
+	expect(await rowsTo(items, "U.go", "go")).toEqual(["::go"]);
+});
+
+it.each([
+	["an impl Trait result", "make().next();", ["::next"]],
+	[
+		"a dyn trait",
+		"let mut b: Box<dyn Iterator<Item = u8>> = boxed(); b.next();",
+		["::next"],
+	],
+	["a trait that no repo type implements", 'text().write_str("a");', ["none"]],
+])(
+	"does not call a std trait method of %s outside when the repo implements it",
+	async (_n, body, want) => {
+		const items = `
+pub struct Once;
+impl Iterator for Once { type Item = u8; fn next(&mut self) -> Option<u8> { None } }
+pub fn make() -> impl Iterator<Item = u8> { Once }
+pub fn boxed() -> Box<dyn Iterator<Item = u8>> { Box::new(Once) }
+pub fn text() -> impl std::fmt::Write { String::new() }`;
+		const name = body.includes("write_str") ? "write_str" : "next";
+		expect(await probe(items, "", body, name)).toEqual(want);
+	},
+);
+
+it("does not link a trait path whose owner does not resolve", async () => {
+	const items = `
+pub mod stm { pub trait AsC { fn is_hex(self) -> bool; } impl AsC for u8 { fn is_hex(self) -> bool { true } } }
+use crate::stm::*;
+macro_rules! mk { ($n:ident) => { fn $n() {} } }
+mk!(zz);`;
+	expect(await probe(items, "", "AsC::is_hex(b'0');", "is_hex")).toEqual([
+		"::is_hex",
+	]);
+});
+
+const GLOBS = `${PRELUDE}
+pub enum Both { A, B }
+mod values { pub const s: u8 = 0; }
+`;
+
+it.each([
+	["a glob of variants", "use Both::*; s.hit();", [HIT]],
+	["a glob that holds the name", "{ use values::*; s.hit(); }", [MISS]],
+	["a glob that cannot be read", "{ use dep::all::*; s.hit(); }", [MISS]],
+	["a let after the glob", "use values::*; let s = Store; s.hit();", [HIT]],
+])("keeps a variable known behind %s", async (_n, body, want) => {
+	expect(await probe(GLOBS, "s: Store", body, "hit")).toEqual(want);
+});
+
+it("keeps self known behind a glob", async () => {
+	const items = `${GLOBS}
+impl Both { fn x(&self) {} fn y(&self) { use Both::*; self.x(); } }`;
+	expect(await rowsTo(items, "Both.y", "x")).toEqual(["src/lib.rs::Both.x"]);
+});
+
+it.each([
+	["a name in a string", 'log!("the s is saved"); s.hit();', [HIT]],
+	["a name in a comment", "log!(/* s */ 1); s.hit();", [HIT]],
+	["a macro that is not a statement", "let a = log!(s); s.hit();", [HIT]],
+	["a name in a path or field", "log!(s.a, s::b, s(), x.s); s.hit();", [HIT]],
+	["a name inside an expression", "log!(1 + s); s.hit();", [HIT]],
+	["a name alone", "pin!(s); s.hit();", [MISS]],
+	["a name after let", "bind!(let s: u8); s.hit();", [MISS]],
+	["a name after mut", "bind!(mut s = 1); s.hit();", [MISS]],
+	["a name before in", "bind!(for s in list); s.hit();", [MISS]],
+	["a name before =>", "bind!(s => 1); s.hit();", [MISS]],
+	["a name after =>", "bind!(1 => s); s.hit();", [MISS]],
+	["a name before its type", "bind!(s: Decoy); s.hit();", [MISS]],
+	["a block that ends", "{ pin!(s); } s.hit();", [HIT]],
+])("hides what a macro may bind: %s", async (_n, body, want) => {
+	expect(await probe(PRELUDE, "s: Store", body, "hit")).toEqual(want);
+});
+
+it("keeps self known behind a macro", async () => {
+	const items = `${PRELUDE}\nimpl Decoy { fn y(&self) { log!(self); self.hit(); } }`;
+	expect(await rowsTo(items, "Decoy.y", "hit")).toEqual([DECOY]);
+});
+
+it.each([
+	["die()"],
+	["std::process::abort()"],
+	["std::process::exit(1)"],
+	["std::panic::resume_unwind(Box::new(1))"],
+	["std::panic::panic_any(1)"],
+	["unsafe { std::hint::unreachable_unchecked() }"],
+	["Store.leave()"],
+])("leaves out a branch that ends in %s", async (end) => {
+	const items = `${PRELUDE}\nfn die() -> ! { loop {} }\nimpl Store { fn leave(&self) -> ! { loop {} } }`;
+	const body = `let x = if b { Store } else { ${end} }; x.hit();`;
+	expect(await probe(items, "b: bool", body, "hit")).toEqual([HIT]);
+});
+
+it("reads Self::Variant under the type of the impl", async () => {
+	const items = `${PRELUDE}
+pub mod other {
+	pub enum Slot { Full(super::Decoy) }
+	impl super::Slot { pub fn f(self) { match self { Self::Full(x) => x.hit(), _ => {} } } }
+}`;
+	expect(await rowsTo(items, "other.Slot.f", "hit")).toEqual([HIT]);
+});
+
+it.each([
+	["a path call", "lt::<'static, Store, Decoy>(&1).hit();"],
+	["a method call", "M.lt::<'_, Store, Decoy>(&1).hit();"],
+])("leaves lifetimes out of the type arguments of %s", async (_n, body) => {
+	const items = `${PRELUDE}
+pub fn lt<'a: 'a, A, B>(x: &'a u8) -> B { todo!() }
+pub struct M;
+impl M { fn lt<'a: 'a, A, B>(&self, x: &'a u8) -> B { todo!() } }`;
+	expect(await probe(items, "", body, "hit")).toEqual([DECOY]);
+});
+
+it("does not call a method of a boxed dyn trait outside", async () => {
+	const items = "pub trait Cx { fn finish(self: Box<Self>) -> u8; }";
+	const body = "use std::hash::Hasher; c.finish();";
+	expect(await probe(items, "c: Box<dyn Cx>", body, "finish")).toEqual([
+		"::finish",
+	]);
+});
+
+const GAINS = `${PRELUDE}
+#[derive(Clone)]
+pub struct Kept;
+impl Kept { pub const X: Self = Kept; pub fn hit(&self) {} }
+pub struct Stage { pub change: fn(&Store), pub many: [(u8, Change); 1] }
+type Change = fn(&Store);
+pub fn each(f: impl Fn(&Store)) {}
+pub fn bound<F: Fn(Store)>(f: F) {}
+pub fn clause<F>(n: u8, f: F) where F: FnMut(&Store) -> u8 {}
+pub fn pointer(f: fn(&Store)) {}
+pub fn any<T>(t: T, f: impl Fn(&T)) {}
+pub fn kept(f: Box<dyn Fn(&Store)>) {}
+pub struct Each;
+impl Each { pub fn each(&self, f: &dyn Fn(&Store)) {} pub fn of(f: Change) {} }
+`;
+const KEPT = "src/lib.rs::Kept.hit";
+
+it.each([
+	[
+		"Arc::clone",
+		"let a = std::sync::Arc::new(Store); let b = std::sync::Arc::clone(&a); b.hit();",
+		[HIT],
+	],
+	[
+		"Rc::clone",
+		"use std::rc::Rc; let a = Rc::new(Store); let b = Rc::clone(&a); b.hit();",
+		[HIT],
+	],
+	["a derived clone", "let x = Kept; Kept::clone(&x).hit();", [KEPT]],
+	[
+		"None",
+		"let x = if b { Some(Store) } else { None }; x.unwrap().hit();",
+		[HIT],
+	],
+	[
+		"Ok and Err",
+		"let x = match b { true => Ok(Store), false => Err(Decoy) }; x.unwrap().hit();",
+		[HIT],
+	],
+	[
+		"an empty vec!",
+		"let v = if b { vec![Store] } else { vec![] }; v[0].hit();",
+		[HIT],
+	],
+	[
+		"Vec::new",
+		"let v = if b { Vec::new() } else { vec![Store] }; v[0].hit();",
+		[HIT],
+	],
+	[
+		"two known parts",
+		"let x = if b { Some(Store) } else { Some(Decoy) }; x.unwrap().hit();",
+		[MISS],
+	],
+	[
+		"a part that is not known",
+		"let x = if b { Some(mystery()) } else { Some(Store) }; x.unwrap().hit();",
+		[MISS],
+	],
+	["a local function", "fn n() -> Store { Store } n().hit();", [HIT]],
+	["a local alias", "type A = Store; let x: A = todo!(); x.hit();", [HIT]],
+	["a path on a local alias", "type A = Store; A::make().hit();", [HIT]],
+	[
+		"a local alias in a generic",
+		"type A = Store; let x: Vec<A> = todo!(); x[0].hit();",
+		[HIT],
+	],
+	[
+		"a local struct as a written type",
+		"struct Store; let x: Store = todo!(); x.hit();",
+		[MISS],
+	],
+	["a constant of type Self", "Kept::X.hit();", [KEPT]],
+	["impl Fn", "each(|s| s.hit());", [HIT]],
+	["a bound", "bound(|s| s.hit());", [HIT]],
+	["a where clause", "clause(1, |s| s.hit());", [HIT]],
+	["a function pointer", "pointer(|s| s.hit());", [HIT]],
+	["a method", "Each.each(&|s| s.hit());", [HIT]],
+	["an associated function", "Each::of(|s| s.hit());", [HIT]],
+	["a struct field", "Stage { change: |s| s.hit(), many: todo!() };", [HIT]],
+	[
+		"an array of tuples",
+		"Stage { change: todo!(), many: [(1, |s| s.hit())] };",
+		[HIT],
+	],
+	["a written type", "let f: Change = |s| s.hit();", [HIT]],
+	["a written array", "let f: [(u8, Change); 1] = [(1, |s| s.hit())];", [HIT]],
+	["a generic that the call decides", "any(Store, |s| s.hit());", [MISS]],
+	["a boxed closure", "kept(Box::new(|s| s.hit()));", [HIT]],
+])("knows the type through %s", async (_n, body, want) => {
+	expect(await probe(GAINS, "b: bool", body, "hit")).toEqual(want);
+});
+
 describe("deep expressions", () => {
 	const HITS = `${PRELUDE}\npub fn t(s: &Store, b: bool) {`;
 
