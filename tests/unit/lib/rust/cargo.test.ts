@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readCrates, type Crate } from "../../../../src/lib/rust/cargo.js";
+import { versionFits } from "../../../../src/lib/rust/std-table.js";
 
 const pkg = (name: string, rest = ""): string =>
 	`[package]\nname = "${name}"\nversion = "0.1.0"\n${rest}`;
@@ -244,6 +245,23 @@ it("reads the locked versions of outside crates", () => {
 		anyhow: { package: "anyhow", versions: [] },
 		clock: { package: "chrono", versions: [] },
 	});
+});
+
+const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index";
+
+it.each([
+	["crates.io", CRATES_IO, true],
+	["the sparse index of crates.io", "sparse+https://index.crates.io/", true],
+	["git", "git+https://example.com/anyhow#abc123", false],
+	["another registry", "registry+https://example.com/index", false],
+])("fits a locked version only when it comes from %s", (_n, source, fits) => {
+	const manifest = pkg("app", '[dependencies]\nanyhow = "1"\n');
+	const lock = `[[package]]\nname = "anyhow"\nversion = "1.0.105"\nsource = "${source}"\n`;
+	const all = crates({ "Cargo.toml": manifest, "Cargo.lock": lock }, [
+		"src/lib.rs",
+	]);
+	const versions = crateAt(all, "src/lib.rs").outside.get("anyhow")!.versions;
+	expect(versionFits("1.0.105", versions)).toBe(fits);
 });
 
 it("takes the lock file at the workspace root of the member", () => {

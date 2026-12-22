@@ -284,11 +284,19 @@ describe("refresh without Rust changes", () => {
 
 const S = "crates/core/src/store/mod.rs";
 const O = "crates/core/src/outcomes.rs";
+const K = "crates/core/src/kinds.rs";
 
 it.each([
 	["path or bare call", "row_path", "deep", [`${S}::deep`, `${S}::deep`]],
 	["receiver is a repo type", "row_receiver", "save", [`${S}::Store.save`]],
 	["two candidates", "row_ambiguous", "pick", ["::pick"]],
+	["default body", "row_default", "ping", [`${O}::Port.ping`]],
+	["dyn Trait", "row_dyn", "send", [`${O}::Port.send+trait`]],
+	["impl Trait", "row_impl", "send", [`${O}::Port.send+trait`]],
+	["generic bound", "row_generic", "send", [`${O}::Port.send+trait`]],
+	["supertrait of a bound", "row_generic", "base", [`${O}::Base.base+trait`]],
+	["impl for an outside type", "row_external", "loud", [`${K}::str.loud`]],
+	["derived trait", "row_outside", "clone", ["none"]],
 	["anything else", "row_unproved", "save", ["::save"]],
 ])("gives each outcome: %s", (_n, fn, name, want) => {
 	expect(targets(cache, `${O}::${fn}`, name)).toEqual(want);
@@ -320,6 +328,7 @@ it("gives each outcome: certainly outside", () => {
 	]);
 	expect(targets(cache, `${O}::row_outside`, "trim")).toEqual(["none"]);
 	expect(targets(cache, `${O}::row_outside`, "drop")).toEqual(["none"]);
+	expect(cache.calls.filter((c) => c.from === `${O}::row_outside`)).toEqual([]);
 });
 
 it.each([

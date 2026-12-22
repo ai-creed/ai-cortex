@@ -9,7 +9,7 @@ import {
 	type TraitName,
 } from "./module-graph.js";
 import { localBlocks } from "./module-imports.js";
-import { isConditional, isUnresolved, visible } from "./module-lookup.js";
+import { isUnresolved, visible } from "./module-lookup.js";
 import {
 	PRELUDE_TRAIT_MODULES,
 	PRELUDE_TRAITS,
@@ -20,7 +20,8 @@ import {
 type Brought = { conditional: boolean } & (
 	| { decl: Decl }
 	| { path: readonly string[]; glob: boolean }
-	| { unresolved: true }
+	// `silent`: an item macro that brings no import. A trait of std is still doubted beside it.
+	| { unresolved: true; silent?: true }
 );
 
 /** Whether code in `scope` may name a method or field with this visibility. */
@@ -45,7 +46,10 @@ function broughtInto(
 	graph: ModuleGraph,
 	scope: Module,
 	locals: readonly BodyBlock[],
+	held: ReadonlySet<string>,
 ): Brought[] {
+	const gates = (conditions: readonly string[]): boolean =>
+		conditions.some((c) => !held.has(c));
 	const found: Brought[] = [];
 	let seen = new Set<string>();
 	/** `own`: the names beside the imports, which hide those that a glob brings. */
@@ -59,7 +63,7 @@ function broughtInto(
 	): void => {
 		for (const imp of imports) {
 			if (at !== scope && !visible(viewer, imp.use.visibility, at)) continue;
-			const uncertain = conditional || isConditional(imp.conditions, at);
+			const uncertain = conditional || gates(imp.conditions);
 			const unresolved = (): void => {
 				found.push({ unresolved: true, conditional: uncertain });
 			};
@@ -133,12 +137,14 @@ function broughtInto(
 				)
 					found.push({
 						decl: entry.target.decl,
-						conditional: conditional || isConditional(entry.conditions, at),
+						conditional: conditional || gates(entry.conditions),
 					});
 			}
 		}
 		follow(at.imports, own, at, viewer, shadowed, conditional);
-		if (at.unlisted) found.push({ unresolved: true, conditional });
+		if (at.mayImport) found.push({ unresolved: true, conditional });
+		else if (at.unlisted)
+			found.push({ unresolved: true, conditional, silent: true });
 	};
 	// The traits of every block around are in scope, and the names of a block hide only what its own globs bring.
 	for (const { items, imports } of localBlocks(graph, scope, locals)) {
@@ -149,6 +155,49 @@ function broughtInto(
 	}
 	walk(scope, scope, new Set(), false);
 	return found;
+}
+
+/** A scope and the `cfg` predicates that the code in it is under. */
+export type CallScope = Scope & { conditions?: ReadonlySet<string> };
+
+const kept = new WeakMap<ModuleGraph, Map<string, Brought[]>>();
+
+const NONE: ReadonlySet<string> = new Set();
+
+/** `broughtInto` for the code of a scope, which is under the `cfg` of its module too. */
+function broughtTo(
+	graph: ModuleGraph,
+	module: Module,
+	{ locals, conditions = NONE }: CallScope,
+): Brought[] {
+	let found = kept.get(graph);
+	if (!found) {
+		found = new Map();
+		kept.set(graph, found);
+	}
+	const key = `${module.id}\0${locals.map((block) => block.start)}\0${[...conditions].sort()}`;
+	let brought = found.get(key);
+	if (!brought) {
+		const held = new Set([...module.conditions, ...conditions]);
+		brought = broughtInto(graph, module, locals, held);
+		found.set(key, brought);
+	}
+	return brought;
+}
+
+/** The repo traits that may be in scope. `any`: an import that cannot be read may bring one that is not listed. */
+export function repoTraitsIn(
+	graph: ModuleGraph,
+	scope: CallScope,
+): { decls: Decl[]; any: boolean } {
+	const decls = new Set<Decl>();
+	let any = false;
+	for (const module of modulesAt(graph, scope.file, scope.modPath))
+		for (const brought of broughtTo(graph, module, scope)) {
+			if ("decl" in brought) decls.add(brought.decl);
+			else if ("unresolved" in brought) any ||= !brought.silent;
+		}
+	return { decls: [...decls], any };
 }
 
 /** Two std paths name one trait when the last names are equal and so are the modules, `prelude` standing for any. */
@@ -164,7 +213,7 @@ function sameTrait(a: readonly string[], b: readonly string[]): boolean {
 function traitIn(
 	graph: ModuleGraph,
 	module: Module,
-	locals: readonly BodyBlock[],
+	scope: CallScope,
 	trait: TraitName,
 ): "in" | "out" | "unknown" {
 	let unsure = false;
@@ -183,12 +232,12 @@ function traitIn(
 			unsure = std === "maybe" || !crate;
 		}
 	}
-	for (const brought of broughtInto(graph, module, locals)) {
+	for (const brought of broughtTo(graph, module, scope)) {
 		let hit = false;
 		if ("unresolved" in brought) {
 			unsure = true;
 		} else if ("decl" in brought) {
-			hit = "decl" in trait && brought.decl === trait.decl;
+			hit = "decl" in trait && brought.decl.key === trait.decl.key;
 		} else if ("path" in trait) {
 			const std = STD_CRATES.has(brought.path[0]);
 			if (brought.glob) {
@@ -208,12 +257,12 @@ function traitIn(
 
 export function traitScope(
 	graph: ModuleGraph,
-	scope: Scope,
+	scope: CallScope,
 	trait: TraitName,
 ): "in" | "out" | "unknown" {
 	const answers = new Set(
 		modulesAt(graph, scope.file, scope.modPath).map((module) =>
-			traitIn(graph, module, scope.locals, trait),
+			traitIn(graph, module, scope, trait),
 		),
 	);
 	const [answer] = answers;
@@ -223,15 +272,16 @@ export function traitScope(
 /** The imports in effect in a scope that lead out of the repo; null for one that does not resolve. */
 export function outsideImports(
 	graph: ModuleGraph,
-	scope: Scope,
+	scope: CallScope,
 ): Array<{ path: readonly string[]; glob: boolean } | null> {
 	const found = new Map<
 		string,
 		{ path: readonly string[]; glob: boolean } | null
 	>();
 	for (const module of modulesAt(graph, scope.file, scope.modPath)) {
-		for (const brought of broughtInto(graph, module, scope.locals)) {
-			if ("decl" in brought) continue;
+		for (const brought of broughtTo(graph, module, scope)) {
+			if ("decl" in brought || ("silent" in brought && brought.silent))
+				continue;
 			const entry =
 				"path" in brought ? { path: brought.path, glob: brought.glob } : null;
 			found.set(JSON.stringify(entry), entry);

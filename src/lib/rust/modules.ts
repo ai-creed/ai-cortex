@@ -27,7 +27,13 @@ export type {
 	Scope,
 	TraitName,
 } from "./module-graph.js";
-export { canSee, outsideImports, traitScope } from "./module-traits.js";
+export {
+	type CallScope,
+	canSee,
+	outsideImports,
+	repoTraitsIn,
+	traitScope,
+} from "./module-traits.js";
 export { PRELUDE_TRAITS } from "./prelude.js";
 
 export function buildModules(

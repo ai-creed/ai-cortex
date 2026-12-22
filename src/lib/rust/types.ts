@@ -23,6 +23,7 @@ export type Ty =
 			sized: boolean; // false for dyn, for `T: ?Sized` and for `Self` in a trait, unless a bound brings `Sized`
 			dyn: boolean;
 			target: Ty | null; // from `Deref<Target = X>`
+			generic?: true; // a type parameter, whose type the caller of the function picks
 	  }
 	| { k: "ref"; mut: boolean; to: Ty }
 	// `to` behind any number of references, none included, because the source does not show how many; never a reference

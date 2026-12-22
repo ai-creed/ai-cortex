@@ -4,7 +4,7 @@ import type { CallEdge, ModuleCall, RefEdge } from "../models.js";
 import { readCrates } from "./cargo.js";
 import { collectDeclarations, type FileDecls } from "./declarations.js";
 import { lexRust, repoMacroNames, type Token } from "./lexer.js";
-import { buildMethodIndex } from "./methods.js";
+import { buildMethodIndex, traitImplRows } from "./methods.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
 import { maskRust, parseRust } from "./source.js";
 import { type TrackedCall, trackFile } from "./tracker.js";
@@ -62,7 +62,7 @@ export function analyzeRust(
 			symbols: files.flatMap((f) => f.decls.map((decl) => decl.symbol)),
 			...rowsOf(tracked),
 			imports: importEdges(graph),
-			traitImpls: [],
+			traitImpls: traitImplRows(index),
 		};
 	} finally {
 		for (const tree of trees) tree.delete();

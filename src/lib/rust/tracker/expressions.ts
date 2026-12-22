@@ -1,7 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import { entriesOf } from "../lists.js";
 import { nextStep } from "../methods.js";
-import { resolvePath, type Scope } from "../modules.js";
+import { resolvePath } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
 import { words } from "../std-table.js";
 import { type Ty, typeOf } from "../types.js";
@@ -146,7 +146,7 @@ function combine(
 			return followsMacro(walk, node, "matches") ? BOOL : first;
 		case "unary_expression": {
 			const operator = node.child(0)?.type;
-			if (operator === "*") return dereferenced(walk, value, scope());
+			if (operator === "*") return dereferenced(walk, value);
 			return operator === "!" && value.k === "std" && value.name === "bool"
 				? value
 				: UNKNOWN;
@@ -193,12 +193,12 @@ function indexed(value: Ty, index: Node | undefined, type: Ty): Ty {
 		: UNKNOWN;
 }
 
-function dereferenced(walk: Walk, value: Ty, scope: Scope): Ty {
+function dereferenced(walk: Walk, value: Ty): Ty {
 	if (value.k === "ref") return value.to;
 	if (value.k === "maybeRef")
-		return nextStep(walk.index, value.to, scope) ? UNKNOWN : value;
+		return nextStep(walk.index, value.to) ? UNKNOWN : value;
 	if (value.k === "std" && value.name === "pointer") return argOf(value);
-	return nextStep(walk.index, value, scope) ?? UNKNOWN;
+	return nextStep(walk.index, value) ?? UNKNOWN;
 }
 
 function literal(walk: Walk, node: Node): Ty {

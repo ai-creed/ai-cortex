@@ -89,6 +89,10 @@ export function attributesOf(node: Node): Node[] {
 	return found;
 }
 
+/** The trait around a method that it declares: a signature or a default body. */
+export const traitAround = ({ node }: { node: Node }): Node | null =>
+	node.parent?.parent?.type === "trait_item" ? node.parent.parent : null;
+
 export function readVisibility(node: Node, source: string): Visibility {
 	const modifier =
 		node.type === "visibility_modifier"

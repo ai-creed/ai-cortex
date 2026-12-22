@@ -1,525 +1,671 @@
 import type { Decl } from "../declarations.js";
-import { DEP_TRAITS } from "../dep-traits.js";
 import {
 	canSee,
-	type ModuleGraph,
-	outsideImports,
-	placeOf,
-	type Scope,
-	type TraitName,
+	type CallScope,
+	repoTraitsIn,
 	traitScope,
 } from "../modules.js";
-import { STD_CRATES } from "../prelude.js";
+import { placeOf, type TraitName } from "../module-graph.js";
 import {
-	BLANKET_TRAITS,
 	OWN_TRAITS,
 	STD_DYN_METHODS,
 	STD_SELF_METHODS,
-	STD_TRAIT_MODULES,
 	STD_TRAITS,
 	STD_UNSTABLE,
 } from "../std-names.js";
-import { POINTERS } from "../std-table.js";
-import { dependencyFits, type SelfForm, type Ty } from "../types.js";
+import type { SelfForm, Ty } from "../types.js";
+import { type Dependencies, dependenciesOf, tableOf } from "./dependencies.js";
 import {
-	formIn,
-	implsWith,
-	type LooseImpl,
+	type Form,
 	type Method,
 	type MethodIndex,
-	outsideImpls,
-	PARAMETER,
+	SELF_SHAPES,
+	type TraitImpl,
 	UNKNOWN,
 } from "./method-index.js";
+import { isOpen } from "./open.js";
+import { repoTrait, traitNameOf, type TraitRef } from "./trait-refs.js";
+import {
+	closureOf,
+	type Env,
+	fits,
+	fitsDeep,
+	hasTraitRef,
+	implsFor,
+	isPointer,
+	type Known,
+	least,
+	mayBeLoose,
+	under,
+} from "./traits.js";
 
 export type Candidate = {
 	target: Decl[] | "outside" | "unknown";
-	sure: boolean;
+	known: "yes" | "maybe";
 	inherent: boolean;
-	unseen?: "dependency" | "std";
+	trait: string | null; // the id of the trait, for a trait method
+	std: boolean; // std is the source of it
+	// A method that the source does not show, and what may have it.
+	unseen?: "dependency" | "macro" | "std";
 	receiver: Ty; // the type that has the method
+	dispatch: boolean; // the source does not say which type runs
 };
-
-export type Fit = "yes" | "maybe" | "no";
 
 export type Query = {
-	index: MethodIndex;
+	env: Env;
 	name: string;
-	scope: Scope;
-	conditions: ReadonlySet<string>;
-	around?: readonly TraitName[]; // of the `impl` and the traits around the call
+	scope: CallScope;
+	around: readonly TraitName[]; // of the `impl` and the traits around the call
+	traits?: InScope[];
+	dependencies?: Dependencies;
 };
 
-const isParameter = (t: Ty): boolean =>
-	t.k === "std" && t.name.startsWith(PARAMETER);
-
-const isPointer = (t: Ty): t is Ty & { k: "std" } =>
-	t.k === "std" && POINTERS.has(t.name);
-
-export const ref = (to: Ty, mut: boolean): Ty => ({ k: "ref", mut, to });
-
-export const peel = (t: Ty): Ty => (t.k === "ref" ? peel(t.to) : t);
-
-// What a blanket implementation of std needs, by the trait that it gives.
-export const BLANKET_PREMISES: [string, string | null][] = [
-	...BLANKET_TRAITS.get("*")!.map((given): [string, null] => [given, null]),
-	...[...BLANKET_TRAITS]
-		.filter(([premise]) => premise !== "*")
-		.flatMap(([premise, given]) =>
-			given.map((name): [string, string] => [name, premise]),
-		),
-];
-
-const DEREF_TARGETS: Record<string, string> = {
-	String: "str",
-	PathBuf: "Path",
-	OsString: "OsStr",
-	CString: "CStr",
-};
-
-/** Whether an `impl` for `pattern` covers the type `actual`. */
-export function fit(pattern: Ty, actual: Ty): Fit {
-	if (isParameter(pattern)) return "yes";
-	if (pattern.k === "unknown" || actual.k === "unknown") return "maybe";
-	if (actual.k === "maybeRef" || pattern.k === "maybeRef") return "maybe";
-	const all = (a: Ty[], b: Ty[]): Fit => {
-		const fits = a.map((t, i) => fit(t, b[i] ?? UNKNOWN));
-		if (fits.includes("no")) return "no";
-		return fits.includes("maybe") ? "maybe" : "yes";
-	};
-	switch (pattern.k) {
-		case "repo":
-			return actual.k === "repo" && actual.decl === pattern.decl
-				? all(pattern.args, actual.args)
-				: "no";
-		case "std":
-			return actual.k === "std" && actual.name === pattern.name
-				? all(pattern.args, actual.args)
-				: "no";
-		case "ref":
-			return actual.k === "ref" && actual.mut === pattern.mut
-				? fit(pattern.to, actual.to)
-				: "no";
-		case "outside":
-			return actual.k === "outside" ? "maybe" : "no";
-		case "bound":
-			return actual.k === "bound" ? "maybe" : "no";
-	}
-}
+type InScope = { ref: TraitRef; in: "in" | "unknown" };
 
 /** Whether two names stand for the same trait of the repo or of std. */
 function isSameTrait(a: TraitName, b: TraitName): boolean {
 	if ("decl" in a) return "decl" in b && a.decl.key === b.decl.key;
 	return (
 		"path" in b &&
-		STD_CRATES.has(a.path[0]) &&
-		STD_CRATES.has(b.path[0]) &&
-		a.path.slice(-2).join("::") === b.path.slice(-2).join("::")
+		a.path.at(-1) === b.path.at(-1) &&
+		a.path.at(-2) === b.path.at(-2)
 	);
 }
 
 export function inScope(
 	query: Query,
-	trait: TraitName,
+	trait: TraitRef,
 ): "in" | "out" | "unknown" {
-	const { index, scope, around } = query;
+	// A path that does not resolve may be any trait.
+	if (trait.k === "unknown") return "unknown";
+	const { env, scope, around } = query;
+	const name = traitNameOf(trait);
 	// rustc has the trait of the `impl` or trait around in scope there.
-	if (around?.some((other) => isSameTrait(other, trait))) return "in";
-	const key = `${placeOf(scope)}\0${"decl" in trait ? trait.decl.key : trait.path.join("::")}`;
-	let answer = index.scopes.get(key);
+	if (around.some((other) => isSameTrait(other, name))) return "in";
+	const { cache, graph } = env.index;
+	const key = `scope\0${placeOf(scope)}\0${env.key}\0${trait.id}`;
+	let answer = cache.get(key) as "in" | "out" | "unknown" | undefined;
 	if (!answer) {
-		answer = traitScope(index.graph, scope, trait);
-		index.scopes.set(key, answer);
+		answer = traitScope(graph, scope, name);
+		cache.set(key, answer);
 	}
-	return answer as "in" | "out" | "unknown";
+	return answer;
 }
 
-export const stdTrait = (name: string): TraitName => ({
-	path: ["std", STD_TRAIT_MODULES.get(name)!, name.replace(/^.*::/u, "")],
-});
-
-export const under = (query: Query, conditions: readonly string[]): boolean =>
-	conditions.every((c) => query.conditions.has(c));
-
-/** The methods that the traits of dependencies which are imported in a scope may have; null when any may be there. */
-function importedMethods(
-	graph: ModuleGraph,
-	scope: Scope,
-): ReadonlySet<string> | null {
-	const names = new Set<string>();
-	for (const brought of outsideImports(graph, scope)) {
-		if (!brought) return null;
-		const [crate] = brought.path;
-		if (STD_CRATES.has(crate)) continue;
-		const table = DEP_TRAITS.get(crate);
-		if (!table || !dependencyFits({ graph, scope }, crate, table.version))
-			return null;
-		const isForeign = brought.glob
-			? table.foreign.size > 0
-			: table.foreign.has(brought.path.at(-1)!);
-		if (isForeign) return null;
-		for (const methods of table.traits.values())
-			for (const name of methods.keys()) names.add(name);
-	}
-	return names;
-}
-
-/** Whether an import may bring a trait of a dependency that has the method. */
-function mayImport({ index, scope, name }: Query): boolean {
-	const key = placeOf(scope);
-	let methods = index.imports.get(key);
-	if (methods === undefined) {
-		methods = importedMethods(index.graph, scope);
-		index.imports.set(key, methods);
-	}
-	return methods === null || methods.has(name);
-}
-
-/** Whether a type has a std trait. */
-function hasStd(index: MethodIndex, type: Ty, trait: string): Fit {
-	if (type.k === "ref" || isPointer(type)) {
-		const own = OWN_TRAITS.get(
-			type.k === "ref" ? (type.mut ? "&mut" : "&") : type.name,
-		)!;
-		if (own.always.includes(trait)) return "yes";
-		if (own.whenInner.includes(trait))
-			return hasStd(
-				index,
-				type.k === "ref" ? type.to : (type.args[0] ?? UNKNOWN),
-				trait,
-			);
-		if (own.maybe.includes(trait)) return "maybe";
-		return index.stdTraits.has(trait) ? "maybe" : "no";
-	}
-	if (type.k !== "repo") return "maybe";
-	const derives = index.derives.get(type.decl) ?? [];
-	if (
-		derives.some(
-			(d) => d.name === trait || (trait === "Clone" && d.name === "Copy"),
-		)
-	)
-		return "yes";
-	const fits = outsideImpls(index, trait, type.decl).map((impl) =>
-		fit(impl.target, type),
+export function dependencies(query: Query): Dependencies {
+	query.dependencies ??= dependenciesOf(
+		query.env.index,
+		query.scope,
+		query.name,
 	);
-	if (fits.includes("yes")) return "yes";
-	return fits.includes("maybe") ? "maybe" : "no";
+	return query.dependencies;
 }
 
-export const inherentOf = (query: Query, type: Ty): [Method, Fit][] => {
-	if (type.k !== "repo") return [];
-	return (query.index.inherent.get(type.decl) ?? []).flatMap((impl) => {
-		const fits = fit(impl.target, type);
-		if (fits === "no") return [];
-		return (impl.methods.get(query.name) ?? [])
-			.filter((m) => canSee(query.index.graph, query.scope, m.decl))
-			.map((method): [Method, Fit] => [
-				method,
-				impl.bounded || !under(query, method.conditions) ? "maybe" : fits,
-			]);
-	});
-};
-
-/** The methods of `type` itself whose `self` is written as `form`. */
-function inherentCandidates(
-	query: Query,
-	type: Ty,
-	form: SelfForm,
-): Candidate[] {
-	const { name, index } = query;
-	const outside = (sure: boolean): Candidate => ({
-		target: "outside",
-		sure,
-		inherent: true,
-		receiver: type,
-	});
-	if (isPointer(type)) {
-		const own = OWN_TRAITS.get(type.name)!;
-		if (own.methods.get(name) === form) return [outside(true)];
-		const maybe = own.maybeMethods.get(name);
-		return maybe === form || maybe === "other" ? [outside(false)] : [];
-	}
-	if (type.k === "bound") {
-		const unsure = (target: "outside" | "unknown"): Candidate => ({
-			...outside(false),
-			target,
-		});
-		return [
-			...type.traits
-				.filter((t) => index.traits.get(t)?.get(name) === form)
-				.map(() => unsure("unknown")),
-			...type.outside.flatMap((path) => {
-				if (!STD_CRATES.has(path[0])) return [unsure("unknown")];
-				const trait = path.at(-1)!;
-				if (STD_TRAITS.get(trait)?.get(name) !== form) return [];
-				// What stands behind the bound may be a type of the repo, and then its `impl` runs.
-				const repo = implsWith(index, name).some(
-					(impl) => impl.trait.k === "std" && impl.trait.name === trait,
-				);
-				return [unsure(repo ? "unknown" : "outside")];
-			}),
-		];
-	}
-	return inherentOf(query, type)
-		.filter(([method]) => method.form === form)
-		.map(([method, fits]) => ({
-			target: [method.decl],
-			sure: fits === "yes",
-			inherent: true,
-			receiver: type,
-		}));
-}
-
-/** The methods that traits give to `type` with `self` written as `form`. */
-function traitCandidates(query: Query, type: Ty, form: SelfForm): Candidate[] {
-	const { index, name } = query;
-	const found: Candidate[] = [];
-	const add = (
-		target: "outside" | "unknown",
-		trait: TraitName,
-		sure: boolean,
-	): void => {
-		const scope = inScope(query, trait);
-		if (scope === "out") return;
-		found.push({
-			target,
-			sure: sure && scope === "in",
-			inherent: false,
-			receiver: type,
-		});
-	};
-	// A std method that std marks unstable is passed over when anything else fits.
-	const addStd = (trait: string, sure: boolean): void => {
-		if (STD_TRAITS.get(trait)?.get(name) === form)
-			add(
-				"outside",
-				stdTrait(trait),
-				sure && !STD_UNSTABLE.has(`${trait}.${name}`),
-			);
-	};
-
-	for (const impl of implsWith(index, name)) {
-		const written = impl.written.get(name);
-		const { trait } = impl;
-		if (formIn(index, impl, name) !== form) continue;
-		const fits = fit(impl.target, type);
-		if (fits === "no") continue;
-		if (trait.k === "repo") add("unknown", { decl: trait.decl }, false);
-		else if (trait.k === "other") found.push(unknownCandidate(type));
-		else if (written !== undefined) add("unknown", stdTrait(trait.name), false);
-		else
-			addStd(
-				trait.name,
-				fits === "yes" && !impl.bounded && under(query, impl.conditions),
-			);
-	}
-	if (type.k === "repo") {
-		for (const derive of index.derives.get(type.decl) ?? [])
-			addStd(derive.name, !derive.generic && under(query, derive.conditions));
-	}
-	if (type.k === "repo" || type.k === "ref" || isPointer(type)) {
-		for (const [given, premise] of BLANKET_PREMISES) {
-			if (STD_TRAITS.get(given)?.get(name) !== form) continue;
-			const has = premise ? hasStd(index, type, premise) : "yes";
-			if (has !== "no") addStd(given, has === "yes");
-		}
-	}
-	if (type.k === "ref" || isPointer(type)) {
-		const own = OWN_TRAITS.get(
-			type.k === "ref" ? (type.mut ? "&mut" : "&") : type.name,
-		)!;
-		const inner = type.k === "ref" ? type.to : (type.args[0] ?? UNKNOWN);
-		for (const trait of own.always) addStd(trait, true);
-		for (const trait of own.whenInner) {
-			if (STD_TRAITS.get(trait)?.get(name) !== form) continue;
-			const has = hasStd(index, inner, trait);
-			if (has !== "no") addStd(trait, has === "yes");
-		}
-		for (const trait of own.maybe) addStd(trait, false);
+/** The repo traits that a macro may add any method to. */
+function openTraits(index: MethodIndex): TraitRef[] {
+	let found = index.cache.get("openTraits") as TraitRef[] | undefined;
+	if (!found) {
+		found = [...index.traits.values()]
+			.filter((info) => info.anyMethod)
+			.map(({ decls: [decl] }) => ({
+				k: "repo" as const,
+				id: `r:${decl.key}`,
+				decl,
+			}));
+		index.cache.set("openTraits", found);
 	}
 	return found;
 }
 
-const unknownCandidate = (receiver: Ty): Candidate => ({
-	target: "unknown",
-	sure: false,
-	inherent: false,
+/** The traits that are or may be in scope and may have the method. */
+export function traitsFor(query: Query): InScope[] {
+	if (query.traits) return query.traits;
+	const { env, scope, around, name } = query;
+	const { index } = env;
+	const named = index.named.get(name) ?? new Map<string, TraitRef>();
+	const found = new Map<string, TraitRef>();
+	const brought = repoTraitsIn(index.graph, scope);
+	const repo = [
+		...brought.decls,
+		...around.flatMap((t) => ("decl" in t ? [t.decl] : [])),
+	];
+	for (const decl of repo) {
+		const trait = named.get(`r:${decl.key}`);
+		if (trait) found.set(trait.id, trait);
+	}
+	// The repo may have thousands of traits, so they are listed only when an import may bring any of them.
+	for (const trait of named.values())
+		if (trait.k !== "repo" || brought.any) found.set(trait.id, trait);
+	for (const { trait } of dependencies(query).traits)
+		found.set(trait.id, trait);
+	for (const trait of openTraits(index)) found.set(trait.id, trait);
+	query.traits = [...found.values()].flatMap((trait) => {
+		const where = inScope(query, trait);
+		return where === "out" ? [] : [{ ref: trait, in: where }];
+	});
+	return query.traits;
+}
+
+/** The types whose methods are looked at in a place, each with how `self` then has to be written. */
+export function views(place: Ty): [Ty, string][] {
+	const found: [Ty, string][] = [[place, "Self"]];
+	let type = place;
+	let before = "";
+	let after = "";
+	while (type.k === "ref" || isPointer(type)) {
+		if (type.k === "ref") {
+			before += type.mut ? "&mut " : "&";
+			type = type.to;
+		} else {
+			before += `${type.name}<`;
+			after = `>${after}`;
+			type = type.args[0] ?? UNKNOWN;
+		}
+		found.push([type, `${before}Self${after}`]);
+	}
+	return found;
+}
+
+const isWrapped = (shape: string): boolean => shape.includes("<");
+
+/** Whether a method with this `self` is one that the view asks for. */
+function formFits(form: Form, shape: string): Known {
+	if (form === shape) return "yes";
+	// What is not one of the plain forms may be any wrapper.
+	return form === "other" && isWrapped(shape) ? "maybe" : "no";
+}
+
+const tableFits = (form: SelfForm | undefined, shape: string): Known =>
+	form ? formFits(SELF_SHAPES[form], shape) : "no";
+
+const knownOf = (sure: boolean): "yes" | "maybe" => (sure ? "yes" : "maybe");
+
+type Found = Pick<Candidate, "target" | "inherent" | "unseen"> & {
+	sure?: boolean;
+	dispatch?: boolean;
+	std?: boolean;
+	trait?: string;
+};
+
+const candidate = (
+	receiver: Ty,
+	{ sure = false, dispatch = false, std = false, trait, ...found }: Found,
+): Candidate => ({
+	...found,
+	known: knownOf(sure),
+	dispatch,
+	std,
+	trait: trait ?? null,
 	receiver,
 });
 
-const namesOf = (type: Ty): string | null =>
-	type.k === "repo" ? type.decl.name : type.k === "std" ? type.name : null;
-
-/** Whether an `impl` that the index could not read may add to `type`. */
-export const looseImpls = (index: MethodIndex, type: Ty): LooseImpl[] => {
-	const name = namesOf(peel(type));
-	return index.loose.filter(
-		(impl) => impl.blanket || (name !== null && impl.words.has(name)),
-	);
-};
-
-/** What may be in every place of a step, without the source showing it. */
-export function unseen(query: Query, step: Ty): Candidate[] {
-	const { name } = query;
-	const found: Candidate[] = [];
-	if (mayImport(query))
-		found.push({ ...unknownCandidate(step), unseen: "dependency" });
-	if (looseImpls(query.index, step).some((i) => i.methods.has(name)))
-		found.push(unknownCandidate(step));
-	const inner = isPointer(step) ? peel(step.args[0] ?? UNKNOWN) : step;
-	const fromStd =
-		(inner.k === "std" && !isPointer(inner) && STD_SELF_METHODS.has(name)) ||
-		(inner.k === "bound" &&
-			inner.dyn &&
-			inner.outside.some((p) => ["Any", "Error"].includes(p.at(-1)!)) &&
-			STD_DYN_METHODS.has(name));
-	if (fromStd)
-		found.push({
-			target: "outside",
-			sure: false,
-			inherent: true,
-			unseen: "std",
-			receiver: step,
+/** The methods of an inherent `impl`, of a repo type or of `dyn Port`. */
+function implMethods(
+	query: Query,
+	type: Ty,
+	shape: string | null,
+): { method: Method; known: Known }[] {
+	const { env, name } = query;
+	const { index } = env;
+	const impls =
+		type.k === "repo"
+			? (index.inherent.get(type.decl.key) ?? [])
+			: type.k === "bound" &&
+				  type.dyn &&
+				  type.traits.length === 1 &&
+				  type.outside.length === 0
+				? (index.dynInherent.get(`r:${type.traits[0].key}`) ?? [])
+				: [];
+	return impls.flatMap((impl) => {
+		const methods = impl.methods.get(name);
+		if (!methods) return [];
+		const fit = type.k === "repo" ? fits(env, impl, type) : "yes";
+		if (fit === "no") return [];
+		return methods.flatMap((method) => {
+			const form = shape === null ? "yes" : formFits(method.form, shape);
+			// rustc passes over a method that the call cannot see.
+			if (form === "no" || !canSee(index.graph, query.scope, method.decl))
+				return [];
+			const all = least(
+				least(fit, form),
+				knownOf(under(env, method.conditions)),
+			);
+			return [{ method, known: all }];
 		});
+	});
+}
+
+export const inherentOf = (
+	query: Query,
+	type: Ty,
+	shape: string | null,
+): Candidate[] =>
+	implMethods(query, type, shape).map(({ method, known }) =>
+		candidate(type, {
+			target: [method.decl],
+			sure: known === "yes",
+			inherent: true,
+		}),
+	);
+
+/**
+ * Whether a repo `impl` of the std trait writes the method for a type that may have the other bounds too: then it may run
+ * in place of std's.
+ */
+function writesStd(
+	env: Env,
+	trait: string,
+	name: string,
+	bounds: ReadonlySet<string>,
+): boolean {
+	const impls = env.index.traitImpls.byTrait.get(`s:${trait}`)?.all ?? [];
+	return impls.some(
+		({ written, target }) =>
+			written.has(name) &&
+			(target.k !== "repo" ||
+				[...bounds].every((key) => {
+					const [decl] = env.index.traits.get(key)?.decls ?? [];
+					return !decl || hasTraitRef(env, target, repoTrait(decl)) !== "no";
+				})),
+	);
+}
+
+/** A method that the trait itself gives: of its `repo` declaration, else outside. */
+function traitMethodTargets(
+	index: MethodIndex,
+	trait: TraitRef,
+	name: string,
+	needsBody: boolean,
+): Candidate["target"] {
+	if (trait.k !== "repo") return "outside";
+	const info = index.traits.get(trait.decl.key);
+	const methods = info?.methods.get(name);
+	// Without a body the method that runs is in an `impl` that the source does not show.
+	if (!methods || (needsBody && !info!.defaults.has(name))) return "unknown";
+	return methods.map((m) => m.decl);
+}
+
+/** The methods that the bounds of a `dyn` type or bounded parameter give it, which need no import. */
+export function boundMethods(
+	query: Query,
+	type: Ty & { k: "bound" },
+	shape: string | null,
+): Candidate[] {
+	const { env, name, scope } = query;
+	const { index } = env;
+	const closure = closureOf(index, type);
+	const found: Candidate[] = [];
+	const formOf = (form: Form): Known =>
+		shape === null ? "yes" : formFits(form, shape);
+	for (const key of closure.repo) {
+		const info = index.traits.get(key);
+		if (!info) continue;
+		for (const method of info.methods.get(name) ?? []) {
+			const form = formOf(method.form);
+			if (form === "no") continue;
+			const decl = info.decls[0];
+			found.push(
+				candidate(type, {
+					target: [method.decl],
+					sure: form === "yes" && under(env, method.conditions),
+					inherent: true,
+					trait: `r:${decl.key}`,
+					dispatch: true,
+				}),
+			);
+		}
+	}
+	for (const trait of closure.std) {
+		const table = STD_TRAITS.get(trait)?.get(name);
+		const form =
+			shape === null ? (table ? "yes" : "no") : tableFits(table, shape);
+		if (form === "no") continue;
+		// A call on a type parameter is one of the trait's method, whatever `impl` runs. Behind a `dyn` or `impl` type that
+		// the repo makes, or a supertrait of a repo trait, a repo `impl` may be the one that runs. Every method of `Error`
+		// has a body in std, and that is what such a call is taken to name.
+		const written =
+			(closure.repo.size > 0 || (!type.generic && trait !== "Error")) &&
+			writesStd(env, trait, name, closure.repo);
+		found.push(
+			candidate(type, {
+				target: written ? "unknown" : "outside",
+				sure:
+					form === "yes" && (written || !STD_UNSTABLE.has(`${trait}.${name}`)),
+				inherent: true,
+				std: true,
+				trait: `s:${trait}`,
+			}),
+		);
+	}
+	let hidden = closure.unknown;
+	for (const dep of closure.dep) {
+		if (dep.k !== "dep") continue;
+		const [crate] = dep.path;
+		const table = tableOf(index, scope, crate)?.traits.get(dep.path.at(-1)!);
+		if (!table) hidden = true;
+		const impls = index.traitImpls.byTrait.get(dep.id)?.all ?? [];
+		const written = impls.flatMap((impl) => impl.written.get(name) ?? []);
+		const forms = [
+			...(table?.get(name) ? [tableFits(table.get(name), shape ?? "")] : []),
+			...written.map((m) => formOf(m.form)),
+		];
+		if (shape === null ? forms.length === 0 : !forms.includes("yes")) continue;
+		found.push(
+			candidate(type, {
+				target: written.length > 0 ? "unknown" : "outside",
+				sure: true,
+				inherent: true,
+				trait: dep.id,
+			}),
+		);
+	}
+	if (hidden)
+		found.push(
+			candidate(type, {
+				target: "outside",
+				inherent: true,
+				unseen: "dependency",
+			}),
+		);
 	return found;
 }
 
-/** A method written as `self: Rc<Self>` and the like. */
-function wrappedCandidates(query: Query, place: Ty): Candidate[] {
-	const wrapper = peel(place);
-	if (!isPointer(wrapper)) return [];
-	const inner = peel(wrapper.args[0] ?? UNKNOWN);
-	const { index, name } = query;
-	const byTrait =
-		implsWith(index, name).some(
-			(impl) =>
-				formIn(index, impl, name) === "other" &&
-				fit(impl.target, inner) !== "no",
-		) ||
-		// A `dyn` or a bounded generic has the methods of its bounds.
-		(inner.k === "bound" &&
-			(inner.traits.some((t) => index.traits.get(t)?.get(name) === "other") ||
-				inner.outside.some(
-					(path) =>
-						!STD_CRATES.has(path[0]) ||
-						STD_TRAITS.get(path.at(-1)!)?.get(name) === "other",
-				)));
-	return [
-		...(byTrait ? [unknownCandidate(inner)] : []),
-		...inherentOf(query, inner)
-			.filter(([method]) => method.form === "other")
-			.map(([method]) => ({
-				target: [method.decl],
-				sure: false,
-				inherent: true,
-				receiver: inner,
-			})),
+/** The methods of `type` itself: of its inherent impls, its bounds, or of a pointer. */
+function inherentCandidates(
+	query: Query,
+	type: Ty,
+	shape: string,
+): Candidate[] {
+	const { name } = query;
+	if (type.k === "repo") return inherentOf(query, type, shape);
+	if (type.k === "bound")
+		return [
+			...boundMethods(query, type, shape),
+			...inherentOf(query, type, shape),
+		];
+	if (!isPointer(type)) return [];
+	const own = OWN_TRAITS.get(type.name)!;
+	const outside = (sure: boolean) =>
+		candidate(type, {
+			target: "outside",
+			sure,
+			inherent: true,
+			std: true,
+		});
+	if (tableFits(own.methods.get(name), shape) === "yes") return [outside(true)];
+	return tableFits(own.maybeMethods.get(name), shape) === "no"
+		? []
+		: [outside(false)];
+}
+
+/** What the trait declares for `self` of the method, or null when it does not declare it. */
+export function declaredForms(
+	query: Query,
+	trait: TraitRef,
+): { form: Form; conditions: readonly string[] }[] | null {
+	const { env, name } = query;
+	const table = (form: SelfForm | undefined) =>
+		form ? [{ form: SELF_SHAPES[form], conditions: [] }] : null;
+	if (trait.k === "repo")
+		return env.index.traits.get(trait.decl.key)?.methods.get(name) ?? null;
+	if (trait.k === "std") return table(STD_TRAITS.get(trait.name)?.get(name));
+	// A trait of a dependency that was not read declares at least what an `impl` of it writes.
+	const read = dependencies(query).traits.find((t) => t.trait.id === trait.id);
+	const forms = [
+		...(read ? [SELF_SHAPES[read.form]] : []),
+		...writtenForms(env.index, trait, name),
 	];
+	return forms.length > 0
+		? [...new Set(forms)].map((form) => ({ form, conditions: [] }))
+		: null;
 }
 
-export function candidatesAt(query: Query, place: Ty): Candidate[] {
-	const implementors: [Ty, SelfForm][] = [[place, "value"]];
-	if (place.k === "ref")
-		implementors.push([place.to, place.mut ? "mut" : "ref"]);
-	return [
-		...implementors.flatMap(([type, form]) => [
-			...inherentCandidates(query, type, form),
-			...traitCandidates(query, type, form),
-		]),
-		...wrappedCandidates(query, place),
-	];
+/** The forms in which impls of a trait write the method. */
+function writtenForms(
+	index: MethodIndex,
+	trait: TraitRef,
+	name: string,
+): ReadonlySet<Form> {
+	const key = `written\0${trait.id}\0${name}`;
+	let forms = index.cache.get(key) as Set<Form> | undefined;
+	if (!forms) {
+		forms = new Set(
+			index.traitImpls.byTrait
+				.get(trait.id)
+				?.all.flatMap((impl) =>
+					(impl.written.get(name) ?? []).map((m) => m.form),
+				),
+		);
+		index.cache.set(key, forms);
+	}
+	return forms;
 }
 
-/** What the parameters in `pattern` stand for when it covers `actual`. */
-export function bindings(pattern: Ty, actual: Ty): Map<string, Ty> {
-	const into = new Map<string, Ty>();
-	bind(pattern, actual, into);
-	return into;
+const best = (all: Known[]): Known =>
+	all.includes("yes") ? "yes" : all.includes("maybe") ? "maybe" : "no";
+
+/** How well `self` of the method of an impl, written or declared, fits the view. */
+function implForm(
+	query: Query,
+	impl: TraitImpl,
+	declared: readonly { form: Form }[],
+	shape: string | null,
+): { form: Known; methods: Method[] | undefined } {
+	const methods = impl.written.get(query.name);
+	const forms = (methods ?? declared).map((m) => m.form);
+	const form =
+		shape === null
+			? forms.length > 0
+				? "yes"
+				: "no"
+			: best(forms.map((f) => formFits(f, shape)));
+	return { form, methods };
 }
 
-function bind(pattern: Ty, actual: Ty, into: Map<string, Ty>): void {
-	if (isParameter(pattern))
-		into.set((pattern as { name: string }).name.slice(1), actual);
-	else if (pattern.k === "ref" && actual.k === "ref")
-		bind(pattern.to, actual.to, into);
-	else if (
-		(pattern.k === "repo" || pattern.k === "std") &&
-		(actual.k === "repo" || actual.k === "std")
-	)
-		pattern.args.forEach((arg, i) =>
-			bind(arg, actual.args[i] ?? UNKNOWN, into),
+/** What an impl of a trait runs for the method. */
+function implTarget(
+	query: Query,
+	trait: TraitRef,
+	methods: Method[] | undefined,
+): Candidate["target"] {
+	const { env, name } = query;
+	return methods
+		? methods.map((m) => m.decl)
+		: traitMethodTargets(env.index, trait, name, true);
+}
+
+/**
+ * The candidates that a trait gives to `type`, for `self` as `shape`; null for a path call, which takes every form and
+ * the functions without `self`.
+ */
+export function traitCandidates(
+	query: Query,
+	{ ref: trait, in: where }: InScope,
+	type: Ty,
+	shape: string | null,
+): Candidate[] {
+	const { env, name } = query;
+	const { index } = env;
+	const declared = declaredForms(query, trait);
+	const matches = (form: Form) =>
+		shape === null || formFits(form, shape) !== "no";
+	const isDeclared = declared?.some((m) => matches(m.form)) ?? false;
+	if (!isDeclared && ![...writtenForms(index, trait, name)].some(matches))
+		return [];
+	const found: Candidate[] = [];
+	const inside = knownOf(where === "in");
+	const std = trait.k === "std";
+	// rustc passes over an unstable method of std when anything else fits.
+	const unstable = std && STD_UNSTABLE.has(`${trait.name}.${name}`);
+	let sure = false;
+	const unsure: number[] = [];
+	for (const impl of implsFor(env, trait, type)) {
+		const { form, methods } = implForm(query, impl, declared ?? [], shape);
+		if (form === "no") continue;
+		const fit = fits(env, impl, type);
+		if (fit === "no") continue;
+		if (!impl.traitArgs) {
+			if (fit === "yes") sure = true;
+			else unsure.push(found.length);
+		}
+		const gated = methods?.every((m) => under(env, m.conditions)) ?? true;
+		found.push(
+			candidate(type, {
+				target: implTarget(query, trait, methods),
+				sure:
+					!(unstable && !methods) &&
+					[inside, fit, form, knownOf(gated)].every((k) => k === "yes"),
+				inherent: false,
+				trait: trait.id,
+				std: std && !methods,
+			}),
+		);
+	}
+	// Impls of one trait do not overlap, so beside one that is certain an uncertain one cannot hold.
+	if (sure) for (const i of unsure.reverse()) found.splice(i, 1);
+	if (sure || !isDeclared) return found;
+	const has = hasTraitRef(env, type, trait, false, true);
+	if (has === "no") return found;
+	const form =
+		shape === null
+			? "yes"
+			: best(declared!.map((m) => formFits(m.form, shape)));
+	const gated = declared!.every((m) => under(env, m.conditions));
+	found.push(
+		candidate(type, {
+			target: traitMethodTargets(index, trait, name, type.k !== "bound"),
+			sure:
+				!unstable &&
+				[inside, has, form, knownOf(gated)].every((k) => k === "yes"),
+			inherent: false,
+			trait: trait.id,
+			std,
+			dispatch: trait.k === "repo" && type.k === "bound",
+		}),
+	);
+	return found;
+}
+
+/** Whether std may have an inherent method of the name for the type, or for what a pointer holds. */
+function mayBeStd(type: Ty, shape: string, name: string): boolean {
+	if ((shape.match(/[&<]/gu)?.length ?? 0) > 1) return false;
+	const isPlain = (t: Ty) => t.k === "std" && !isPointer(t);
+	const behind = (t: Ty): Ty =>
+		isPointer(t)
+			? t.name === "Pin"
+				? behindPin(t.args[0] ?? UNKNOWN)
+				: (t.args[0] ?? UNKNOWN)
+			: t;
+	const behindPin = (p: Ty): Ty =>
+		p.k === "ref" ? p.to : isPointer(p) ? (p.args[0] ?? UNKNOWN) : p;
+	const inner = behind(type);
+	if (STD_SELF_METHODS.has(name) && isPlain(inner)) return true;
+	return (
+		STD_DYN_METHODS.has(name) &&
+		inner.k === "bound" &&
+		inner.dyn &&
+		inner.outside.some((p) => ["Any", "Error"].includes(p.at(-1)!))
+	);
+}
+
+/** Whether a macro may give the type an inherent method that the source does not show. */
+export function mayBeMacro(query: Query, type: Ty): boolean {
+	const { env, name } = query;
+	if (type.k !== "repo" || !isOpen(env.index, type.decl)) return false;
+	// A type cannot have two inherent methods of one name.
+	return !(env.index.inherent.get(type.decl.key) ?? []).some(
+		(impl) => impl.methods.has(name) && fits(env, impl, type) === "yes",
+	);
+}
+
+/** What the impls of bodies and of types without a name may add to the type. */
+export function looseCandidates(query: Query, type: Ty): Candidate[] {
+	return (query.env.index.loose.get(query.name) ?? [])
+		.filter((impl) => mayBeLoose(impl, type))
+		.map((impl) =>
+			candidate(type, { target: "unknown", inherent: impl.trait === null }),
 		);
 }
 
-/** `type` with each parameter replaced by what `bound` has for it. */
-function substitute(type: Ty, bound: ReadonlyMap<string, Ty>): Ty {
-	if (isParameter(type))
-		return bound.get((type as { name: string }).name.slice(1)) ?? UNKNOWN;
-	if (type.k === "ref") return ref(substitute(type.to, bound), type.mut);
-	return type.k === "repo" || type.k === "std"
-		? { ...type, args: type.args.map((arg) => substitute(arg, bound)) }
-		: type;
+/** What may be in the places of `type` without the source showing it. */
+function unseen(query: Query, type: Ty, shape: string): Candidate[] {
+	const found: Candidate[] = [];
+	if (mayBeMacro(query, type))
+		found.push(
+			candidate(type, { target: "unknown", inherent: true, unseen: "macro" }),
+		);
+	if (mayBeStd(type, shape, query.name))
+		found.push(
+			candidate(type, {
+				target: "outside",
+				inherent: true,
+				std: true,
+				unseen: "std",
+			}),
+		);
+	found.push(...looseCandidates(query, type));
+	return found;
 }
 
-/** The type that a repo type dereferences to; null when it does not. */
-function derefTarget(query: Query, type: Ty & { k: "repo" }): Ty | null {
-	let target: Ty | null = null;
-	for (const impl of outsideImpls(query.index, "Deref", type.decl)) {
-		if (
-			impl.target.k === "unknown" &&
-			impl.words?.has(type.decl.name) === false
+/** What a trait that a macro may add any method to may give the type. */
+export function openTraitCandidates(query: Query, type: Ty): Candidate[] {
+	const open = new Set(openTraits(query.env.index).map((t) => t.id));
+	if (open.size === 0) return [];
+	return traitsFor(query)
+		.filter(
+			({ ref: trait }) =>
+				open.has(trait.id) && hasTraitRef(query.env, type, trait) !== "no",
 		)
-			continue;
-		const fits = fit(impl.target, type);
-		if (fits === "no") continue;
-		if (target || fits === "maybe" || impl.bounded || !impl.derefTarget)
-			return UNKNOWN;
-		if (!under(query, impl.conditions)) return UNKNOWN;
-		target = substitute(impl.derefTarget, bindings(impl.target, type));
-	}
-	return target;
+		.map(({ ref: trait }) =>
+			candidate(type, {
+				target: "unknown",
+				inherent: false,
+				trait: trait.id,
+				unseen: "macro",
+			}),
+		);
 }
 
-/** Where rustc looks after `step`; null when it looks no further. */
-export const nextStep = (
-	index: MethodIndex,
-	step: Ty,
-	scope: Scope,
-): Ty | null =>
-	derefOf({ index, scope, conditions: new Set(), name: "" }, step);
+/** A trait from a dependency that an import may bring, whose methods are not known. */
+export const fromImport = (type: Ty): Candidate =>
+	candidate(type, {
+		target: "outside",
+		inherent: false,
+		unseen: "dependency",
+	});
 
-export function derefOf(query: Query, step: Ty): Ty | null {
-	switch (step.k) {
-		case "ref":
-			return step.to;
-		case "std": {
-			if (step.name === "Pin") {
-				const pointer = step.args[0] ?? UNKNOWN;
-				return pointer.k === "std" && pointer.name === "Pin"
-					? UNKNOWN
-					: (derefOf(query, pointer) ?? UNKNOWN);
-			}
-			if (POINTERS.has(step.name)) return step.args[0] ?? UNKNOWN;
-			if (step.name === "Vec")
-				return { k: "std", name: "slice", args: [step.args[0] ?? UNKNOWN] };
-			if (step.name === "array")
-				return { k: "std", name: "slice", args: step.args };
-			return Object.hasOwn(DEREF_TARGETS, step.name)
-				? { k: "std", name: DEREF_TARGETS[step.name], args: [] }
-				: null;
+export function candidatesAt(query: Query, place: Ty): Candidate[] {
+	const found = views(place).flatMap(([type, shape]) => [
+		...inherentCandidates(query, type, shape),
+		...traitsFor(query).flatMap((trait) =>
+			traitCandidates(query, trait, type, shape),
+		),
+		...unseen(query, type, shape),
+		...openTraitCandidates(query, type),
+	]);
+	if (dependencies(query).open) found.push(fromImport(place));
+	return found;
+}
+
+/** Every trait method that may be found behind more references than are tried one by one. */
+export function deepCandidates(query: Query, base: Ty): Candidate["target"][] {
+	const { env, name } = query;
+	const { index } = env;
+	const targets: Candidate["target"][] = [];
+	const deep: Ty = { k: "std", name: "&*", args: [base] };
+	for (const { ref: trait } of traitsFor(query)) {
+		const declared = declaredForms(query, trait);
+		if (!declared && writtenForms(index, trait, name).size === 0) continue;
+		for (const impl of implsFor(env, trait, deep)) {
+			const { form, methods } = implForm(query, impl, declared ?? [], null);
+			if (form === "no" || fitsDeep(env, impl, base) === "no") continue;
+			targets.push(implTarget(query, trait, methods));
 		}
-		case "repo":
-			return derefTarget(query, step);
-		case "bound": {
-			if (step.target) return step.target;
-			const deref = step.outside.some(
-				(path) =>
-					!STD_CRATES.has(path[0]) ||
-					["Deref", "DerefMut"].includes(path.at(-1)!),
-			);
-			return deref ? UNKNOWN : null;
-		}
-		default:
-			return UNKNOWN;
+		if (declared && hasTraitRef(env, deep, trait, false, true) !== "no")
+			targets.push(traitMethodTargets(index, trait, name, true));
 	}
+	targets.push(...openTraitCandidates(query, deep).map((c) => c.target));
+	targets.push(...looseCandidates(query, base).map((c) => c.target));
+	if (dependencies(query).open) targets.push("outside");
+	return targets;
 }

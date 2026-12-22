@@ -1,0 +1,600 @@
+import { entriesOf, genericsIn } from "../lists.js";
+import type { CallScope, TraitName } from "../modules.js";
+import {
+	BLANKET_TRAITS,
+	OWN_TRAITS,
+	STD_TRAITS,
+	SUPERTRAITS,
+} from "../std-names.js";
+import { POINTERS, words } from "../std-table.js";
+import { type Ty, typeOf } from "../types.js";
+import {
+	type ImplHeader,
+	isParameter,
+	type MethodIndex,
+	targetKey,
+	type TraitImpl,
+	UNKNOWN,
+} from "./method-index.js";
+import { isOpen } from "./open.js";
+import {
+	isStdMethodTrait,
+	refOfPath,
+	repoTrait,
+	stdRef,
+	type BoundRef,
+	type TraitRef,
+} from "./trait-refs.js";
+
+export type Known = "yes" | "no" | "maybe";
+
+/** What a question about a type and a trait depends on, besides the two. */
+export type Env = {
+	index: MethodIndex;
+	conditions: ReadonlySet<string>; // the `cfg` predicates that the call is under
+	// The traits that a `where` clause around asks of anything but a plain parameter.
+	asked: ReadonlySet<string>;
+	key: string; // what tells the two sets apart from others
+};
+
+export const envOf = (
+	index: MethodIndex,
+	conditions: ReadonlySet<string>,
+	asked: ReadonlySet<string>,
+): Env => ({
+	index,
+	conditions,
+	asked,
+	key: `${[...conditions].sort()}\0${[...asked].sort()}`,
+});
+
+export const under = (env: Env, conditions: readonly string[]): boolean =>
+	conditions.every((c) => env.conditions.has(c));
+
+const RANK: Record<Known, number> = { no: 0, maybe: 1, yes: 2 };
+
+export const least = (a: Known, b: Known): Known =>
+	RANK[a] <= RANK[b] ? a : b;
+export const most = (a: Known, b: Known): Known => (RANK[a] >= RANK[b] ? a : b);
+
+export const isPointer = (
+	t: Ty,
+): t is Ty & { k: "std" } & { readonly pointer: true } =>
+	t.k === "std" && POINTERS.has(t.name);
+
+export const ref = (to: Ty, mut: boolean): Ty => ({ k: "ref", mut, to });
+
+const DEEP = "&*";
+
+/** Stands for `t` behind any number and kind of references. */
+export const deepRef = (t: Ty): Ty => ({ k: "std", name: DEEP, args: [t] });
+
+export const deepBase = (t: Ty): Ty | null =>
+	t.k === "std" && t.name === DEEP ? t.args[0] : null;
+
+// The source does not show how many references stand around the type, so these numbers and kinds are all tried.
+const CHAINS: boolean[][] = [
+	[],
+	[false],
+	[true],
+	[false, false],
+	[false, true],
+	[true, false],
+	[true, true],
+];
+
+export const chainsOf = (t: Ty): Ty[] =>
+	CHAINS.map((muts) => muts.reduceRight<Ty>((to, mut) => ref(to, mut), t));
+
+export function tyKey(t: Ty): string {
+	switch (t.k) {
+		case "repo":
+			return `${t.decl.key}<${t.args.map(tyKey)}>`;
+		case "std":
+			return `${t.name}<${t.args.map(tyKey)}>`;
+		case "ref":
+			return `&${t.mut ? "mut " : ""}${tyKey(t.to)}`;
+		case "maybeRef":
+			return `~${tyKey(t.to)}`;
+		case "outside":
+			return `::${t.name}`;
+		case "bound":
+			return `dyn[${t.traits.map((d) => d.key)}][${t.outside.map((p) => p.join("::"))}]${t.dyn}${t.sized}${t.generic}${t.target ? tyKey(t.target) : ""}`;
+		case "unknown":
+			return "?";
+	}
+}
+
+// A blanket impl can lead to ever larger types, and the answer for one of these depends only on the question.
+const MAX_DEPTH = 16;
+
+function depth(t: Ty): number {
+	switch (t.k) {
+		case "repo":
+		case "std":
+			return 1 + Math.max(0, ...t.args.map(depth));
+		case "ref":
+		case "maybeRef":
+			return 1 + depth(t.to);
+		default:
+			return 1;
+	}
+}
+
+export type Closure = {
+	repo: ReadonlySet<string>; // the keys of the traits
+	std: ReadonlySet<string>; // the names, supertraits included
+	dep: readonly TraitRef[];
+	unknown: boolean; // a supertrait does not resolve
+};
+
+/** The bounds of a `dyn` type or bounded parameter, with what they bring. */
+export function closureOf(
+	index: MethodIndex,
+	type: Ty & { k: "bound" },
+): Closure {
+	const repo = new Set<string>();
+	const std = new Set<string>();
+	const dep = new Map<string, TraitRef>();
+	let unknown = false;
+	const addStd = (name: string): void => {
+		if (std.has(name)) return;
+		std.add(name);
+		for (const above of SUPERTRAITS.get(name) ?? []) addStd(above);
+	};
+	const add = (trait: TraitRef | null): void => {
+		if (trait?.k === "std") addStd(trait.name);
+		else if (trait?.k === "dep") dep.set(trait.id, trait);
+		else if (trait?.k !== "repo") unknown = true;
+		else if (!repo.has(trait.decl.key)) {
+			repo.add(trait.decl.key);
+			for (const bound of index.traits.get(trait.decl.key)?.supers ?? [])
+				add(bound.trait);
+		}
+	};
+	for (const decl of type.traits) add({ k: "repo", id: "", decl });
+	for (const path of type.outside) add(refOfPath(path));
+	return { repo, std, dep: [...dep.values()], unknown };
+}
+
+const UNSIZED_STD = words("str slice Path OsStr CStr");
+
+/** Whether a type has no size. */
+export function unsized(env: Env, t: Ty, seen = new Set<string>()): Known {
+	switch (t.k) {
+		case "std":
+			return UNSIZED_STD.has(t.name) ? "yes" : "no";
+		case "maybeRef":
+			return unsized(env, t.to, seen) === "no" ? "no" : "maybe";
+		case "bound": {
+			if (t.dyn) return "yes";
+			if (t.sized) return "no";
+			const { dep, unknown } = closureOf(env.index, t);
+			return dep.length > 0 || unknown ? "maybe" : "yes";
+		}
+		case "repo":
+			return lastFieldUnsized(env, t, seen);
+		case "unknown":
+			return "maybe";
+		default:
+			return "no";
+	}
+}
+
+/** A struct with a last field that has no size has none either. */
+function lastFieldUnsized(
+	env: Env,
+	t: Ty & { k: "repo" },
+	seen: Set<string>,
+): Known {
+	const { decl, args } = t;
+	if (decl.kind !== "struct" || seen.has(decl.key)) return "no";
+	seen.add(decl.key);
+	const { graph } = env.index;
+	const { source } = graph.files.get(decl.file)!;
+	const body = decl.node.childForFieldName("body");
+	const last = entriesOf(body, source).at(-1)?.node;
+	const type =
+		body?.type === "field_declaration_list"
+			? last?.childForFieldName("type")
+			: last;
+	if (!type) return "no";
+	const names = genericsIn(
+		decl.node.childForFieldName("type_parameters"),
+		source,
+	).map(({ node }) => {
+		const name = node.childForFieldName("name");
+		return name ? source.slice(name.startIndex, name.endIndex) : "";
+	});
+	const generics = new Map(names.map((n, i) => [n, args[i] ?? UNKNOWN]));
+	const scope = { file: decl.file, modPath: decl.modPath, locals: [] };
+	const field = typeOf(type, scope, t, generics, graph);
+	return field.k === "unknown" ? "no" : unsized(env, field, seen);
+}
+
+export type Bindings = Map<string, Ty>;
+
+/** Whether `pattern`, the target of an `impl`, has the shape of `actual`, and what its parameters then stand for. */
+export function match(pattern: Ty, actual: Ty, into: Bindings): Known {
+	if (isParameter(pattern)) {
+		const name = pattern.name.slice(1);
+		const before = into.get(name);
+		if (before) {
+			if (before.k === "unknown" || actual.k === "unknown") return "maybe";
+			return tyKey(before) === tyKey(actual) ? "yes" : "no";
+		}
+		into.set(name, actual);
+		return actual.k === "maybeRef" ? "maybe" : "yes";
+	}
+	if (pattern.k === "unknown" || actual.k === "unknown") return "maybe";
+	if (actual.k === "maybeRef" || pattern.k === "maybeRef") return "maybe";
+	const all = (a: Ty[], b: Ty[]): Known =>
+		a.reduce<Known>(
+			(known, t, i) => least(known, match(t, b[i] ?? UNKNOWN, into)),
+			"yes",
+		);
+	switch (pattern.k) {
+		case "repo":
+			return actual.k === "repo" && actual.decl.key === pattern.decl.key
+				? all(pattern.args, actual.args)
+				: "no";
+		case "std":
+			return actual.k === "std" && actual.name === pattern.name
+				? all(pattern.args, actual.args)
+				: "no";
+		case "ref":
+			return actual.k === "ref" && actual.mut === pattern.mut
+				? match(pattern.to, actual.to, into)
+				: "no";
+		case "outside":
+			return actual.k === "outside" ? "maybe" : "no";
+		case "bound": {
+			// `dyn A` and `dyn A + Send` are two types.
+			const names = (t: Ty & { k: "bound" }) =>
+				`${t.traits.map((d) => d.key).sort()}|${t.outside.map((p) => p.at(-1)).sort()}`;
+			return actual.k === "bound" &&
+				actual.dyn &&
+				pattern.dyn &&
+				names(actual) === names(pattern)
+				? "yes"
+				: "no";
+		}
+	}
+}
+
+/** `type` with each parameter replaced by what `bound` has for it. */
+export function substitute(type: Ty, bound: ReadonlyMap<string, Ty>): Ty {
+	if (isParameter(type)) return bound.get(type.name.slice(1)) ?? UNKNOWN;
+	if (type.k === "ref") return ref(substitute(type.to, bound), type.mut);
+	return type.k === "repo" || type.k === "std"
+		? { ...type, args: type.args.map((arg) => substitute(arg, bound)) }
+		: type;
+}
+
+/** Whether what an `impl` writes as its target cannot name the type at all. */
+const isNotNamed = (header: ImplHeader, type: Ty): boolean => {
+	const name =
+		type.k === "repo" ? type.decl.name : type.k === "std" ? type.name : null;
+	return name !== null && header.words !== null && !header.words.has(name);
+};
+
+const holds = (env: Env, type: Ty, bound: BoundRef): Known =>
+	bound.trait ? hasTraitRef(env, type, bound.trait, bound.args) : "maybe";
+
+/** Whether an `impl` covers a type. */
+export function fits(env: Env, impl: ImplHeader, type: Ty): Known {
+	const bound: Bindings = new Map();
+	if (impl.target.k === "unknown" && isNotNamed(impl, type)) return "no";
+	let known = match(impl.target, type, bound);
+	if (known === "no") return known;
+	if (impl.fixed || !under(env, impl.conditions)) known = "maybe";
+	for (const [name, param] of impl.params) {
+		const stands = bound.get(name);
+		if (!stands) {
+			if (param.bounds.length > 0) known = least(known, "maybe");
+			continue;
+		}
+		if (param.sized) {
+			const none = unsized(env, stands);
+			if (none === "yes") return "no";
+			// A type that is not known is taken to have a size, or the `impl` would fit nothing for sure.
+			if (none === "maybe" && stands.k !== "unknown")
+				known = least(known, "maybe");
+		}
+		for (const needed of param.bounds) {
+			known = least(known, holds(env, stands, needed));
+			if (known === "no") return known;
+		}
+	}
+	for (const { subject, bounds } of impl.predicates) {
+		const stands = substitute(subject, bound);
+		for (const needed of bounds) {
+			known = least(
+				known,
+				stands.k === "unknown" ? "maybe" : holds(env, stands, needed),
+			);
+			if (known === "no") return known;
+		}
+	}
+	return known;
+}
+
+/** Whether an `impl` may cover `base` behind more references than are tried one by one. */
+export function fitsDeep(env: Env, impl: ImplHeader, base: Ty): Known {
+	let target = impl.target;
+	let refs = 0;
+	while (target.k === "ref") {
+		target = target.to;
+		refs++;
+	}
+	if (target.k === "unknown") return isNotNamed(impl, base) ? "no" : "maybe";
+	if (isParameter(target)) {
+		const needed = impl.params.get(target.name.slice(1))?.bounds ?? [];
+		const mayHold = (bound: BoundRef) =>
+			[...chainsOf(base), deepRef(base)].some(
+				(t) => holds(env, t, bound) !== "no",
+			);
+		return needed.every(mayHold) ? "maybe" : "no";
+	}
+	return refs > 1 && fits(env, { ...impl, target }, base) !== "no"
+		? "maybe"
+		: "no";
+}
+
+/** The impls of a trait that may cover the type, or all that may cover anything. */
+export function implsFor(
+	env: Env,
+	trait: TraitRef,
+	type: Ty,
+): readonly TraitImpl[] {
+	const own = env.index.traitImpls.byTrait.get(trait.id);
+	if (!own) return [];
+	const key = targetKey(type);
+	if (key === null || deepBase(type)) return own.all;
+	const named = own.byTarget.get(key) ?? [];
+	const any = own.byTarget.get("*");
+	return any ? [...named, ...any] : named;
+}
+
+/** The type that is left without the references and pointers around it. */
+function core(t: Ty): Ty {
+	if (t.k === "ref" || t.k === "maybeRef") return core(t.to);
+	const base = deepBase(t);
+	if (base) return core(base);
+	return isPointer(t) ? core(t.args[0] ?? UNKNOWN) : t;
+}
+
+/** Whether the source shows that the type does not have the trait, when nothing shows that it does. */
+function isRuledOut(env: Env, type: Ty, trait: TraitRef): boolean {
+	const { index } = env;
+	const base = core(type);
+	if (base.k === "unknown") return false;
+	const isOpenType = base.k === "repo" && isOpen(index, base.decl);
+	if (trait.k === "repo") return !isOpen(index, trait.decl) && !isOpenType;
+	if (trait.k !== "std") return false;
+	if (trait.name === "Copy" || trait.name === "Default")
+		return (type.k === "repo" || deepBase(type)?.k === "repo") && !isOpenType;
+	if (!isStdMethodTrait(trait)) return false;
+	if (base.k === "repo") return !isOpenType;
+	if (base.k !== "bound") return false;
+	const closure = closureOf(index, base);
+	return (
+		closure.dep.length === 0 &&
+		!closure.unknown &&
+		!(
+			base.dyn &&
+			[...closure.std].some((name) => (STD_TRAITS.get(name)?.size ?? 0) > 0)
+		)
+	);
+}
+
+/** Whether a loose `impl` of the trait may cover the type. */
+function hasLoose(env: Env, type: Ty, trait: TraitRef): boolean {
+	const name =
+		trait.k === "repo"
+			? trait.decl.name
+			: trait.k === "std"
+				? trait.name
+				: null;
+	if (name === null) return false;
+	return (env.index.looseTraits.get(name) ?? []).some((impl) =>
+		mayBeLoose(impl, core(type)),
+	);
+}
+
+export function mayBeLoose(
+	impl: {
+		types: ReadonlySet<string> | null;
+		words: ReadonlySet<string>;
+		blanket: boolean;
+	},
+	type: Ty,
+): boolean {
+	if (impl.blanket) return true;
+	if (type.k === "repo")
+		return impl.types
+			? impl.types.has(type.decl.key)
+			: impl.words.has(type.decl.name);
+	return type.k === "std" && !impl.types?.size && impl.words.has(type.name);
+}
+
+type Asking = {
+	open: Map<string, number>; // the questions that are being asked, by their depth
+	low: number; // the depth of the outermost question that an answer since has run into
+	known: Map<string, Known>;
+};
+
+function askingOf(index: MethodIndex): Asking {
+	let asking = index.cache.get("asking") as Asking | undefined;
+	if (!asking) {
+		asking = { open: new Map(), low: Infinity, known: new Map() };
+		index.cache.set("asking", asking);
+	}
+	return asking;
+}
+
+/**
+ * Whether a type has a trait. A question that is already being asked counts as no inside itself. `aside`: leave out the
+ * repo's impls of this trait for the type itself.
+ */
+export function hasTraitRef(
+	env: Env,
+	type: Ty,
+	trait: TraitRef,
+	args = false,
+	aside = false,
+): Known {
+	const asking = askingOf(env.index);
+	const key = `${tyKey(type)}\0${trait.id}\0${aside}\0${env.key}`;
+	let known = asking.known.get(key);
+	if (known === undefined) {
+		const above = asking.open.get(key);
+		if (above !== undefined) {
+			asking.low = Math.min(asking.low, above);
+			return "no";
+		}
+		if (depth(type) > MAX_DEPTH) return "maybe";
+		const at = asking.open.size;
+		const outer = asking.low;
+		asking.low = Infinity;
+		asking.open.set(key, at);
+		try {
+			known = evaluate(env, type, trait, aside);
+		} finally {
+			asking.open.delete(key);
+		}
+		// An answer that rests on a question around it is only that question's to keep.
+		if (asking.low >= at) asking.known.set(key, known);
+		asking.low = Math.min(outer, asking.low < at ? asking.low : Infinity);
+	}
+	return args && known !== "no" ? "maybe" : known;
+}
+
+const UNSIZED_GIVEN = words("Borrow BorrowMut Any ToString");
+
+/** What std gives the trait for without an `impl` in the repo: derives, bounds, pointers and blanket impls. */
+function fromStd(env: Env, type: Ty, trait: TraitRef): Known {
+	let known: Known = "no";
+	if (type.k === "bound") {
+		const closure = closureOf(env.index, type);
+		const isBound =
+			trait.k === "repo"
+				? closure.repo.has(trait.decl.key)
+				: trait.k === "std"
+					? closure.std.has(trait.name)
+					: closure.dep.some((dep) => dep.id === trait.id);
+		if (isBound) known = "yes";
+	}
+	if (trait.k !== "std") return known;
+	const { name } = trait;
+	if (type.k === "repo") {
+		for (const derive of env.index.derives.get(type.decl.key) ?? []) {
+			if (derive.name !== name && !(name === "Clone" && derive.name === "Copy"))
+				continue;
+			// A derive on a generic type needs the trait for each type argument.
+			const each = (derive.generic ? type.args : []).reduce<Known>(
+				(all, arg) => least(all, hasTraitRef(env, arg, trait)),
+				under(env, derive.conditions) ? "yes" : "maybe",
+			);
+			known = most(known, each);
+		}
+	}
+	const own =
+		type.k === "ref"
+			? OWN_TRAITS.get(type.mut ? "&mut" : "&")
+			: isPointer(type)
+				? OWN_TRAITS.get(type.name)
+				: undefined;
+	if (own) {
+		const inner =
+			type.k === "ref"
+				? type.to
+				: ((type as Ty & { k: "std" }).args[0] ?? UNKNOWN);
+		if (own.always.includes(name)) known = "yes";
+		else if (own.maybe.includes(name)) known = most(known, "maybe");
+		else if (own.whenInner.includes(name)) {
+			const has = hasTraitRef(env, inner, trait);
+			const whole = type.k === "ref" || unsized(env, inner) === "no";
+			known = most(known, whole ? has : least(has, "maybe"));
+		}
+	}
+	const none = UNSIZED_GIVEN.has(name) ? "no" : unsized(env, type);
+	if (none === "yes") return known;
+	const cap: Known = none === "maybe" ? "maybe" : "yes";
+	for (const [premise, given] of BLANKET_TRAITS) {
+		if (!given.includes(name)) continue;
+		const has =
+			premise === "*" ? "yes" : hasTraitRef(env, type, stdRef(premise));
+		known = most(known, least(has, cap));
+	}
+	return known;
+}
+
+/** `hasTraitRef` for `deep`, which never has a trait for sure. */
+function mayHaveDeep(
+	env: Env,
+	base: Ty,
+	trait: TraitRef,
+	aside: boolean,
+): boolean {
+	const fitsOne =
+		!aside &&
+		implsFor(env, trait, deepRef(base)).some(
+			(impl) => fitsDeep(env, impl, base) !== "no",
+		);
+	if (fitsOne) return true;
+	if (trait.k !== "std") return false;
+	const mayBe = (t: Ty, asked: TraitRef) => hasTraitRef(env, t, asked) !== "no";
+	for (const own of [OWN_TRAITS.get("&")!, OWN_TRAITS.get("&mut")!]) {
+		if (own.always.includes(trait.name) || own.maybe.includes(trait.name))
+			return true;
+		if (
+			own.whenInner.includes(trait.name) &&
+			chainsOf(base).some((t) => mayBe(t, trait))
+		)
+			return true;
+	}
+	return [...BLANKET_TRAITS].some(
+		([premise, given]) =>
+			given.includes(trait.name) &&
+			(premise === "*" || mayBe(deepRef(base), stdRef(premise))),
+	);
+}
+
+function evaluate(env: Env, type: Ty, trait: TraitRef, aside: boolean): Known {
+	if (type.k === "unknown") return "maybe";
+	if (trait.k === "std" && trait.name === "Sized") {
+		const none = unsized(env, type);
+		return none === "yes" ? "no" : none === "maybe" ? "maybe" : "yes";
+	}
+	const base = deepBase(type);
+	let known: Known = "no";
+	if (base) {
+		if (mayHaveDeep(env, base, trait, aside)) known = "maybe";
+	} else {
+		if (!aside)
+			for (const impl of implsFor(env, trait, type)) {
+				known = most(known, fits(env, impl, type));
+				if (known === "yes") return known;
+			}
+		known = most(known, fromStd(env, type, trait));
+	}
+	if (known === "yes") return known;
+	if (known === "no" && !isRuledOut(env, type, trait)) known = "maybe";
+	if (env.asked.has(trait.id) || hasLoose(env, type, trait))
+		known = most(known, "maybe");
+	return known;
+}
+
+/** Whether a type has a trait, seen from a call in `scope`. `args`: the bound that asks has arguments. */
+export function hasTrait(
+	index: MethodIndex,
+	type: Ty,
+	{ trait, args }: { trait: TraitName; args: boolean },
+	scope: CallScope,
+	aside = false,
+): Known {
+	const env = envOf(index, scope.conditions ?? new Set(), new Set());
+	const ref = "decl" in trait ? repoTrait(trait.decl) : refOfPath(trait.path);
+	return hasTraitRef(env, type, ref, args, aside);
+}

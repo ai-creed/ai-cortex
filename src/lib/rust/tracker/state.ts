@@ -38,6 +38,7 @@ export type Context = {
 	self: Ty;
 	traits: readonly TraitName[]; // of the `impl` and the traits around, which rustc has in scope there
 	conditions: ReadonlySet<string>;
+	asked: ReadonlySet<string>; // what a `where` clause around asks of anything but a plain parameter
 	poisoned: boolean; // the source around did not parse, so bindings may be missing
 };
 

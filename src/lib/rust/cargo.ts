@@ -220,14 +220,23 @@ function workspaceMembers(repo: Repo, root: Workspace): Set<string> {
 	return members;
 }
 
+const CRATES_IO = new Set([
+	"registry+https://github.com/rust-lang/crates.io-index",
+	"sparse+https://index.crates.io/",
+]);
+
 function lockedVersions(repo: Repo, dir: string): Map<string, string[]> {
 	const source = repo.manifests.get(join(dir, "Cargo.lock"));
 	const lock = source === undefined ? undefined : parseToml(source);
 	const versions = new Map<string, string[]>();
 	for (const entry of Array.isArray(lock?.package) ? lock.package : []) {
 		const name = text(table(entry).name);
-		const version = text(table(entry).version);
+		let version = text(table(entry).version);
 		if (name === undefined || version === undefined) continue;
+		// A fork or a private crate under the same version number need not have the same items.
+		const from = text(table(entry).source);
+		if (from !== undefined && !CRATES_IO.has(from))
+			version = `${version} from ${from}`;
 		const all = versions.get(name) ?? [];
 		if (!all.includes(version)) all.push(version);
 		versions.set(name, all);

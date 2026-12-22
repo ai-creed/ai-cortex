@@ -1,34 +1,28 @@
 import type { Node } from "web-tree-sitter";
 import type { CallEdge } from "../../models.js";
-import type { Decl } from "../declarations.js";
-import {
-	boundsOf,
-	byEntry,
-	byPlace,
-	entriesOf,
-	type Entry,
-	isReceiver,
-} from "../lists.js";
+import { byEntry, byPlace, entriesOf, type Entry } from "../lists.js";
 import {
 	findFunction,
 	findMethod,
-	type Found,
+	findTraitFunction,
 	type Outcome,
-	parameterNames,
+	repoTrait,
+	stdRefAt,
+	type Surroundings,
+	type TraitRef,
 } from "../methods.js";
 import type { Resolution } from "../modules.js";
 import { PRIMITIVES, STD_CRATES } from "../prelude.js";
+import { STD_TRAIT_MODULES, STD_TRAITS } from "../std-names.js";
 import { stdMethod, words } from "../std-table.js";
-import { namedType, type Ty, typeOf } from "../types.js";
+import { namedType, type Ty } from "../types.js";
 import {
 	constructorOf,
 	declaredResult,
 	fieldOf,
 	isAlias,
 	made,
-	keptFor,
 	resultOfAll,
-	signatureNames,
 } from "./repo-decls.js";
 import {
 	childrenOf,
@@ -45,6 +39,7 @@ import {
 	writtenBy,
 } from "./scopes.js";
 import type { Context, Frame, Walk } from "./state.js";
+import { functionResult, parametersOfAll } from "./signatures.js";
 import {
 	argOf,
 	behind,
@@ -61,16 +56,10 @@ import {
 	UNKNOWN,
 } from "./types.js";
 
-const WRAPPERS = words("Box Rc Arc Mutex RwLock RefCell Cell");
-const BUILDERS = words(
-	"Vec VecDeque HashMap HashSet BTreeMap BTreeSet String PathBuf",
-);
-const BUILDS = words("new with_capacity default from");
 const NEVER_MACROS = words("panic todo unimplemented unreachable bail");
 const UNIT_MACROS = words(
 	"assert assert_eq assert_ne debug_assert debug_assert_eq debug_assert_ne print println eprint eprintln ensure",
 );
-const COLLECTIONS = words("Vec VecDeque HashSet BTreeSet");
 // The functions of std that return `!`.
 const DIVERGING = words(
 	"process::exit process::abort panic::panic_any panic::resume_unwind hint::unreachable_unchecked alloc::handle_alloc_error",
@@ -197,6 +186,8 @@ type Target = {
 	takes: () => Ty[]; // what is written for the arguments
 	type: (args: Ty[]) => Ty;
 	kind: CallEdge["kind"];
+	// For a call that its arguments decide.
+	decide?: (types: Ty[]) => Target;
 };
 
 const unprovedTarget = (name: string): Target => ({
@@ -279,141 +270,63 @@ function resolved(
 	return first.kind === "variable" ? localTarget : unproved();
 }
 
-/** The `Fn` signature that a parameter or one of its bounds writes, as a function type. */
-function signatureOf(node: Node): Node | null {
-	switch (node.type) {
-		case "function_type":
-			return node.childForFieldName("trait") ? node : null;
-		case "reference_type":
-		case "higher_ranked_trait_bound": {
-			const inner = node.childForFieldName("type");
-			return inner && signatureOf(inner);
-		}
-		case "abstract_type":
-		case "dynamic_type": {
-			const inner = node.childForFieldName("trait");
-			return inner && signatureOf(inner);
-		}
-		case "generic_type": {
-			const [inner] = childrenOf(node.childForFieldName("type_arguments"));
-			return inner?.type === "dynamic_type" || inner?.type === "bounded_type"
-				? signatureOf(inner)
-				: null;
-		}
-		case "bounded_type": {
-			const [inner] = childrenOf(node);
-			return inner ? signatureOf(inner) : null;
-		}
-		default:
-			return null;
+const surroundings = (context: Context): Surroundings => ({
+	conditions: context.conditions,
+	around: context.traits,
+	asked: context.asked,
+});
+
+/** The trait that the owner of a path names, if it names one. */
+function traitNamed(found: Resolution): TraitRef | null {
+	if (found.kind === "decls") {
+		const [first] = found.decls;
+		return first.kind === "interface" &&
+			found.decls.every((d) => d.key === first.key)
+			? repoTrait(first)
+			: null;
 	}
+	if (found.kind !== "outside" || !STD_CRATES.has(found.path[0])) return null;
+	const trait = stdRefAt(found.path);
+	return trait.k === "std" &&
+		(STD_TRAITS.has(trait.name) || STD_TRAIT_MODULES.has(trait.name))
+		? trait
+		: null;
 }
 
-/**
- * The types that a function writes for the places of its arguments. A generic of its own is not known here, because the
- * call decides it. `method`: the receiver is passed outside the argument list, so it has no place.
- */
-function parameterTypes(
+/** `Trait::name(...)`, whose `impl` the written type or the first argument picks. */
+function traitCall(
 	walk: Walk,
-	decl: Decl,
-	owner: Ty | null,
-	method: boolean,
-): Ty[] {
-	const { scope, self, generics } = signatureNames(walk, decl, owner, []);
-	const file = walk.graph.files.get(decl.file)!;
-	const own = parameterNames(
-		file,
-		decl.node.childForFieldName("type_parameters"),
-	);
-	const read = (node: Node) => typeOf(node, scope, self, generics, walk.graph);
-	const parameters = entriesOf(
-		decl.node.childForFieldName("parameters"),
-		file.source,
-	).filter(({ node }) => !method || !isReceiver(node));
-	const types = parameters.map(({ node }) => {
-		const type =
-			node.type === "parameter" ? node.childForFieldName("type") : null;
-		if (!type || isReceiver(node)) return UNKNOWN;
-		const name = file.source.slice(type.startIndex, type.endIndex);
-		const signatures = (
-			own.includes(name) ? boundsOf(decl.node, name, file.source) : [type]
-		).flatMap((bound) => signatureOf(bound) ?? []);
-		if (signatures.length === 0) return read(type);
-		return join(
-			signatures.map((signature) => {
-				const inputs = entriesOf(
-					signature.childForFieldName("parameters"),
-					file.source,
-				);
-				const output = signature.childForFieldName("return_type");
-				return std(
-					"fn",
-					...inputs.map((input) => read(input.node)),
-					output ? read(output) : UNIT,
-				);
-			}),
-		);
-	});
-	return byPlace(parameters, types).map(join);
-}
-
-const methodTakes = new WeakMap<Decl, Ty[]>();
-const pathTakes = new WeakMap<Decl, Ty[]>();
-
-function parametersOfAll(
-	walk: Walk,
-	decls: Decl[],
-	owner: Ty | null,
-	method: boolean,
-): Ty[] {
-	const all = decls.map((decl) =>
-		keptFor(walk, decl, method ? methodTakes : pathTakes, () =>
-			parameterTypes(walk, decl, owner, method),
-		),
-	);
-	const length = Math.max(0, ...all.map((list) => list.length));
-	return Array.from({ length }, (_, i) =>
-		join(all.map((list) => list[i] ?? UNKNOWN)),
-	);
-}
-
-/** What the result of a call to a function on a std or repo type is. */
-function functionResult(
-	walk: Walk,
-	found: Found,
-	type: Ty,
+	trait: TraitRef,
 	name: string,
+	self: Ty | undefined,
 	explicit: Ty[],
-	args: Ty[],
-): Ty {
-	const { outcome } = found;
-	if (outcome.kind === "linked")
-		return resultOfAll(walk, outcome.candidates, found.owner, explicit);
-	if (outcome.kind !== "outside") return UNKNOWN;
-	const [first] = args;
-	if (name === "clone" && first?.k === "ref") {
-		const to = first.to;
-		const same =
-			(type.k === "repo" && to.k === "repo" && to.decl === type.decl) ||
-			(type.k === "std" && to.k === "std" && to.name === type.name);
-		return same ? to : UNKNOWN;
-	}
-	if (type.k === "repo") return name === "default" ? type : UNKNOWN;
-	if (type.k !== "std") return UNKNOWN;
-	if (WRAPPERS.has(type.name) && name === "new")
-		return std(type.name, first ?? UNKNOWN);
-	if (!BUILDERS.has(type.name) || !BUILDS.has(name)) return UNKNOWN;
-	// What goes into a new collection is for what happens to it later to show.
-	const slots = type.name.endsWith("Map")
-		? 2
-		: COLLECTIONS.has(type.name)
-			? 1
-			: 0;
-	return slots > 0 &&
-		name !== "from" &&
-		type.args.every((a) => a.k === "unknown")
-		? std(type.name, ...Array<Ty>(slots).fill(FREE))
-		: type;
+	frame: Frame,
+	context: Context,
+): Target {
+	const scope = scopeOf(walk, frame, context);
+	const around = surroundings(context);
+	const find = (arg?: Ty) =>
+		findTraitFunction(walk.index, trait, name, { self, arg }, scope, around);
+	const first = find();
+	return {
+		outcome: first.outcome,
+		kind: "call",
+		takes: () =>
+			first.outcome.kind === "linked"
+				? parametersOfAll(walk, first.outcome.candidates, first.owner, false)
+				: [],
+		type: () => UNKNOWN,
+		decide: ([arg]) => {
+			const found = find(arg);
+			const type = self ?? (arg?.k === "ref" ? arg.to : (arg ?? UNKNOWN));
+			return {
+				outcome: found.outcome,
+				kind: "call",
+				takes: () => [],
+				type: (args) => functionResult(walk, found, type, name, explicit, args),
+			};
+		},
+	};
 }
 
 /** What a call of a name or path calls. */
@@ -428,14 +341,14 @@ function pathCall(
 	const name = nameOf(walk, nameNode);
 	const prefix = callee.childForFieldName("path");
 	const scope = scopeOf(walk, frame, context);
-	const onType = (type: Ty, trait: string | null): Target => {
+	const onType = (type: Ty, owner?: string): Target => {
 		const found = findFunction(
 			walk.index,
 			type,
 			name,
 			scope,
-			context.conditions,
-			trait,
+			surroundings(context),
+			owner,
 		);
 		const { outcome } = found;
 		return {
@@ -451,8 +364,25 @@ function pathCall(
 
 	if (prefix?.type === "bracketed_type") {
 		const [inner] = childrenOf(prefix);
-		if (!inner || inner.type === "qualified_type") return unprovedTarget(name);
-		return onType(written(walk, inner, frame, context), null);
+		if (!inner) return unprovedTarget(name);
+		if (inner.type !== "qualified_type")
+			return onType(written(walk, inner, frame, context));
+		const type = inner.childForFieldName("type");
+		const alias = inner.childForFieldName("alias");
+		const segments = alias && segmentsOf(walk, alias);
+		const trait =
+			segments && traitNamed(resolve(walk, segments, "type", frame, context));
+		return type && trait
+			? traitCall(
+					walk,
+					trait,
+					name,
+					written(walk, type, frame, context),
+					explicit,
+					frame,
+					context,
+				)
+			: unprovedTarget(name);
 	}
 	const segments = segmentsOf(walk, callee);
 	if (!segments) return unprovedTarget(name);
@@ -525,8 +455,11 @@ function pathCall(
 				frame,
 				context,
 			);
-		return segments.length === 2 ? onType(type, null) : unprovedTarget(name);
+		return segments.length === 2 ? onType(type) : unprovedTarget(name);
 	}
+	// The bounds of a type parameter say which functions it has.
+	if (local?.k === "generic" && local.type.k === "bound")
+		return segments.length === 2 ? onType(local.type) : unprovedTarget(name);
 	if (local && local.k !== "item") return unprovedTarget(name);
 	const found = resolve(walk, segments, "value", frame, context);
 	const whole = () => resolved(walk, found, name, explicit, frame, context);
@@ -534,10 +467,14 @@ function pathCall(
 	if (found.kind === "decls" && found.decls[0].kind === "enum_member")
 		return whole();
 	if (!prefix) return whole();
+	const trait = traitNamed(
+		resolve(walk, segments.slice(0, -1), "type", frame, context),
+	);
+	if (trait)
+		return traitCall(walk, trait, name, undefined, explicit, frame, context);
 
 	const named = namedType(prefix, scope, context.self, names, walk.graph);
-	const last = segments.at(-2)!;
-	if (named.k !== "unknown") return onType(named, last);
+	if (named.k !== "unknown") return onType(named, segments.at(-2));
 	const owner = resolve(walk, segments.slice(0, -1), "type", frame, context);
 	if (owner.kind === "decls") return unprovedTarget(name);
 	// A trait's method named under an owner that is not known may run as the method of an `impl`.
@@ -546,9 +483,12 @@ function pathCall(
 	// By convention a module is lower case and a type is not.
 	if (
 		owner.kind === "outside" &&
-		(/^[A-Z]/u.test(last) || PRIMITIVES.has(last))
+		(/^[A-Z]/u.test(segments.at(-2)!) || PRIMITIVES.has(segments.at(-2)!))
 	)
-		return onType({ k: "outside", name: owner.path.join("::") }, last);
+		return onType(
+			{ k: "outside", name: owner.path.join("::") },
+			segments.at(-2),
+		);
 	return whole();
 }
 
@@ -579,6 +519,21 @@ function outsideResult(
 	return stdMethod(receiver, name, closureResult).result;
 }
 
+const OWNING = words("into_owned to_mut to_owned");
+
+/** A `Cow` owns what `ToOwned` says, which is the type itself only when `Clone` says so. */
+function hasOwnToOwned(walk: Walk, chosen: Ty, name: string): boolean {
+	if (chosen.k !== "std" || chosen.name !== "Cow" || !OWNING.has(name))
+		return false;
+	const [held] = chosen.args;
+	return (
+		held?.k === "repo" &&
+		(walk.index.traitImpls.byTrait.get("s:ToOwned")?.all ?? []).some(
+			({ target }) => target.k !== "repo" || target.decl.key === held.decl.key,
+		)
+	);
+}
+
 function methodCall(
 	walk: Walk,
 	node: Node,
@@ -595,8 +550,7 @@ function methodCall(
 		receiver,
 		name,
 		scopeOf(walk, frame, context),
-		context.conditions,
-		context.traits,
+		surroundings(context),
 	);
 	const params = found.chosen.map(
 		(chosen) => stdMethod(chosen, name, UNKNOWN).params,
@@ -634,7 +588,9 @@ function methodCall(
 	const [index, type] = certain ? [args[0]?.node, types[0]] : [];
 	return join(
 		found.chosen.map((chosen) =>
-			outsideResult(chosen, name, closureResult, index, type ?? UNKNOWN),
+			hasOwnToOwned(walk, chosen, name)
+				? UNKNOWN
+				: outsideResult(chosen, name, closureResult, index, type ?? UNKNOWN),
 		),
 	);
 }
@@ -699,8 +655,9 @@ export function call(
 	const explicit = typeArguments(walk, turbofish, frame, context);
 	const target = pathCall(walk, callee, explicit, frame, context);
 	const types = walkArgs(target.takes);
-	record(walk, nameNode, node, target.kind, target.outcome, context);
-	return target.type(types);
+	const decided = target.decide?.(types) ?? target;
+	record(walk, nameNode, node, decided.kind, decided.outcome, context);
+	return decided.type(types);
 }
 
 /** The types written in a turbofish. A lifetime takes no place among the type parameters. */

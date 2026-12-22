@@ -1,21 +1,39 @@
 import type { Node } from "web-tree-sitter";
+import { blocksAround } from "../blocks.js";
 import {
 	attributesOf,
 	type Decl,
 	type FileDecls,
 	type ImplDecl,
 } from "../declarations.js";
-import { entriesOf, genericsIn, isReceiver } from "../lists.js";
+import { boundsOf, entriesOf, genericsIn, isReceiver } from "../lists.js";
 import { addTo, memberKey } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { conditionsOf } from "../module-tree.js";
-import { type ModuleGraph, resolvePath } from "../modules.js";
-import { STD_CRATES } from "../prelude.js";
+import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
 import { STD_TRAITS } from "../std-names.js";
 import { words } from "../std-table.js";
 import { printTy, type SelfForm, type Ty, typeOf } from "../types.js";
+import {
+	type BoundRef,
+	readBounds,
+	segmentsIn,
+	traitAt,
+	type TraitRef,
+} from "./trait-refs.js";
 
-export type Form = SelfForm | null; // null: an associated function
+/**
+ * How `self` is written, such as "Self", "&Self" or "Rc<Self>"; "other" for what cannot be told, and null for an
+ * associated function.
+ */
+export type Form = string | null;
+
+export const SELF_SHAPES: Record<SelfForm, string> = {
+	value: "Self",
+	ref: "&Self",
+	mut: "&mut Self",
+	other: "other",
+};
 
 export type Method = {
 	decl: Decl;
@@ -23,59 +41,71 @@ export type Method = {
 	conditions: readonly string[];
 };
 
-type InherentImpl = {
+export type Param = { bounds: BoundRef[]; sized: boolean };
+
+/** `where` on anything but a plain parameter of the `impl`. */
+export type Predicate = { subject: Ty; bounds: BoundRef[] };
+
+/** What the two kinds of `impl` say about the types that they cover. */
+export type ImplHeader = {
 	target: Ty;
-	bounded: boolean;
-	methods: Map<string, Method[]>;
+	params: ReadonlyMap<string, Param>;
+	predicates: readonly Predicate[];
+	fixed: boolean; // it writes an array length, which `Ty` does not keep
+	words: ReadonlySet<string> | null; // of a target that is not known; null when one of them is an alias
+	conditions: readonly string[];
 };
 
-type TraitRef =
-	| { k: "repo"; decl: Decl }
-	| { k: "std"; name: string }
-	| { k: "other" };
+export type InherentImpl = ImplHeader & { methods: Map<string, Method[]> };
 
-type TraitImpl = {
+export type TraitImpl = ImplHeader & {
 	trait: TraitRef;
-	traitName: string; // as written, without its path
-	target: Ty;
-	words: ReadonlySet<string> | null; // of a target that is not known; null when one of them is an alias
-	bounded: boolean;
-	conditions: readonly string[];
-	written: Map<string, Form>;
+	traitArgs: boolean; // there may be other impls of the trait for the same type
+	written: Map<string, Method[]>;
 	derefTarget: Ty | null; // `type Target`, of a `Deref`
 };
 
-type OutsideImpls = {
-	byType: Map<Decl, TraitImpl[]>;
-	rest: TraitImpl[]; // for anything but a single type of the repo
+export type TraitInfo = {
+	decls: Decl[]; // the variants that `cfg` picks between
+	methods: Map<string, Method[]>;
+	defaults: Set<string>; // the methods that have a body
+	supers: BoundRef[];
+	anyMethod: boolean; // a macro among its items may add any method
 };
 
 /** An `impl` that the declarations do not hold: in a body, or for a type that they cannot name. */
 export type LooseImpl = {
-	words: ReadonlySet<string>; // of the type
+	types: ReadonlySet<string> | null; // the keys of the types, when they resolve
+	words: ReadonlySet<string>;
 	blanket: boolean;
+	trait: string | null; // the last name of its trait
 	methods: Set<string>;
+};
+
+export type Derive = {
+	name: string;
+	conditions: readonly string[];
+	generic: boolean;
+};
+
+/** The impls of one trait, also by what their target is. */
+export type ImplsOfTrait = {
+	all: TraitImpl[];
+	byTarget: Map<string, TraitImpl[]>;
 };
 
 export type MethodIndex = {
 	graph: ModuleGraph;
-	inherent: Map<Decl, InherentImpl[]>;
-	traitImpls: TraitImpl[];
-	// The impls that write a method of the name, or whose trait declares one.
-	byMethod: Map<string, TraitImpl[]>;
-	// The impls of the traits that are not of the repo, by the name of the trait.
-	outside: Map<string, OutsideImpls>;
-	stdTraits: Set<string>; // those that the repo implements
-	loose: LooseImpl[];
-	traits: Map<Decl, Map<string, Form>>;
-	derives: Map<
-		Decl,
-		{ name: string; conditions: readonly string[]; generic: boolean }[]
-	>;
+	inherent: Map<string, InherentImpl[]>; // by the key of the type
+	dynInherent: Map<string, InherentImpl[]>; // `impl dyn Port`, by the id of the trait
+	traitImpls: ImplsOfTrait & { byTrait: Map<string, ImplsOfTrait> };
+	traits: Map<string, TraitInfo>; // by the key of the trait
+	named: Map<string, Map<string, TraitRef>>; // the traits that may have a method, by its name and their id
+	loose: Map<string, LooseImpl[]>; // by the name of a method
+	looseTraits: Map<string, LooseImpl[]>; // by the last name of the trait
+	derives: Map<string, Derive[]>; // by the key of the type
 	methodNames: Set<string>;
-	scopes: Map<string, string>; // answers of traitScope
-	// The methods of the traits of dependencies that a scope imports; null when any name may be among them.
-	imports: Map<string, ReadonlySet<string> | null>;
+	cache: Map<string, unknown>; // answers that the lookup keeps
 };
 
 export const UNKNOWN: Ty = { k: "unknown" };
@@ -89,34 +119,57 @@ export const parameterType = (name: string): Ty => ({
 	args: [],
 });
 
+export const isParameter = (
+	t: Ty,
+): t is Ty & { k: "std"; name: `$${string}` } =>
+	t.k === "std" && t.name.startsWith(PARAMETER);
+
+/** What the targets of impls and the types that they may cover are sorted by; null for what any of them may be. */
+export function targetKey(t: Ty): string | null {
+	switch (t.k) {
+		case "repo":
+			return `r:${t.decl.key}`;
+		case "std":
+			return isParameter(t) ? null : `s:${t.name}`;
+		case "ref":
+			return "&";
+		case "bound":
+			return "dyn";
+		case "outside":
+			return "outside";
+		default:
+			return null;
+	}
+}
+
 const DERIVABLE = words(
 	"Clone Copy Debug Default PartialEq Eq PartialOrd Ord Hash",
 );
 
-function selfForm(node: Node, source: string): Form {
-	const [first] = entriesOf(node.childForFieldName("parameters"), source);
-	if (!first || !isReceiver(first.node)) return null;
-	const text = (n: Node) => source.slice(n.startIndex, n.endIndex);
-	const type = first.node.childForFieldName("type");
-	if (!type) {
-		const written = text(first.node);
-		if (!written.startsWith("&")) return "value";
-		return /\bmut\b/u.test(written) ? "mut" : "ref";
-	}
-	const written = text(type).replace(/'\w+|\s/gu, "");
-	if (written === "Self") return "value";
-	if (written === "&Self") return "ref";
-	return written === "&mutSelf" ? "mut" : "other";
+const textIn = (source: string, node: Node): string =>
+	source.slice(node.startIndex, node.endIndex);
+
+export function selfShape(written: string): string {
+	const shape = written
+		.replace(/'\w+/gu, "")
+		.replace(/\s+/gu, " ")
+		.replace(/(\w+\s?::\s?)+/gu, "")
+		.replace(/ ?([<>&,]) ?/gu, "$1")
+		.replace(/&mut /gu, "&mut ")
+		.trim();
+	const clean = shape.replace(/&mut(?=\S)/gu, "&mut ");
+	return /\bSelf\b/u.test(clean) ? clean : "other";
 }
 
-const hasBounds = (impl: ImplDecl): boolean => {
-	const parameters = impl.generics?.namedChildren ?? [];
-	const owner = impl.type.parent;
-	return (
-		parameters.some((p) => p?.childForFieldName("bounds")) ||
-		Boolean(owner?.namedChildren.some((c) => c?.type === "where_clause"))
-	);
-};
+export function selfForm(node: Node, source: string): Form {
+	const [first] = entriesOf(node.childForFieldName("parameters"), source);
+	if (!first || !isReceiver(first.node)) return null;
+	const type = first.node.childForFieldName("type");
+	if (type) return selfShape(textIn(source, type));
+	const written = textIn(source, first.node);
+	if (!written.startsWith("&")) return "Self";
+	return /\bmut\b/u.test(written) ? "&mut Self" : "&Self";
+}
 
 export const parameterNames = (
 	file: FileDecls,
@@ -124,119 +177,11 @@ export const parameterNames = (
 ): string[] =>
 	genericsIn(generics, file.source).map(({ node }) => {
 		const name = node.childForFieldName("name");
-		return name ? file.source.slice(name.startIndex, name.endIndex) : "";
+		return name ? textIn(file.source, name) : "";
 	});
 
-/** The names of the `fn` items written in a token tree. */
-const functionsIn = (text: string): string[] =>
-	[...text.matchAll(/\bfn\s+(?:r#)?(\w+)/gu)].map((match) => match[1]);
-
-function traitRef(
-	graph: ModuleGraph,
-	file: FileDecls,
-	impl: ImplDecl,
-): { trait: TraitRef; traitName: string } {
-	const node = impl.trait!;
-	const text = file.source.slice(node.startIndex, node.endIndex);
-	const segments = text
-		.split("<")[0]
-		.split("::")
-		.map((s) => s.trim().replace(/^r#/u, ""));
-	const traitName = segments.at(-1)!;
-	const scope = { file: file.file, modPath: impl.modPath, locals: [] };
-	const found = resolvePath(graph, scope, segments, "type");
-	if (
-		found.kind === "decls" &&
-		found.decls.length === 1 &&
-		found.decls[0].kind === "interface"
-	)
-		return { trait: { k: "repo", decl: found.decls[0] }, traitName };
-	if (found.kind === "outside" && STD_CRATES.has(found.path[0])) {
-		const last = found.path.at(-1)!;
-		const name = last === "Write" ? `${found.path.at(-2)}::Write` : last;
-		if (STD_TRAITS.has(name))
-			return { trait: { k: "std", name }, traitName: last };
-	}
-	return { trait: { k: "other" }, traitName };
-}
-
-export function buildMethodIndex(
-	files: ReadonlyMap<string, FileDecls>,
-	graph: ModuleGraph,
-): MethodIndex {
-	const index: MethodIndex = {
-		graph,
-		inherent: new Map(),
-		traitImpls: [],
-		byMethod: new Map(),
-		outside: new Map(),
-		stdTraits: new Set(),
-		loose: [],
-		traits: new Map(),
-		derives: new Map(),
-		methodNames: new Set(),
-		scopes: new Map(),
-		imports: new Map(),
-	};
-	const aliases = aliasesIn(files);
-	for (const file of files.values()) addFile(index, file, aliases);
-	for (const impl of index.traitImpls) {
-		const declared =
-			impl.trait.k === "repo"
-				? index.traits.get(impl.trait.decl)
-				: impl.trait.k === "std"
-					? STD_TRAITS.get(impl.trait.name)
-					: undefined;
-		for (const name of new Set([
-			...impl.written.keys(),
-			...(declared?.keys() ?? []),
-		]))
-			addTo(index.byMethod, name, impl);
-		if (impl.trait.k === "repo") continue;
-		if (impl.trait.k === "std") index.stdTraits.add(impl.trait.name);
-		let outside = index.outside.get(impl.traitName);
-		if (!outside) {
-			outside = { byType: new Map(), rest: [] };
-			index.outside.set(impl.traitName, outside);
-		}
-		if (impl.target.k === "repo") addTo(outside.byType, impl.target.decl, impl);
-		else outside.rest.push(impl);
-	}
-	return index;
-}
-
-/** The impls of a trait from outside the repo that may cover a type of the repo. */
-export function outsideImpls(
-	index: MethodIndex,
-	trait: string,
-	type: Decl,
-): TraitImpl[] {
-	const impls = index.outside.get(trait);
-	if (!impls) return [];
-	const own = impls.byType.get(type);
-	return own ? [...own, ...impls.rest] : impls.rest;
-}
-
-export const implsWith = (index: MethodIndex, name: string): TraitImpl[] =>
-	index.byMethod.get(name) ?? [];
-
-/** The form of a method of an impl: as written, or as the trait declares it. */
-export function formIn(
-	index: MethodIndex,
-	impl: TraitImpl,
-	name: string,
-): Form | undefined {
-	const written = impl.written.get(name);
-	if (written !== undefined) return written;
-	if (impl.trait.k === "repo")
-		return index.traits.get(impl.trait.decl)?.get(name);
-	return impl.trait.k === "std"
-		? STD_TRAITS.get(impl.trait.name)?.get(name)
-		: undefined;
-}
-
 const wordsOf = (node: Node, source: string): string[] =>
-	source.slice(node.startIndex, node.endIndex).match(/\w+/gu) ?? [];
+	textIn(source, node).match(/\w+/gu) ?? [];
 
 /** The names that stand for a type of another name: type aliases and renamed imports. */
 const aliasesIn = (files: ReadonlyMap<string, FileDecls>): Set<string> =>
@@ -249,57 +194,237 @@ const aliasesIn = (files: ReadonlyMap<string, FileDecls>): Set<string> =>
 		]),
 	);
 
-function addFile(
+/** What the header of an `impl` says about the types that it covers. */
+function headerOf(
+	graph: ModuleGraph,
+	file: FileDecls,
+	impl: ImplDecl,
+	aliases: ReadonlySet<string>,
+): ImplHeader {
+	const owner = impl.type.parent!;
+	const names = parameterNames(file, impl.generics);
+	const generics = new Map(names.map((n) => [n, parameterType(n)]));
+	const scope = { file: file.file, modPath: impl.modPath, locals: [] };
+	const read = (node: Node) => typeOf(node, scope, UNKNOWN, generics, graph);
+	const target = read(impl.type);
+	const params = new Map<string, Param>();
+	for (const name of names) {
+		const found = readBounds(graph, scope, boundsOf(owner, name, file.source));
+		params.set(name, { bounds: found.bounds, sized: !found.relaxed });
+	}
+	const predicates = owner.namedChildren
+		.filter((c) => c?.type === "where_clause")
+		.flatMap((clause) => entriesOf(clause, file.source))
+		.flatMap(({ node }) => {
+			const left = node.childForFieldName("left");
+			if (!left || names.includes(textIn(file.source, left))) return [];
+			const bounds = entriesOf(node.childForFieldName("bounds"), file.source);
+			return [
+				{
+					subject: read(left),
+					bounds: readBounds(
+						graph,
+						scope,
+						bounds.map((b) => b.node),
+					).bounds,
+				},
+			];
+		});
+	const isFixed = (node: Node): boolean => {
+		const length =
+			node.type === "array_type" && node.childForFieldName("length");
+		return (
+			(length !== null &&
+				length !== false &&
+				!names.includes(textIn(file.source, length))) ||
+			node.namedChildren.some((c) => c !== null && isFixed(c))
+		);
+	};
+	const written = target.k === "unknown" ? wordsOf(impl.type, file.source) : [];
+	return {
+		target,
+		params,
+		predicates,
+		fixed: isFixed(impl.type),
+		words: written.some((word) => aliases.has(word)) ? null : new Set(written),
+		conditions: conditionsOf(owner, file.source),
+	};
+}
+
+function addTraitImpl(index: MethodIndex, impl: TraitImpl): void {
+	const add = (to: ImplsOfTrait) => {
+		to.all.push(impl);
+		addTo(to.byTarget, targetKey(impl.target) ?? "*", impl);
+	};
+	add(index.traitImpls);
+	let own = index.traitImpls.byTrait.get(impl.trait.id);
+	if (!own) {
+		own = { all: [], byTarget: new Map() };
+		index.traitImpls.byTrait.set(impl.trait.id, own);
+	}
+	add(own);
+}
+
+export function nameTrait(
+	index: MethodIndex,
+	name: string,
+	trait: TraitRef,
+): void {
+	let traits = index.named.get(name);
+	if (!traits) {
+		traits = new Map();
+		index.named.set(name, traits);
+	}
+	traits.set(trait.id, trait);
+}
+
+export function buildMethodIndex(
+	files: ReadonlyMap<string, FileDecls>,
+	graph: ModuleGraph,
+): MethodIndex {
+	const index: MethodIndex = {
+		graph,
+		inherent: new Map(),
+		dynInherent: new Map(),
+		traitImpls: { all: [], byTarget: new Map(), byTrait: new Map() },
+		traits: new Map(),
+		named: new Map(),
+		loose: new Map(),
+		looseTraits: new Map(),
+		derives: new Map(),
+		methodNames: new Set(),
+		cache: new Map(),
+	};
+	const aliases = aliasesIn(files);
+	for (const file of files.values()) addTypes(index, file);
+	for (const file of files.values()) addImpls(index, file, aliases);
+	for (const [name, methods] of STD_TRAITS)
+		for (const method of methods.keys())
+			nameTrait(index, method, {
+				k: "std",
+				id: `s:${name}`,
+				name,
+			});
+	return index;
+}
+
+const methodIn = (file: FileDecls, decl: Decl): Method => ({
+	decl,
+	form: selfForm(decl.node, file.source),
+	conditions: conditionsOf(decl.node, file.source),
+});
+
+function addImpls(
 	index: MethodIndex,
 	file: FileDecls,
 	aliases: ReadonlySet<string>,
 ): void {
 	const { graph } = index;
-	const methodOf = (decl: Decl): Method => ({
-		decl,
-		form: selfForm(decl.node, file.source),
-		conditions: conditionsOf(decl.node, file.source),
-	});
 	const known = new Set<number>();
 	for (const impl of file.impls) {
 		known.add(impl.type.startIndex);
-		const generics = new Map(
-			parameterNames(file, impl.generics).map((n) => [n, parameterType(n)]),
-		);
-		const scope = { file: file.file, modPath: impl.modPath, locals: [] };
-		const target = typeOf(impl.type, scope, UNKNOWN, generics, graph);
-		const methods = impl.methods.map(methodOf);
-		for (const method of methods) index.methodNames.add(method.decl.name);
-		if (impl.trait) {
-			// `cfg` may pick between several targets, and then they have to agree.
-			const targets = impl.members
-				.filter((m) => m.kind === "type" && m.name === "Target")
-				.flatMap((m) => m.node.childForFieldName("type") ?? [])
-				.map((node) => typeOf(node, scope, target, generics, graph));
-			const agreed = new Set(targets.map(printTy)).size === 1;
-			const words =
-				target.k === "unknown" ? wordsOf(impl.type, file.source) : [];
-			index.traitImpls.push({
-				...traitRef(graph, file, impl),
-				derefTarget:
-					targets.length === 0 ? null : agreed ? targets[0] : UNKNOWN,
-				target,
-				words: words.some((word) => aliases.has(word)) ? null : new Set(words),
-				bounded: hasBounds(impl),
-				conditions: conditionsOf(impl.type.parent!, file.source),
-				written: new Map(methods.map((m) => [m.decl.name, m.form])),
-			});
+		const header = headerOf(graph, file, impl, aliases);
+		const byName = new Map<string, Method[]>();
+		for (const decl of impl.methods) {
+			addTo(byName, decl.name, methodIn(file, decl));
+			index.methodNames.add(decl.name);
+		}
+		if (!impl.trait) {
+			addInherent(index, file, impl, { ...header, methods: byName });
 			continue;
 		}
-		const byName = new Map<string, Method[]>();
-		for (const method of methods) addTo(byName, method.decl.name, method);
-		const entry = { target, bounded: hasBounds(impl), methods: byName };
-		for (const type of implTypes(graph, file, impl))
-			addTo(index.inherent, type, entry);
+		const scope = { file: file.file, modPath: impl.modPath, locals: [] };
+		const segments = segmentsIn(impl.trait, file.source);
+		const trait: TraitRef = segments
+			? traitAt(graph, scope, segments)
+			: { k: "unknown", id: "u:", name: "" };
+		const generics = new Map(
+			[...header.params.keys()].map((n) => [n, parameterType(n)]),
+		);
+		// `cfg` may pick between several targets, and then they have to agree.
+		const targets = impl.members
+			.filter((m) => m.kind === "type" && m.name === "Target")
+			.flatMap((m) => m.node.childForFieldName("type") ?? [])
+			.map((node) => typeOf(node, scope, header.target, generics, graph));
+		const agreed = new Set(targets.map(printTy)).size === 1;
+		addTraitImpl(index, {
+			...header,
+			trait,
+			traitArgs: impl.trait.type === "generic_type",
+			written: byName,
+			derefTarget: targets.length === 0 ? null : agreed ? targets[0] : UNKNOWN,
+		});
+		for (const name of byName.keys()) nameTrait(index, name, trait);
 	}
 	addRest(index, file, known);
-	addTypes(index, file);
 }
+
+function addInherent(
+	index: MethodIndex,
+	file: FileDecls,
+	impl: ImplDecl,
+	entry: InherentImpl,
+): void {
+	const { target } = entry;
+	if (target.k === "bound" && target.dyn) {
+		const [trait] = target.traits;
+		if (trait && target.traits.length === 1 && target.outside.length === 0)
+			addTo(index.dynInherent, `r:${trait.key}`, entry);
+		return;
+	}
+	const types = implTypes(index.graph, file, impl);
+	for (const type of types) addTo(index.inherent, type.key, entry);
+	// A type that cannot be told may be any of those that it names.
+	if (types.length === 0 && target.k === "unknown")
+		addLoose(index, {
+			types: null,
+			words: new Set(wordsOf(impl.type, file.source)),
+			blanket: false,
+			trait: null,
+			methods: new Set(entry.methods.keys()),
+		});
+}
+
+function addLoose(index: MethodIndex, impl: LooseImpl): void {
+	for (const name of impl.methods) addTo(index.loose, name, impl);
+	if (impl.trait !== null) addTo(index.looseTraits, impl.trait, impl);
+}
+
+/** The scope in which something is written that the declarations do not hold. */
+export function scopeAround(file: FileDecls, node: Node): Scope {
+	const modPath: string[] = [];
+	for (let up = node.parent; up; up = up.parent) {
+		const name = up.type === "mod_item" && up.childForFieldName("name");
+		if (name) modPath.unshift(textIn(file.source, name));
+	}
+	return { file: file.file, modPath, locals: blocksAround(file, node) };
+}
+
+/** The types of the repo that a written type names; null when that cannot be told. */
+function typesNamed(
+	graph: ModuleGraph,
+	scope: Scope,
+	segments: readonly string[],
+): ReadonlySet<string> | null {
+	const found = resolvePath(graph, scope, segments, "type");
+	if (found.kind === "decls")
+		return found.decls.some((d) => d.kind === "type")
+			? null
+			: new Set(found.decls.map((d) => d.key));
+	if (found.kind === "outside") return new Set();
+	// A type of a body is none of the types that have a key, unless it is another name for one.
+	if (found.kind !== "body") return null;
+	const item = scope.locals
+		.map((block) => block.items.get(segments[0])?.type)
+		.find((entries) => entries !== undefined);
+	return item?.every((entry) => entry.node.type !== "type_item")
+		? new Set()
+		: null;
+}
+
+/** The names of the `fn` items written in a token tree. */
+const functionsIn = (text: string): string[] =>
+	[...text.matchAll(/\bfn\s+(?:r#)?(\w+)/gu)].map((match) => match[1]);
 
 /** The `impl` blocks that `file.impls` lacks, and the methods that macros write. */
 function addRest(
@@ -307,8 +432,7 @@ function addRest(
 	file: FileDecls,
 	known: ReadonlySet<number>,
 ): void {
-	const text = (node: Node) =>
-		file.source.slice(node.startIndex, node.endIndex);
+	const text = (node: Node) => textIn(file.source, node);
 	const found = file.tree.rootNode.descendantsOfType([
 		"impl_item",
 		"macro_definition",
@@ -332,43 +456,95 @@ function addRest(
 			file,
 			node.childForFieldName("type_parameters"),
 		);
-		index.loose.push({
+		const trait = node.childForFieldName("trait");
+		const segments = segmentsIn(type, file.source);
+		const blanket = parameters.includes(text(type).replace(/^[&\s]+/u, ""));
+		addLoose(index, {
+			types:
+				segments && !blanket
+					? typesNamed(index.graph, scopeAround(file, node), segments)
+					: null,
 			words: new Set(wordsOf(type, file.source)),
-			blanket: parameters.includes(text(type).replace(/^[&\s]+/u, "")),
+			blanket,
+			trait: trait ? (segmentsIn(trait, file.source)?.at(-1) ?? null) : null,
 			methods,
 		});
 	}
 }
 
+const DERIVE = /\bderive\s*\(([^)]*)\)/u;
+
 function addTypes(index: MethodIndex, file: FileDecls): void {
 	for (const decl of file.decls) {
-		if (decl.kind === "interface") {
-			const members =
-				index.graph.members.get(
-					memberKey(decl.file, decl.modPath, decl.symbol.qualifiedName),
-				) ?? [];
-			const methods = new Map<string, Form>();
-			for (const member of members) {
-				if (member.kind !== "method") continue;
-				methods.set(member.name, selfForm(member.node, file.source));
-				index.methodNames.add(member.name);
-			}
-			index.traits.set(decl, methods);
-		}
+		if (decl.kind === "interface") addTrait(index, file, decl);
 		if (decl.kind !== "struct" && decl.kind !== "enum") continue;
 		const generic = decl.node.childForFieldName("type_parameters") !== null;
 		const derives = attributesOf(decl.node).flatMap((attribute) => {
-			const written = file.source.slice(
-				attribute.startIndex,
-				attribute.endIndex,
-			);
-			const list = /\bderive\s*\(([^)]*)\)/u.exec(written)?.[1];
+			const written = textIn(file.source, attribute);
+			const list = DERIVE.exec(written)?.[1];
 			const conditions = written.startsWith("cfg_attr") ? [written] : [];
 			return (list?.split(",") ?? [])
 				.map((path) => path.trim().split("::").at(-1)!)
 				.filter((name) => DERIVABLE.has(name))
 				.map((name) => ({ name, conditions, generic }));
 		});
-		if (derives.length > 0) index.derives.set(decl, derives);
+		if (derives.length > 0)
+			index.derives.set(decl.key, [
+				...(index.derives.get(decl.key) ?? []),
+				...derives,
+			]);
 	}
+}
+
+function addTrait(index: MethodIndex, file: FileDecls, decl: Decl): void {
+	const { graph } = index;
+	let info = index.traits.get(decl.key);
+	if (!info) {
+		info = {
+			decls: [],
+			methods: new Map(),
+			defaults: new Set(),
+			supers: [],
+			anyMethod: false,
+		};
+		index.traits.set(decl.key, info);
+	}
+	info.decls.push(decl);
+	const members =
+		graph.members.get(
+			memberKey(decl.file, decl.modPath, decl.symbol.qualifiedName),
+		) ?? [];
+	const trait = { k: "repo" as const, id: `r:${decl.key}`, decl };
+	for (const member of members) {
+		if (
+			member.kind !== "method" ||
+			member.node.startIndex < decl.node.startIndex
+		)
+			continue;
+		if (member.node.endIndex > decl.node.endIndex) continue;
+		addTo(info.methods, member.name, methodIn(file, member));
+		if (member.node.type === "function_item") info.defaults.add(member.name);
+		index.methodNames.add(member.name);
+		nameTrait(index, member.name, trait);
+	}
+	info.anyMethod ||= (
+		decl.node.childForFieldName("body")?.namedChildren ?? []
+	).some(
+		(child) =>
+			child?.type === "macro_invocation" ||
+			child?.namedChildren[0]?.type === "macro_invocation",
+	);
+	const where = decl.node.namedChildren
+		.filter((c) => c?.type === "where_clause")
+		.flatMap((clause) => entriesOf(clause, file.source))
+		.filter(({ node }) => {
+			const left = node.childForFieldName("left");
+			return left && textIn(file.source, left) === "Self";
+		})
+		.map(({ node }) => node);
+	const nodes = [decl.node, ...where]
+		.flatMap((node) => entriesOf(node.childForFieldName("bounds"), file.source))
+		.map(({ node }) => node);
+	const scope = { file: decl.file, modPath: decl.modPath, locals: [] };
+	info.supers.push(...readBounds(graph, scope, nodes).bounds);
 }

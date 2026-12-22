@@ -648,31 +648,37 @@ it.each([
 	[
 		"a by-value trait method",
 		"pub trait Go { fn hit(self); }\nimpl Go for Store { fn hit(self) {} }",
+		HIT,
 	],
 	[
 		"a default of a by-value trait method",
 		"pub trait Go { fn hit(self) {} }\nimpl Go for Store {}",
+		"src/lib.rs::Go.hit",
 	],
 	[
 		"an impl inside a function",
 		"pub trait Go { fn hit(self); }\nfn f() { impl Go for Store { fn hit(self) {} } }",
+		"::hit",
 	],
 	[
 		"an impl inside a const block",
 		"pub trait Go { fn hit(self); }\nconst _: () = { impl Go for Store { fn hit(self) {} } };",
+		"::hit",
 	],
-	["a blanket impl", "pub trait Go { fn hit(self) {} }\nimpl<T> Go for T {}"],
-	["a dependency import that may be a trait", "use dep::Other;"],
-])("does not link past what a trait may give: %s", async (_n, extra) => {
+	[
+		"a blanket impl",
+		"pub trait Go { fn hit(self) {} }\nimpl<T> Go for T {}",
+		"src/lib.rs::Go.hit",
+	],
+	["a dependency import that may be a trait", "use dep::Other;", "::hit"],
+])("does not link past what a trait may give: %s", async (_n, extra, want) => {
 	const items = `${PRELUDE}\n${extra}`;
-	expect(await probe(items, "s: Store", "s.hit();", "hit")).toEqual(["::hit"]);
+	expect(await probe(items, "s: Store", "s.hit();", "hit")).toEqual([want]);
 });
 
 it("does not link past a trait method that takes the pointer", async () => {
 	const items = `${PRELUDE}\npub trait Go { fn hit(self: Box<Self>); }\nimpl Go for Store { fn hit(self: Box<Self>) {} }`;
-	expect(await probe(items, "s: Box<Store>", "s.hit();", "hit")).toEqual([
-		"::hit",
-	]);
+	expect(await probe(items, "s: Box<Store>", "s.hit();", "hit")).toEqual([HIT]);
 });
 
 it("links the inherent method that no trait can take the place of", async () => {
@@ -884,7 +890,7 @@ pub struct Us { nm: Nm }
 it("has the trait of the enclosing impl in scope", async () => {
 	const items = `${NAMED}
 impl std::fmt::Display for Us { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { self.nm.fmt(f) } }`;
-	expect(await rowsTo(items, "Us.fmt", "fmt")).toEqual(["::fmt"]);
+	expect(await rowsTo(items, "Us.fmt", "fmt")).toEqual(["src/lib.rs::Nm.fmt"]);
 });
 
 it("has a repo trait of the enclosing impl in scope", async () => {
@@ -893,7 +899,7 @@ mod m { pub trait Go { fn go(&self) {} } }
 impl m::Go for Store {}
 pub struct U;
 impl m::Go for U { fn go(&self) { Store.go() } }`;
-	expect(await rowsTo(items, "U.go", "go")).toEqual(["::go"]);
+	expect(await rowsTo(items, "U.go", "go")).toEqual(["src/lib.rs::m.Go.go"]);
 });
 
 it.each([
@@ -1010,7 +1016,7 @@ it("does not call a method of a boxed dyn trait outside", async () => {
 	const items = "pub trait Cx { fn finish(self: Box<Self>) -> u8; }";
 	const body = "use std::hash::Hasher; c.finish();";
 	expect(await probe(items, "c: Box<dyn Cx>", body, "finish")).toEqual([
-		"::finish",
+		"src/lib.rs::Cx.finish+trait",
 	]);
 });
 
@@ -1270,6 +1276,8 @@ ${impl} { type Target = Holder; fn deref(&self) -> &Holder { todo!() } }`;
 	]);
 });
 
+const ZAPPED = "src/lib.rs::m.Zap.hit";
+
 const ZAP = `${PRELUDE}
 mod m { pub trait Zap { fn hit(&self) {} } }
 pub struct G;
@@ -1279,14 +1287,14 @@ pub struct U;
 `;
 
 it.each([
-	["a fn", "fn n(g: G) { g.hit(); }", MISS],
-	["a fn in a fn", "fn n() { fn k(g: G) { g.hit(); } }", MISS],
-	["a const", "const K: fn(G) = |g: G| g.hit();", MISS],
-	["a static", "static K: fn(G) = |g: G| g.hit();", MISS],
+	["a fn", "fn n(g: G) { g.hit(); }", ZAPPED],
+	["a fn in a fn", "fn n() { fn k(g: G) { g.hit(); } }", ZAPPED],
+	["a const", "const K: fn(G) = |g: G| g.hit();", ZAPPED],
+	["a static", "static K: fn(G) = |g: G| g.hit();", ZAPPED],
 	[
 		"a default method of a trait",
 		"trait N { fn n(&self, g: G) { g.hit(); } }",
-		MISS,
+		ZAPPED,
 	],
 	["an inherent impl", "struct L; impl L { fn n(g: G) { g.hit(); } }", HIT],
 	[
@@ -1355,7 +1363,7 @@ it.each([
 	[
 		"a generic parameter under a body alias",
 		"type T = Store; fn n<T: Go>(t: T) { t.hit(); }",
-		[MISS],
+		["src/lib.rs::Go.hit+trait"],
 	],
 	[
 		"a result named where the function stands",
@@ -1642,12 +1650,12 @@ it.each([
 it("has a trait of a glob in scope beside an item of its name", async () => {
 	const items = `${ZAP}\npub struct Zap;`;
 	const body = "g.hit(); { use crate::m::*; g.hit(); }";
-	expect(await probe(items, "g: G", body, "hit")).toEqual([HIT, MISS]);
+	expect(await probe(items, "g: G", body, "hit")).toEqual([HIT, ZAPPED]);
 });
 
 it("keeps a trait of an outer block in scope under an item of its name", async () => {
 	const body = "{ use crate::m::Zap; { struct Zap; g.hit(); } } g.hit();";
-	expect(await probe(ZAP, "g: G", body, "hit")).toEqual([MISS, HIT]);
+	expect(await probe(ZAP, "g: G", body, "hit")).toEqual([ZAPPED, HIT]);
 });
 
 const DEFAULTS = `${PRELUDE}

@@ -4,6 +4,7 @@ import {
 	type FileDecls,
 	type ImplDecl,
 	readVisibility,
+	traitAround,
 } from "../declarations.js";
 import { byPlace, entriesOf, genericsIn, rangesOf } from "../lists.js";
 import {
@@ -171,7 +172,7 @@ export function fieldAccess(
 		}
 		if (base.k === "std" && base.name === "tuple" && typeof field === "number")
 			return join([...passed, argOf(base, field)]);
-		step = nextStep(walk.index, base, scope);
+		step = nextStep(walk.index, base);
 	}
 	return step ? UNKNOWN : join(passed);
 }
@@ -227,7 +228,22 @@ export function implNames(
 ): { scope: Scope; self: Ty; generics: Map<string, Ty> } {
 	const impl = implOf(walk, decl);
 	const scope = scopeAt(decl);
-	if (!impl) return { scope, self: UNKNOWN, generics: new Map() };
+	if (!impl) {
+		// What the trait's parameters stand for is the business of the `impl` that runs, which the source does not show
+		// here.
+		const trait = traitAround(decl);
+		const own = trait
+			? parameterNames(
+					walk.graph.files.get(decl.file)!,
+					trait.childForFieldName("type_parameters"),
+				)
+			: [];
+		return {
+			scope,
+			self: (trait && owner) || UNKNOWN,
+			generics: new Map(own.map((n) => [n, UNKNOWN])),
+		};
+	}
 	const { names, pattern } = patternOf(walk, impl, scope);
 	if (names.length === 0) return { scope, self: pattern, generics: new Map() };
 	const bound = owner ? bindings(pattern, peel(owner)) : new Map();
@@ -255,9 +271,21 @@ export function signatureNames(
 	return names;
 }
 
+/** Whether the signature of a trait's method names `Self`, which the receiver of each call decides. */
+function namesSelf(walk: Walk, decl: Decl): boolean {
+	if (!traitAround(decl)) return false;
+	const { source } = walk.graph.files.get(decl.file)!;
+	return ["parameters", "return_type"].some((field) => {
+		const node = decl.node.childForFieldName(field);
+		return (
+			node && /\bSelf\b/u.test(source.slice(node.startIndex, node.endIndex))
+		);
+	});
+}
+
 /**
  * `make()`, kept for a function whose signature reads the same in every call without a turbofish: one that is in no
- * generic `impl`.
+ * generic `impl`, and no trait's method with `Self` in it.
  */
 export function keptFor<T>(
 	walk: Walk,
@@ -269,8 +297,10 @@ export function keptFor<T>(
 	if (known) return known;
 	const value = make();
 	const impl = implOf(walk, decl);
-	if (!impl || patternOf(walk, impl, scopeAt(decl)).names.length === 0)
-		store.set(decl, value);
+	const varies = impl
+		? patternOf(walk, impl, scopeAt(decl)).names.length > 0
+		: namesSelf(walk, decl);
+	if (!varies) store.set(decl, value);
 	return value;
 }
 
@@ -300,7 +330,8 @@ function returnType(
 		decl.node.type !== "function_signature_item"
 	)
 		return UNKNOWN;
-	if (decl.kind === "method" && !implOf(walk, decl)) return UNKNOWN;
+	if (decl.kind === "method" && !implOf(walk, decl) && !traitAround(decl))
+		return UNKNOWN;
 	const { scope, self, generics } = signatureNames(walk, decl, owner, explicit);
 	return declaredResult(decl.node, (type) =>
 		typeOf(type, scope, self, generics, walk.graph),

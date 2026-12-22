@@ -76,6 +76,7 @@ export type Module = {
 	globs: Import[]; // the imports that end in `*`
 	// null when every name defined here is listed; otherwise the words that an unlisted one may be taken from
 	unlisted: ReadonlySet<string> | null;
+	mayImport: boolean; // an item macro or an unparsed region here may add a `use` line
 };
 
 /** One crate, or a file that no crate reaches. */

@@ -104,16 +104,21 @@ const wordsIn = (text: string): string[] =>
 		.filter(isIdentifier)
 		.map((token) => token.text.replace(/^r#/u, ""));
 
+type MacroBody = { words: string[]; texts: string[] };
+
 /** The words of every `macro_rules!` of the repo, by the name of the macro. */
 function macroBodies(
 	files: ReadonlyMap<string, FileDecls>,
-): Map<string, string[]> {
-	const bodies = new Map<string, string[]>();
+): Map<string, MacroBody> {
+	const bodies = new Map<string, MacroBody>();
 	for (const file of files.values()) {
 		for (const decl of file.decls) {
 			if (decl.kind !== "macro") continue;
-			const words = wordsIn(textIn(file.source, decl.node));
-			bodies.set(decl.name, [...(bodies.get(decl.name) ?? []), ...words]);
+			const text = textIn(file.source, decl.node);
+			const body = bodies.get(decl.name) ?? { words: [], texts: [] };
+			body.words.push(...wordsIn(text));
+			body.texts.push(text.replace(/^\s*macro_rules\s*!/u, ""));
+			bodies.set(decl.name, body);
 		}
 	}
 	return bodies;
@@ -126,7 +131,7 @@ function macroBodies(
 function unlistedNames(
 	container: Node,
 	source: string,
-	bodies: ReadonlyMap<string, string[]>,
+	bodies: ReadonlyMap<string, MacroBody>,
 ): Set<string> | null {
 	if (container.type === "ERROR")
 		return new Set(wordsIn(textIn(source, container)));
@@ -147,7 +152,7 @@ function unlistedNames(
 			const expanded = new Set<string>();
 			// The queue grows while it is read.
 			for (const word of queue) {
-				const body = bodies.get(word);
+				const body = bodies.get(word)?.words;
 				if (!body || expanded.has(word)) continue;
 				expanded.add(word);
 				for (const inner of body) {
@@ -160,39 +165,109 @@ function unlistedNames(
 	return names;
 }
 
+// Macros of std that add no import, whatever they are given. `include!` adds what its file holds.
+const NO_IMPORT_MACROS = new Set([
+	"thread_local",
+	"compile_error",
+	"assert",
+	"assert_eq",
+	"assert_ne",
+	"debug_assert",
+	"debug_assert_eq",
+	"debug_assert_ne",
+	"concat",
+	"stringify",
+]);
+
+/** The names of the macros that a text calls; "" for one that a metavariable names. */
+const macrosIn = (text: string): string[] =>
+	[...text.matchAll(/(\$?)(?:r#)?\b(\w+)\s*!(?!=)/gu)].map(
+		([, dollar, name]) => (dollar && name !== "crate" ? "" : name),
+	);
+
+/** Whether a macro of the repo, or what it is given, may write a `use` line. */
+function writesUse(
+	texts: readonly string[],
+	bodies: ReadonlyMap<string, MacroBody>,
+	seen: Set<string> = new Set(),
+): boolean {
+	return texts.some(
+		(text) =>
+			/\buse\b/u.test(text) ||
+			macrosIn(text).some((name) => {
+				const body = bodies.get(name);
+				if (!body) return !NO_IMPORT_MACROS.has(name);
+				if (seen.has(name)) return false;
+				seen.add(name);
+				return writesUse(body.texts, bodies, seen);
+			}),
+	);
+}
+
+/** Whether an item macro or an unparsed region of `container` may add an import. */
+function mayImport(
+	container: Node,
+	source: string,
+	bodies: ReadonlyMap<string, MacroBody>,
+): boolean {
+	if (container.type === "ERROR") return true;
+	return container.namedChildren.some((child) => {
+		const item =
+			child?.type === "expression_statement" ? child.namedChildren[0] : child;
+		if (item?.type === "ERROR") return true;
+		if (item?.type !== "macro_invocation") return false;
+		const called = item.childForFieldName("macro");
+		const name = called ? wordsIn(textIn(source, called)).at(-1)! : "";
+		const given = item.namedChildren.find((c) => c?.type === "token_tree");
+		const texts = given ? [textIn(source, given)] : [];
+		const body = bodies.get(name);
+		if (!body) return !NO_IMPORT_MACROS.has(name);
+		return writesUse([...body.texts, ...texts], bodies, new Set([name]));
+	});
+}
+
 /** The items of one inline module of a file, the file itself included. */
 type Block = {
 	items: Decl[];
 	macros: Decl[];
 	namespaces: Decl[];
 	unlisted: Set<string> | null;
+	mayImport: boolean;
 };
 
 function blocksOf(
 	file: FileDecls,
 	members: Map<string, Decl[]>,
-	bodies: ReadonlyMap<string, string[]>,
+	bodies: ReadonlyMap<string, MacroBody>,
 ): Map<string, Block> {
 	const blocks = new Map<string, Block>();
 	const blockAt = (modPath: readonly string[]): Block => {
 		const key = modPath.join(".");
 		let block = blocks.get(key);
 		if (!block) {
-			block = { items: [], macros: [], namespaces: [], unlisted: null };
+			block = {
+				items: [],
+				macros: [],
+				namespaces: [],
+				unlisted: null,
+				mayImport: false,
+			};
 			blocks.set(key, block);
 		}
 		return block;
 	};
 	const root = file.tree.rootNode;
 	blockAt([]).unlisted = unlistedNames(root, file.source, bodies);
+	blockAt([]).mayImport = mayImport(root, file.source, bodies);
 	for (const decl of file.decls) {
 		const qualified = decl.symbol.qualifiedName;
 		if (decl.kind === "namespace") {
 			blockAt(decl.modPath).namespaces.push(decl);
 			const body = decl.node.childForFieldName("body");
 			const names = body && unlistedNames(body, file.source, bodies);
+			const block = blockAt([...decl.modPath, decl.name]);
+			block.mayImport ||= body !== null && mayImport(body, file.source, bodies);
 			if (names) {
-				const block = blockAt([...decl.modPath, decl.name]);
 				block.unlisted = new Set([...(block.unlisted ?? []), ...names]);
 			}
 		} else if (qualified === [...decl.modPath, decl.name].join(".")) {
@@ -235,7 +310,7 @@ class Builder {
 	private crate!: CrateContext;
 	private ancestors = new Set<string>();
 	private instances = new Map<string, number>();
-	private bodies: Map<string, string[]> | undefined;
+	private bodies: Map<string, MacroBody> | undefined;
 
 	constructor(readonly graph: ModuleGraph) {}
 
@@ -291,6 +366,7 @@ class Builder {
 			named: new Map(),
 			globs: [],
 			unlisted: block?.unlisted ?? null,
+			mayImport: block?.mayImport ?? false,
 		};
 		this.crate.root ??= module;
 		this.graph.modules.push(module);

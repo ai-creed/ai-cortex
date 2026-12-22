@@ -1,0 +1,224 @@
+import type { Scope } from "../modules.js";
+import { STD_TRAITS } from "../std-names.js";
+import type { Ty } from "../types.js";
+import {
+	boundMethods,
+	type Candidate,
+	dependencies,
+	fromImport,
+	inherentOf,
+	looseCandidates,
+	mayBeMacro,
+	openTraitCandidates,
+	type Query,
+	traitCandidates,
+	traitsFor,
+} from "./candidates.js";
+import { isWritten } from "./dependencies.js";
+import type { MethodIndex, TraitImpl } from "./method-index.js";
+import { nameOf } from "./rows.js";
+import {
+	conclude,
+	decide,
+	type Found,
+	found,
+	passedNothing,
+	queryOf,
+	type Surroundings,
+	unproved,
+} from "./lookup.js";
+import { stdRef, type TraitRef } from "./trait-refs.js";
+import { closureOf, fits, implsFor, under } from "./traits.js";
+
+const pathCandidate = (
+	receiver: Ty,
+	rest: Pick<Candidate, "target" | "inherent"> & Partial<Candidate>,
+): Candidate => ({
+	known: "maybe",
+	trait: null,
+	std: false,
+	dispatch: false,
+	...rest,
+	receiver,
+});
+
+/** `Default::default` of a derive, which no table lists because it takes no `self`. */
+function derived(query: Query, type: Ty): Candidate[] {
+	if (type.k !== "repo" || query.name !== "default") return [];
+	const derive = (query.env.index.derives.get(type.decl.key) ?? []).find(
+		(d) => d.name === "Default",
+	);
+	if (!derive) return [];
+	return [
+		pathCandidate(type, {
+			target: "outside",
+			inherent: false,
+			std: true,
+			known: under(query.env, derive.conditions) ? "yes" : "maybe",
+			trait: "s:Default",
+		}),
+	];
+}
+
+/** Whether an `impl` that the source does not show as a candidate may be the one that `Type::name` runs. */
+function mayRunAnother(query: Query, type: Ty): boolean {
+	const { env, name } = query;
+	// The caller of the function picks a type parameter, which may be any type with an `impl` that writes the function.
+	if (type.k === "bound")
+		return env.index.traitImpls.all.some(
+			({ trait, written }) =>
+				trait.k === "std" &&
+				written.get(name)?.some((method) => method.form === null),
+		);
+	// std gives `try_from` for every `From`, and then the `impl` of `From` runs.
+	return (
+		name === "try_from" &&
+		implsFor(env, stdRef("From"), type).some(
+			(impl) => fits(env, impl, type) !== "no",
+		)
+	);
+}
+
+/** Every candidate of `Type::name`, whatever its form, as if they were in one place. */
+function candidatesOf(query: Query, type: Ty): Candidate[] {
+	const list: Candidate[] = [];
+	if (type.k === "bound") list.push(...boundMethods(query, type, null));
+	if (type.k === "repo" || type.k === "bound")
+		list.push(...inherentOf(query, type, null));
+	if (mayRunAnother(query, type))
+		list.push(pathCandidate(type, { target: "unknown", inherent: true }));
+	if (mayBeMacro(query, type))
+		list.push(
+			pathCandidate(type, {
+				target: "unknown",
+				inherent: true,
+				unseen: "macro",
+			}),
+		);
+	const traits = traitsFor(query).flatMap((trait) =>
+		traitCandidates(query, trait, type, null),
+	);
+	// std's functions without `self` are not listed, so a type of std may have any of them. A method that a std trait
+	// gives it is the one, such as `Rc::clone`.
+	if (
+		(type.k === "std" || type.k === "outside") &&
+		!traits.some((c) => c.std && c.known === "yes")
+	)
+		list.push(
+			pathCandidate(type, {
+				target: "outside",
+				inherent: true,
+				std: true,
+				unseen: "std",
+			}),
+		);
+	list.push(
+		...traits,
+		...derived(query, type),
+		...openTraitCandidates(query, type),
+		...looseCandidates(query, type),
+	);
+	if (dependencies(query).open) list.push(fromImport(type));
+	return list;
+}
+
+function fromOnePlace(query: Query, type: Ty, candidates: Candidate[]): Found {
+	const passed = passedNothing();
+	passed.repoReceiver =
+		type.k === "repo" || (type.k === "bound" && type.traits.length > 0);
+	const result = decide(query, passed, candidates) ?? conclude(query, passed);
+	return result.outcome.kind === "outside"
+		? found(result.outcome, [type])
+		: result;
+}
+
+/** What `Type::name(...)` calls. */
+export function findFunction(
+	index: MethodIndex,
+	type: Ty,
+	name: string,
+	scope: Scope,
+	surroundings: Surroundings = {},
+	owner?: string, // the last name of the path to a type from outside
+): Found {
+	if (type.k === "ref")
+		return findFunction(index, type.to, name, scope, surroundings);
+	if (type.k === "unknown" || type.k === "maybeRef") return unproved(name);
+	// What a path from outside names may be a trait, and then an `impl` of it in the repo may run.
+	const isWrittenFor = ({ trait, written }: TraitImpl): boolean =>
+		written.has(name) && trait.k !== "repo" && nameOf(trait) === owner;
+	if (owner !== undefined && index.traitImpls.all.some(isWrittenFor))
+		return unproved(name);
+	const query = queryOf(index, name, scope, surroundings);
+	return fromOnePlace(query, type, candidatesOf(query, type));
+}
+
+/** The type that `self` stands for when `arg` is passed to a method with `form`. */
+function selfOf(form: string | null, arg: Ty | undefined): Ty | null {
+	if (!arg || arg.k === "maybeRef" || arg.k === "unknown") return null;
+	if (form === "Self") return arg;
+	if (form !== "&Self" && form !== "&mut Self") return null;
+	return arg.k === "ref" && arg.mut === (form === "&mut Self") ? arg.to : null;
+}
+
+/**
+ * What `Trait::name(...)` calls. `self`: the type that `<Type as Trait>` writes; without it the first argument, of type
+ * `arg`, decides.
+ */
+export function findTraitFunction(
+	index: MethodIndex,
+	trait: TraitRef,
+	name: string,
+	{ self, arg }: { self?: Ty; arg?: Ty },
+	scope: Scope,
+	surroundings: Surroundings = {},
+): Found {
+	const query = queryOf(index, name, scope, surroundings);
+	const declared =
+		trait.k === "repo"
+			? index.traits.get(trait.decl.key)?.methods.get(name)
+			: undefined;
+	const form =
+		trait.k === "std" ? (STD_TRAITS.get(trait.name)?.get(name) ?? null) : null;
+	const shape =
+		declared?.[0].form ??
+		(form &&
+			{ value: "Self", ref: "&Self", mut: "&mut Self", other: null }[form]);
+	const type = self ?? selfOf(shape ?? null, arg);
+	const isBound =
+		type?.k === "bound" &&
+		(trait.k === "repo"
+			? closureOf(index, type).repo.has(trait.decl.key)
+			: trait.k === "std" && closureOf(index, type).std.has(trait.name));
+	// An `impl` whose trait did not resolve may be one of this trait.
+	const last = trait.k === "std" ? trait.name.replace(/^.*::/u, "") : null;
+	const unresolved: TraitRef[] =
+		last === null ? [] : [{ k: "unknown", id: `u:${last}`, name: last }];
+	if (!type || type.k === "unknown" || type.k === "maybeRef" || isBound) {
+		if (trait.k !== "repo")
+			return [trait, ...unresolved].some((t) => isWritten(index, t, name))
+				? unproved(name)
+				: found({ kind: "outside" });
+		if (!declared) return unproved(name);
+		const decls = declared.map((m) => m.decl);
+		return found(
+			{
+				kind: "linked",
+				key: decls[0].key,
+				candidates: decls,
+				traitDispatch: true,
+			},
+			[],
+			isBound ? type : null,
+		);
+	}
+	const list = [
+		...traitCandidates(query, { ref: trait, in: "in" }, type, null),
+		...unresolved.flatMap((ref) =>
+			traitCandidates(query, { ref, in: "unknown" }, type, null),
+		),
+		...looseCandidates(query, type),
+		...openTraitCandidates(query, type),
+	];
+	return fromOnePlace(query, type, list);
+}
