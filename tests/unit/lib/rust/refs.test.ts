@@ -1,0 +1,428 @@
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
+import type { RepoAnalysis } from "../../../../src/lib/lang-adapter.js";
+import type { RefEdge } from "../../../../src/lib/models.js";
+import { navCapabilities } from "../../../../src/lib/symbols.js";
+import { analyze, targets } from "../../../helpers/rust-analyze.js";
+
+const FIXTURE = fileURLToPath(
+	new URL("../../../fixtures/rust-workspace/", import.meta.url),
+);
+const LIB = "src/lib.rs";
+
+const plain = (key: string | undefined) => key?.replace(`${LIB}::`, "");
+
+/** The rows of some kinds of `lib.rs` as `[name, to, from]`, keys without the file, in source order. */
+async function rows(
+	source: string,
+	...kinds: RefEdge["kind"][]
+): Promise<[string, string | undefined, string | undefined][]> {
+	const b = await analyze({ [LIB]: source });
+	return b
+		.refs!.filter((r) => kinds.includes(r.kind))
+		.sort(
+			(x, y) => x.range.line - y.range.line || x.range.column - y.range.column,
+		)
+		.map((r) => [r.name, plain(r.to), plain(r.from)]);
+}
+
+/** The text that the range of each row covers. */
+async function written(
+	source: string,
+	kind: RefEdge["kind"],
+): Promise<string[]> {
+	const b = await analyze({ [LIB]: source });
+	const lines = source.split("\n");
+	return b
+		.refs!.filter((r) => r.kind === kind)
+		.map(({ range }) =>
+			lines[range.line - 1].slice(range.column - 1, range.endColumn),
+		);
+}
+
+const KINDS = `
+mod m { pub fn g() {} }
+pub struct S;
+pub trait Tr {}
+fn f() {}
+`;
+
+it.each([
+	["call", "f();", "f"],
+	["new", "S {};", "S"],
+	["type", "let x: S;", "S"],
+	["implements", "impl Tr for S {}", "Tr"],
+	["extends", "trait Sub: Tr {}", "Tr"],
+	["import", "use m::g;", "m.g"],
+	["export", "pub use m::g;", "m.g"],
+] as const)("emits each reference kind: %s", async (kind, snippet, key) => {
+	const inBody = ["call", "new", "type"].includes(kind);
+	const source = KINDS + (inBody ? `fn h() { ${snippet} }` : snippet);
+	expect((await rows(source, kind)).map(([, to]) => to)).toEqual([key]);
+	if (kind === "implements") expect(await rows(source, "extends")).toEqual([]);
+	if (kind === "export") expect(await rows(source, "import")).toEqual([]);
+});
+
+const VALUES = `
+pub struct S;
+impl S { pub fn go(x: u8) {} }
+pub fn parse(x: u8) {}
+mod a { pub fn twice(x: u8) {} }
+mod b { pub fn twice(x: u8) {} }
+use a::*;
+use b::*;
+mod m { pub fn g() {} }
+`;
+
+it.each([
+	["passed by name", "x.map(parse);", "parse"],
+	["method path", "x.map(S::go);", "S.go"],
+	["attribute string", '#[serde(default = "parse")] struct T;', "parse"],
+	["several fit", "x.map(twice);", undefined],
+	["only in the import line", "use m::g;", "no row"],
+])("emits value refs: %s", async (_, snippet, expected) => {
+	const inBody = snippet.startsWith("x.");
+	const source = VALUES + (inBody ? `fn h(x: V) { ${snippet} }` : snippet);
+	expect((await rows(source, "value")).map(([, to]) => to)).toEqual(
+		expected === "no row" ? [] : [expected],
+	);
+});
+
+it("does not emit value for a call or a local with the same name", async () => {
+	const source = `
+pub fn parse() {}
+struct S;
+impl S { fn go(&self) {} }
+fn f() { parse(); parse::<u8>(); S.go(); S::go(&S); }
+fn g() { let parse = 1; take(parse); }
+fn h(parse: u8) { take(parse); }
+fn i() { fn parse() {} let x = parse; }
+fn j(o: Option<u8>) { if let Some(parse) = o { take(parse) } let _ = |parse: u8| parse; }
+fn k() { custom!(parse()); custom!(a.parse); custom!(parse: 1); custom!(parse = 1); custom!(parse!()); }
+fn l() { use std::mem::drop as parse; take(parse); }
+`;
+	expect(await rows(source, "value")).toEqual([]);
+});
+
+it("lists value in navCapabilities", () =>
+	expect(navCapabilities().referenceKinds).toContain("value"));
+
+it("gives a value row for every form that names a function", async () => {
+	const source = `
+pub fn parse() {}
+pub struct S;
+impl S { pub fn go(self) {} fn me() { take(Self::go); } }
+pub trait Tr { fn save(&self) {} }
+impl Tr for S {}
+struct H { run: fn(), parse: fn() }
+const C: fn() = parse;
+static T: [fn(); 1] = [parse];
+fn f() {
+	take(parse);
+	take(S::go);
+	take(<S as Tr>::save);
+	take(Tr::save);
+	take(parse::<u8>);
+	let a = parse;
+	let b = H { run: parse, parse };
+	let c = [parse];
+	let d = &parse;
+	let e = parse as fn();
+	(parse)();
+	assert_eq!(x, parse);
+}
+fn r() -> fn() { parse }
+`;
+	expect(await rows(source, "value")).toEqual([
+		["go", "S.go", "S.me"],
+		["parse", "parse", "C"],
+		["parse", "parse", "T"],
+		["parse", "parse", "f"],
+		["go", "S.go", "f"],
+		["save", "Tr.save", "f"],
+		["save", "Tr.save", "f"],
+		["parse", "parse", "f"],
+		["parse", "parse", "f"],
+		["parse", "parse", "f"],
+		["parse", "parse", "f"],
+		["parse", "parse", "f"],
+		["parse", "parse", "f"],
+		["parse", "parse", "f"],
+		["parse", "parse", "f"],
+		["parse", "parse", "f"],
+		["parse", "parse", "r"],
+	]);
+});
+
+it("gives no value row to what is certainly no repo function", async () => {
+	const source = `
+pub struct W(u8);
+pub enum E { V(u8), U }
+struct S;
+impl S { fn drop(&self) {} fn len(&self) {} }
+const N: u8 = 1;
+fn f(x: V) {
+	x.map(W);
+	x.map(E::V);
+	x.map(E::U);
+	x.map(Some);
+	x.map(std::mem::drop);
+	x.map(drop);
+	x.map(N);
+	custom!(W, E::V, std::mem::drop, len, unknown, a::unknown);
+}
+`;
+	expect(await rows(source, "value")).toEqual([]);
+});
+
+it("leaves to unset where a path to a repo function name does not resolve", async () => {
+	const source = `
+struct S;
+impl S { fn go(&self) {} }
+fn f<T>(x: V) {
+	x.map(T::go);
+	x.map(crate::nope::go);
+	custom!(super::nope::go);
+}
+`;
+	expect(await rows(source, "value")).toEqual([
+		["go", undefined, "f"],
+		["go", undefined, "f"],
+		["go", undefined, "f"],
+	]);
+});
+
+it("gives value rows in code that the tracker does not walk", async () => {
+	const source = `
+pub fn bench() {}
+pub fn index() {}
+pub struct S;
+impl S { pub fn go() {} }
+pub trait Tr { fn save() {} }
+criterion_group!(benches, bench);
+macro_rules! m { () => { take($crate::index); take(<S as Tr>::save) }; }
+impl S { fn me() { custom!(Self::go); } }
+fn f() { custom![S::go, index::<u8>]; custom!({ use crate::bench; }); }
+fn g(x: u8) { matches!(x, n if take(bench)); }
+`;
+	expect(await rows(source, "value")).toEqual([
+		["bench", "bench", undefined],
+		["index", "index", "m"],
+		["save", "Tr.save", "m"],
+		["go", "S.go", "S.me"],
+		["go", "S.go", "f"],
+		["index", "index", "f"],
+		["bench", "bench", "g"],
+	]);
+});
+
+it("gives value rows in a region that did not parse, and in a file that the tracker cannot walk", async () => {
+	expect(await rows("fn parse() {}\nfn f() { @ parse @ }", "value")).toEqual([
+		["parse", undefined, "f"],
+	]);
+	// The tracker recurses into the calls around, and gives up on the file.
+	const nest = `${"wrap(".repeat(5000)}0${")".repeat(5000)}`;
+	const deep = `fn parse() {}\nfn f() { take(parse); ${nest}; }`;
+	expect(await rows(deep, "value")).toEqual([["parse", "parse", "f"]]);
+});
+
+it("reads names and strings in attributes that are not built in", async () => {
+	const source = `
+mod m { pub fn parse() {} }
+use m::parse;
+pub fn id() {}
+pub struct S;
+impl S { pub fn go() {} }
+#[derive(Debug)]
+#[doc = "id"]
+#[should_panic(expected = "id")]
+struct A {
+	#[arg(value_parser = parse)]
+	a: u8,
+	#[serde(default = "crate::m::parse", with = "S::go")]
+	b: u8,
+	#[serde(deserialize_with = "Self::nope", rename = "none such")]
+	c: u8,
+}
+#[cfg_attr(feature = "parse", serde(default = r"parse"))]
+struct B;
+routes![id];
+`;
+	expect(await rows(source, "value")).toEqual([
+		["parse", "m.parse", "A"],
+		["parse", "m.parse", "A"],
+		["go", "S.go", "A"],
+		["parse", "m.parse", undefined],
+		["id", "id", undefined],
+	]);
+	expect(await written(source, "value")).toEqual(
+		expect.arrayContaining(["parse", "go"]),
+	);
+	expect((await written(source, "value")).sort()).toEqual([
+		"go",
+		"id",
+		"parse",
+		"parse",
+		"parse",
+	]);
+});
+
+it("gives a type row for each written type name", async () => {
+	const source = `
+mod m { pub struct S; pub trait Tr { type Out; } }
+use m::{S, Tr};
+pub struct G<T, const N: usize>(T);
+fn f<'a, U: Tr, const N: usize>(a: &'a m::S, b: G<U, N>, c: u8, d: Vec<S>) -> Option<Box<dyn Tr<Out = S>>> where U: Tr {}
+struct W { x: <S as Tr>::Out, y: U::Out }
+impl G<S, 1> { fn me() -> Self { let Missing { .. } = x; } }
+`;
+	expect(await rows(source, "type", "implements", "extends")).toEqual([
+		["Tr", "m.Tr", "f"],
+		["S", "m.S", "f"],
+		["G", "G", "f"],
+		["Vec", undefined, "f"],
+		["S", "m.S", "f"],
+		["Option", undefined, "f"],
+		["Box", undefined, "f"],
+		["Tr", "m.Tr", "f"],
+		["Out", undefined, "f"],
+		["S", "m.S", "f"],
+		["Tr", "m.Tr", "f"],
+		["S", "m.S", "W.x"],
+		["Tr", "m.Tr", "W.x"],
+		["Out", undefined, "W.x"],
+		["Out", undefined, "W.y"],
+		["G", "G", undefined],
+		["S", "m.S", undefined],
+		["Missing", undefined, "G.me"],
+	]);
+});
+
+it("tells implemented traits and supertraits from other types", async () => {
+	const source = `
+pub trait A<T> {}
+pub trait B {}
+pub struct S;
+impl<T> A<S> for T {}
+impl crate::B for S {}
+pub trait C: A<S> + B + for<'a> Fn(&'a S) where Self: B, S: B {}
+`;
+	expect(await rows(source, "implements")).toEqual([
+		["A", "A", undefined],
+		["B", "B", undefined],
+	]);
+	expect(await rows(source, "extends")).toEqual([
+		["A", "A", "C"],
+		["B", "B", "C"],
+		["Fn", undefined, "C"],
+		["B", "B", "C"],
+	]);
+});
+
+it("gives one import or export row for each name of a use", async () => {
+	const source = `
+pub mod m { pub struct S; pub fn g() {} pub mod n {} pub mod o {} }
+use m::{self as k, S as T, g};
+use m::n::{self};
+pub(crate) use m::o;
+use m::*;
+extern crate serde;
+extern crate self as me;
+fn f() { use m::S; }
+`;
+	expect(await rows(source, "import")).toEqual([
+		["m", undefined, undefined],
+		["S", "m.S", undefined],
+		["g", "m.g", undefined],
+		["n", undefined, undefined],
+		["serde", undefined, undefined],
+		["S", "m.S", "f"],
+	]);
+	expect(await rows(source, "export")).toEqual([["o", undefined, undefined]]);
+	expect(await written(source, "import")).toEqual([
+		"m",
+		"S",
+		"g",
+		"n",
+		"serde",
+		"S",
+	]);
+});
+
+describe("over all fixture files", () => {
+	let a: RepoAnalysis;
+
+	beforeAll(async () => {
+		const names = await readdir(FIXTURE, { recursive: true });
+		const wanted = names.filter((n) =>
+			/(\.rs|Cargo\.toml|Cargo\.lock)$/u.test(n),
+		);
+		const files = Object.fromEntries(
+			await Promise.all(
+				wanted.map(async (n) => [
+					n.split(path.sep).join("/"),
+					await readFile(path.join(FIXTURE, n), "utf8"),
+				]),
+			),
+		);
+		a = await analyze(files);
+	});
+
+	it("has at most one ref at a position", () => {
+		const places = a.refs!.map(
+			(r) => `${r.file}:${r.range.line}:${r.range.column}`,
+		);
+		expect(places.length).toBeGreaterThan(100);
+		expect(places.filter((p, i) => places.indexOf(p) !== i)).toEqual([]);
+	});
+
+	it("refs and calls agree on every linked call", () => {
+		const calls = a.refs!.filter((r) => ["call", "new"].includes(r.kind));
+		const groups = new Map(calls.map((r) => [`${r.from ?? ""} ${r.name}`, r]));
+		let linked = 0;
+		for (const { from, name } of groups.values()) {
+			const refs = calls
+				.filter((r) => r.name === name && r.from === from)
+				.sort(
+					(x, y) =>
+						x.range.line - y.range.line || x.range.column - y.range.column,
+				);
+			const called = targets(a, from ?? null, name).map((t) =>
+				t === "none" || t.startsWith("::")
+					? undefined
+					: t.replace(/(#\d+)?(\+trait)?$/u, ""),
+			);
+			expect([from, name, refs.map((r) => r.to)]).toEqual([from, name, called]);
+			linked += called.filter(Boolean).length;
+		}
+		expect(linked).toBeGreaterThan(40);
+	});
+});
+
+it("takes no value from a key, a field's owner or a pattern of matches!", async () => {
+	const source = `
+pub fn url() {}
+pub fn env() {}
+pub fn call() {}
+pub fn arg() {}
+fn f() { let a = format!("{url}", url = x); url = 1; url += 1; take(env.data); }
+fn g() { json!([env.data, env.0]); matches!(r, R::A { call, .. } if call == c); }
+fn h(x: u8) { custom!(arg.boxed()); matches!(x, n if take(arg)); }
+`;
+	expect(await rows(source, "value")).toEqual([
+		["arg", "arg", "h"],
+		["arg", "arg", "h"],
+	]);
+});
+
+it("covers the whole of a raw name", async () => {
+	const source =
+		"fn r#type() {}\nfn f() { take(r#type); custom!(r#type); custom!(crate::r#type); }";
+	expect(await written(source, "value")).toEqual([
+		"r#type",
+		"r#type",
+		"r#type",
+	]);
+});

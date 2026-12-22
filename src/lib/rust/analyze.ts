@@ -8,8 +8,10 @@ import { lexRust, repoMacroNames, type Token } from "./lexer.js";
 import { buildMethodIndex, type Outcome, traitImplRows } from "./methods.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
 import { maskRust, parseRust } from "./source.js";
+import { syntaxRefs } from "./refs.js";
 import { sweepCalls } from "./sweep.js";
 import { type TrackedCall, trackFile } from "./tracker.js";
+import { sweepValues } from "./values.js";
 
 type NumberOf = ReturnType<typeof definitionNumbers>;
 
@@ -18,15 +20,21 @@ export function analyzeRust(
 	parser: Parser,
 	contents: ReadonlyMap<string, string>,
 ): RepoAnalysis {
-	const lexed: { file: string; source: string; tokens: Token[] }[] = [];
+	const lexed: {
+		file: string;
+		source: string;
+		tokens: Token[];
+		strings: Token[];
+	}[] = [];
 	// A repo macro with a listed name switches masking off everywhere, so all names come before the first mask.
 	const repoMacros = new Set<string>();
 	for (const [file, source] of contents) {
 		if (!file.endsWith(".rs")) continue;
 		try {
-			const tokens = lexRust(source);
+			const strings: Token[] = [];
+			const tokens = lexRust(source, strings);
 			for (const name of repoMacroNames(tokens)) repoMacros.add(name);
-			lexed.push({ file, source, tokens });
+			lexed.push({ file, source, tokens, strings });
 		} catch {
 			continue;
 		}
@@ -34,13 +42,13 @@ export function analyzeRust(
 
 	const trees: Tree[] = [];
 	const files: FileDecls[] = [];
+	const patterns = new Map<string, ReturnType<typeof maskRust>["patterns"]>();
 	try {
 		for (const { file, source, tokens } of lexed) {
 			try {
-				const tree = parseRust(
-					parser,
-					maskRust(source, tokens, repoMacros).text,
-				);
+				const masked = maskRust(source, tokens, repoMacros);
+				const tree = parseRust(parser, masked.text);
+				patterns.set(file, masked.patterns);
 				if (!tree) continue;
 				trees.push(tree);
 				files.push(collectDeclarations(file, source, tree));
@@ -60,34 +68,60 @@ export function analyzeRust(
 				.filter((s) => s.kind === "function" || s.kind === "method")
 				.map((s) => s.name),
 		);
-		const tokensOf = new Map(lexed.map((l) => [l.file, l.tokens]));
+		const lexedOf = new Map(lexed.map((l) => [l.file, l]));
+		const otherRefs: RefEdge[] = [];
 		const tracked = files.flatMap((file) => {
 			let visited = new Set<number>();
 			let calls: TrackedCall[] = [];
+			let values: RefEdge[] = [];
+			let isUnwalked = false;
 			try {
-				calls = trackFile(file, graph, index, visited);
+				calls = trackFile(file, graph, index, visited, values);
 			} catch {
-				// The calls of the file are lost, so the sweep has to see all of them again.
+				// The calls of the file are lost, so the sweeps have to see all of it again.
 				visited = new Set();
+				values = [];
+				isUnwalked = true;
 			}
-			const rest = sweepCalls(
+			const { tokens, strings } = lexedOf.get(file.file)!;
+			const rest = sweepCalls(file, graph, tokens, visited, repoNames);
+			const swept = sweepValues(
 				file,
 				graph,
-				tokensOf.get(file.file)!,
+				{
+					tokens,
+					strings,
+					patterns: patterns.get(file.file)!,
+					isUnwalked,
+				},
 				visited,
-				repoNames,
 			);
+			for (const ref of [values, swept, syntaxRefs(file, graph)].flat())
+				otherRefs.push(ref);
 			return [calls, rest].flat();
 		});
+		const rows = rowsOf(tracked, definitionNumbers(symbols));
 		return {
 			symbols,
-			...rowsOf(tracked, definitionNumbers(symbols)),
+			...rows,
+			refs: onePerPlace([rows.refs, otherRefs].flat()),
 			imports: importEdges(graph),
 			traitImpls: traitImplRows(index),
 		};
 	} finally {
 		for (const tree of trees) tree.delete();
 	}
+}
+
+/** A position has one ref: that of the call before any other. */
+function onePerPlace(refs: RefEdge[]): RefEdge[] {
+	const taken = new Set<string>();
+	return refs.filter(({ file, range }) => {
+		const place = `${file}:${range.line}:${range.column}`;
+		if (taken.has(place)) return false;
+		taken.add(place);
+		return true;
+	});
 }
 
 /** The `to_def` of a linked call: 0 when the source does not show which definition of the key runs. */

@@ -112,6 +112,7 @@ export const RUST_REF_KINDS: RefKind[] = [
 	"extends",
 	"import",
 	"export",
+	"value",
 ];
 
 function union<T>(...lists: T[][]): T[] {

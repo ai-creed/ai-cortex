@@ -421,3 +421,15 @@ it("stores which definition under a shared key makes and receives each call", ()
 		db.close();
 	}
 });
+
+it("records the functions that are passed by name", () => {
+	const walk = "crates/core/src/walk.rs";
+	const passed = cache.refs
+		.filter((r) => r.kind === "value" && r.file === walk)
+		.map((r) => [r.from, r.to]);
+	expect(passed).toContainEqual([`${walk}::by_name`, `${walk}::pass`]);
+	expect(passed).toContainEqual([
+		`${walk}::Config`,
+		`${walk}::default_limit`,
+	]);
+});

@@ -166,7 +166,8 @@ export type RefKind =
 	| "export"
 	| "member"
 	| "jsx"
-	| "decorator";
+	| "decorator"
+	| "value";
 
 export type RefEdge = {
 	file: string;

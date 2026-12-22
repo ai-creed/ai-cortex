@@ -1,5 +1,5 @@
 import type { Node } from "web-tree-sitter";
-import type { CallEdge, Range } from "../../models.js";
+import type { CallEdge, Range, RefEdge } from "../../models.js";
 import type { Decl, FileDecls } from "../declarations.js";
 import type { MethodIndex, Outcome } from "../methods.js";
 import type { BodyBlock, ModuleGraph, TraitName } from "../modules.js";
@@ -50,6 +50,7 @@ export type Walk = {
 	index: MethodIndex;
 	visited: Set<number>;
 	calls: TrackedCall[];
+	values: RefEdge[]; // the functions that are named without being called
 	decls: Map<number, Decl>; // by the start of the node
 	aliases: Map<number, Ty>; // the targets of `type` items in bodies, by the start of the node
 	expected: Map<number, Ty>; // the types written where closures stand, by the start of the closure

@@ -5,7 +5,7 @@ import { resolvePath } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
 import { words } from "../std-table.js";
 import { type Ty, typeOf } from "../types.js";
-import { call, expect, structLiteral } from "./calls.js";
+import { call, expect, passedByName, structLiteral } from "./calls.js";
 import { bindPattern } from "./patterns.js";
 import {
 	constructorOf,
@@ -304,6 +304,7 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 	switch (node.type) {
 		case "identifier":
 		case "scoped_identifier":
+			passedByName(walk, node, frame, context);
 			return pathValue(walk, node, frame, context);
 		case "self": {
 			const named = lookupName(walk, frame, "self", "value", context);
@@ -418,8 +419,10 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 		case "let_chain":
 			condition(walk, node, frame, context);
 			return BOOL;
-		case "macro_invocation":
 		case "generic_function":
+			passedByName(walk, node, frame, context);
+			return UNKNOWN;
+		case "macro_invocation":
 		case "metavariable":
 			return UNKNOWN;
 		default:

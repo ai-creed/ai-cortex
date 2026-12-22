@@ -1,3 +1,4 @@
+import type { RefEdge } from "../models.js";
 import type { FileDecls } from "./declarations.js";
 import type { MethodIndex } from "./methods.js";
 import type { ModuleGraph } from "./modules.js";
@@ -11,13 +12,14 @@ export type { TrackedCall } from "./tracker/state.js";
 
 /**
  * Walks every body of a file and tells what each call in it calls. `visited` gets the position of every name that was
- * looked at as a call or constructor.
+ * looked at as a call, a constructor or a value, and `values` the `value` rows.
  */
 export function trackFile(
 	file: FileDecls,
 	graph: ModuleGraph,
 	index: MethodIndex,
 	visited: Set<number> = new Set(),
+	values: RefEdge[] = [],
 ): TrackedCall[] {
 	const walk: Walk = {
 		file,
@@ -25,6 +27,7 @@ export function trackFile(
 		index,
 		visited,
 		calls: [],
+		values,
 		decls: new Map(file.decls.map((d) => [d.node.startIndex, d])),
 		aliases: new Map(),
 		expected: new Map(),

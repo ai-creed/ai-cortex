@@ -1,4 +1,5 @@
 import type { Node } from "web-tree-sitter";
+import { rangeFromNode } from "../../adapters/_range.js";
 import type { CallEdge } from "../../models.js";
 import type { Decl, FileDecls } from "../declarations.js";
 import { byEntry, byPlace, entriesOf, type Entry } from "../lists.js";
@@ -17,6 +18,7 @@ import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { STD_TRAIT_MODULES, STD_TRAITS } from "../std-names.js";
 import { stdMethod, words } from "../std-table.js";
 import { namedType, type Ty } from "../types.js";
+import { isFunction, repoNamesOf } from "../values.js";
 import {
 	constructorOf,
 	declaredResult,
@@ -347,7 +349,7 @@ function traitCall(
 }
 
 /** What a call of a name or path calls. */
-function pathCall(
+export function pathCall(
 	walk: Walk,
 	callee: Node,
 	explicit: Ty[],
@@ -618,6 +620,61 @@ const argumentsOf = (walk: Walk, node: Node, context: Context): Entry[] =>
 		walk.file.source,
 		context.conditions,
 	);
+
+/** Whether a name is what a value is assigned to, or what a field is read from, which no function has. */
+function isNoValue(node: Node): boolean {
+	const { parent } = node;
+	if (
+		parent?.type === "assignment_expression" ||
+		parent?.type === "compound_assignment_expr"
+	)
+		return parent.childForFieldName("left")?.id === node.id;
+	return (
+		parent?.type === "field_expression" &&
+		parent.parent?.childForFieldName("function")?.id !== parent.id
+	);
+}
+
+/** Takes the `value` row of a name or path that stands as a value, if it can mean a repo function. */
+export function passedByName(
+	walk: Walk,
+	node: Node,
+	frame: Frame,
+	context: Context,
+): void {
+	const path =
+		node.type === "generic_function"
+			? node.childForFieldName("function")
+			: node;
+	if (
+		!path ||
+		(path.type !== "identifier" && path.type !== "scoped_identifier") ||
+		node.parent?.type === "attribute"
+	)
+		return;
+	const nameNode = path.childForFieldName("name") ?? path;
+	walk.visited.add(nameNode.startIndex);
+	if (isNoValue(node)) return;
+	const { outcome } = pathCall(walk, path, [], frame, context);
+	let to: string | undefined;
+	if (outcome.kind === "linked") {
+		if (!outcome.candidates.every(isFunction)) return;
+		// Where the source did not parse, a variable of the name may be missing.
+		to = context.poisoned ? undefined : outcome.key;
+	} else if (outcome.kind === "unproved") {
+		const { any, free } = repoNamesOf(walk.graph);
+		if (!(path.type === "identifier" ? free : any).has(outcome.name)) return;
+	} else return;
+	const from = context.from?.key;
+	walk.values.push({
+		file: walk.file.file,
+		name: nameOf(walk, nameNode),
+		kind: "value",
+		range: rangeFromNode(nameNode),
+		...(to === undefined ? {} : { to }),
+		...(from ? { from } : {}),
+	});
+}
 
 /** A call expression. `first`: the type of its receiver or of the callee that is evaluated first. */
 export function call(

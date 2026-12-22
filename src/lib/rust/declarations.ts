@@ -41,6 +41,7 @@ export type UseDecl = {
 	exported: boolean;
 	visibility: Decl["visibility"];
 	node: Node;
+	nameNode: Node | null; // the name that it brings, as written; a glob has none
 };
 
 export type ImplDecl = {
@@ -422,6 +423,7 @@ export function collectDeclarations(
 			path: readonly string[],
 			alias: string | null,
 			glob: boolean,
+			nameNode: Node | null = null,
 		): void => {
 			into.push({
 				modPath: context.modPath,
@@ -431,6 +433,7 @@ export function collectDeclarations(
 				exported,
 				visibility,
 				node,
+				nameNode,
 			});
 		};
 		const segments = (path: Node): string[] => {
@@ -447,10 +450,17 @@ export function collectDeclarations(
 			path.type === "self" && prefix.length > 0
 				? [...prefix]
 				: [...prefix, ...segments(path)];
-		const tree = (part: Node, prefix: readonly string[]): void => {
+		// `self` names what the path in front of the braces ends in.
+		const last = (path: Node, named: Node | null): Node | null =>
+			path.type === "self" ? named : (path.childForFieldName("name") ?? path);
+		const tree = (
+			part: Node,
+			prefix: readonly string[],
+			named: Node | null,
+		): void => {
 			switch (part.type) {
 				case "use_list":
-					for (const child of children(part)) tree(child, prefix);
+					for (const child of children(part)) tree(child, prefix, named);
 					return;
 				case "scoped_use_list": {
 					const path = part.childForFieldName("path");
@@ -461,13 +471,14 @@ export function collectDeclarations(
 						: textOf(part).startsWith("::")
 							? [""]
 							: prefix;
-					if (list) tree(list, head);
+					if (list) tree(list, head, path ? last(path, named) : named);
 					return;
 				}
 				case "use_as_clause": {
 					const path = part.childForFieldName("path");
 					const alias = part.childForFieldName("alias");
-					if (path && alias) add(join(prefix, path), nameOf(alias), false);
+					if (path && alias)
+						add(join(prefix, path), nameOf(alias), false, last(path, named));
 					return;
 				}
 				case "use_wildcard": {
@@ -482,10 +493,10 @@ export function collectDeclarations(
 				case "crate":
 				case "super":
 				case "metavariable":
-					add(join(prefix, part), null, false);
+					add(join(prefix, part), null, false, last(part, named));
 			}
 		};
-		tree(argument, []);
+		tree(argument, [], null);
 	}
 
 	function externCrate(node: Node, context: Context): void {
@@ -499,6 +510,7 @@ export function collectDeclarations(
 			glob: false,
 			...visibilityOf(node),
 			node,
+			nameNode: name,
 		});
 	}
 

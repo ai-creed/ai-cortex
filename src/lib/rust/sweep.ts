@@ -13,7 +13,7 @@ import type { TrackedCall } from "./tracker.js";
 
 // A repo function can have one of these as a raw name, and `match (a, b)` is still no call to it. A word that some
 // edition allows as a plain name, such as `gen`, stays out, except `dyn`, since `dyn (Trait)` is a type.
-const KEYWORDS = new Set(
+export const KEYWORDS = new Set(
 	"as break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while".split(
 		" ",
 	),
@@ -26,8 +26,18 @@ const BUILT_IN_ATTRIBUTES = new Set(
 	),
 );
 
-/** The indices of the tokens that are no call, even in front of a `(`. */
-function notCalls(tokens: Token[]): Set<number> {
+/** An attribute that is not built in: its name, and the tokens from `from` to before `to` that it is given. */
+export type Attribute = { name: string; from: number; to: number };
+
+/**
+ * `skipped`: the indices of the tokens that are no call, even in front of a `(`. `attributes`: those that are not built
+ * in.
+ */
+export function notCalls(tokens: Token[]): {
+	skipped: ReadonlySet<number>;
+	attributes: readonly Attribute[];
+} {
+	const attributes: Attribute[] = [];
 	const pairs = matchingBrackets(tokens);
 	const skipped = new Set<number>();
 	const skip = (from: number, to: number): void => {
@@ -44,7 +54,10 @@ function notCalls(tokens: Token[]): Set<number> {
 			return;
 		}
 		skipped.add(name);
-		if (name !== from || text !== "cfg_attr") return;
+		if (name !== from || text !== "cfg_attr") {
+			attributes.push({ name: text, from: name + 1, to });
+			return;
+		}
 		// The condition comes first, and each of the others is an attribute.
 		let start = from + 2;
 		let isCondition = true;
@@ -104,7 +117,7 @@ function notCalls(tokens: Token[]): Set<number> {
 			if (open !== null) variants(open);
 		}
 	});
-	return skipped;
+	return { skipped, attributes };
 }
 
 /** A renaming `use`, and the module or block in which it holds. */
@@ -174,7 +187,7 @@ function functionName(found: Resolution): string | undefined {
 }
 
 /** Turns offsets of `source` into positions as the rows have them. */
-function rangesIn(source: string): (from: number, to: number) => Range {
+export function rangesIn(source: string): (from: number, to: number) => Range {
 	const starts = [0];
 	for (let i = source.indexOf("\n"); i >= 0; i = source.indexOf("\n", i + 1))
 		starts.push(i + 1);
@@ -204,7 +217,9 @@ function rangesIn(source: string): (from: number, to: number) => Range {
  * The symbol that makes a call at an offset: the innermost one around it that is not a module. Offsets have to be asked
  * for in rising order.
  */
-function callers(decls: readonly Decl[]): (offset: number) => Decl | null {
+export function callers(
+	decls: readonly Decl[],
+): (offset: number) => Decl | null {
 	const sorted = decls
 		.filter((decl) => decl.kind !== "namespace")
 		.sort((a, b) => a.node.startIndex - b.node.startIndex);
@@ -233,7 +248,7 @@ export function sweepCalls(
 	repoNames: ReadonlySet<string>,
 ): TrackedCall[] {
 	const renamed = renames(file, repoNames);
-	const skipped = notCalls(tokens);
+	const { skipped } = notCalls(tokens);
 	const indexAt = new Map(tokens.map((token, i) => [token.start, i]));
 	const rangeOf = rangesIn(file.source);
 	const callerAt = callers(file.decls);
@@ -245,9 +260,7 @@ export function sweepCalls(
 		name: string,
 	): string | undefined => {
 		const path = pathAt(tokens, at);
-		const named = functionName(
-			resolveAt(graph, file, start, path, "value"),
-		);
+		const named = functionName(resolveAt(graph, file, start, path, "value"));
 		if (named !== undefined) return named === name ? undefined : named;
 		const list = renamed.get(name);
 		if (!list) return undefined;
@@ -262,11 +275,7 @@ export function sweepCalls(
 	for (const call of callTokens(tokens)) {
 		const { name, start, nameEnd, close, afterDot } = call;
 		const at = indexAt.get(start)!;
-		if (
-			visited.has(start) ||
-			skipped.has(at) ||
-			KEYWORDS.has(tokens[at].text)
-		)
+		if (visited.has(start) || skipped.has(at) || KEYWORDS.has(tokens[at].text))
 			continue;
 		const original = afterDot ? undefined : renamedName(at, start, name);
 		if (original === undefined && !repoNames.has(name)) continue;

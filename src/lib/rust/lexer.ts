@@ -62,9 +62,9 @@ function stringEnd(
 
 /**
  * Comments, strings and char literals give no token. A lifetime or label gives its name as `text`, with `start` on the
- * quote, so that it cannot be taken for an identifier.
+ * quote, so that it cannot be taken for an identifier. `strings` gets the string literals, when a list is given.
  */
-export function lexRust(source: string): Token[] {
+export function lexRust(source: string, strings?: Token[]): Token[] {
 	const tokens: Token[] = [];
 	let i = 0;
 	const push = (end: number, text = source.slice(i, end)): void => {
@@ -81,7 +81,9 @@ export function lexRust(source: string): Token[] {
 		} else if (source.startsWith("/*", i)) {
 			i = blockCommentEnd(source, i);
 		} else if ((match = matchAt(STRING_OPEN, source, i))) {
-			i = stringEnd(source, STRING_OPEN.lastIndex, match[1]);
+			const end = stringEnd(source, STRING_OPEN.lastIndex, match[1]);
+			strings?.push({ start: i, end, text: source.slice(i, end) });
+			i = end;
 		} else if (matchAt(CHAR, source, i)) {
 			i = CHAR.lastIndex;
 		} else if (source[i] === "'") {
@@ -138,7 +140,7 @@ export function matchingBrackets(tokens: Token[]): Map<number, number> {
 }
 
 /** Index of the token after the generic arguments that open at `from`. */
-function afterGenerics(
+export function afterGenerics(
 	tokens: Token[],
 	from: number,
 	pairs: Map<number, number>,

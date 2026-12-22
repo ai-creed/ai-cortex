@@ -145,7 +145,11 @@ export function maskRust(
 	source: string,
 	tokens: Token[],
 	repoMacros: ReadonlySet<string>,
-): { text: string; vecStarts: ReadonlySet<number> } {
+): {
+	text: string;
+	vecStarts: ReadonlySet<number>;
+	patterns: readonly { from: number; to: number }[]; // of `matches!`, which the grammar does not get to see
+} {
 	const out = source.split("");
 	const vecStarts = new Set<number>();
 	const pairs = matchingBrackets(tokens);
@@ -240,7 +244,7 @@ export function maskRust(
 		blanked.push({ from: comma.start, to: close.start });
 	});
 
-	return { text: out.join(""), vecStarts };
+	return { text: out.join(""), vecStarts, patterns: blanked };
 }
 
 /** Where a `::` stands before type arguments that the grammar could not read. */
