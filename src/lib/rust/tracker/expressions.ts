@@ -1,4 +1,5 @@
 import type { Node } from "web-tree-sitter";
+import { entriesOf } from "../lists.js";
 import { nextStep } from "../methods.js";
 import { resolvePath, type Scope } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
@@ -13,7 +14,7 @@ import {
 	followsMacro,
 	hideByMacro,
 	hoist,
-	isGated,
+	isGeneric,
 	lookupName,
 	nameOf,
 	newFrame,
@@ -23,6 +24,7 @@ import {
 	segmentsOf,
 	textOf,
 	written,
+	writtenBy,
 } from "./scopes.js";
 import type { Context, Frame, Walk } from "./state.js";
 import {
@@ -36,7 +38,9 @@ import {
 	itemOf,
 	join,
 	mergeAll,
+	mergeGated,
 	NEVER,
+	oneOf,
 	peel,
 	resultOfTry,
 	settled,
@@ -264,11 +268,12 @@ function pathValue(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			named.item.value.map((item) => {
 				const type = item.childForFieldName("type");
 				return ["const_item", "static_item"].includes(item.type) && type
-					? written(walk, type, frame, context)
+					? writtenBy(walk, item, type, named.frame, context)
 					: UNKNOWN;
 			}),
 		);
 	}
+	if (isGeneric(frame, head, context)) return UNKNOWN;
 	const found = resolve(walk, segments, "value", frame, context);
 	if (found.kind === "outside")
 		return found.path.at(-1) === "None" && STD_CRATES.has(found.path[0])
@@ -312,24 +317,25 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			return literal(walk, node);
 		case "unit_expression":
 			return UNIT;
-		case "tuple_expression":
-			return std(
-				"tuple",
-				...each(
-					childrenOf(node).filter((c) => c.type !== "attribute_item"),
-				).map(settled),
-			);
+		case "tuple_expression": {
+			const items = entriesOf(node, walk.file.source, context.conditions);
+			const types = each(items.map((item) => item.node));
+			return items.some((item) => item.gated)
+				? UNKNOWN
+				: std("tuple", ...types.map(settled));
+		}
 		case "array_expression": {
 			const length = node.childForFieldName("length");
-			const items = childrenOf(node).filter(
-				(c) =>
-					c.type !== "attribute_item" && c.startIndex !== length?.startIndex,
-			);
-			const types = each(items);
+			const items = entriesOf(
+				node,
+				walk.file.source,
+				context.conditions,
+			).filter((item) => item.node.startIndex !== length?.startIndex);
+			const types = each(items.map((item) => item.node));
 			if (length) expression(walk, length, frame, context);
 			return std(
 				followsMacro(walk, node, "vec") ? "Vec" : "array",
-				items.length === 0 ? FREE : settled(mergeAll(types)),
+				items.length === 0 ? FREE : settled(mergeGated(items, types)),
 			);
 		}
 		case "struct_expression":
@@ -519,9 +525,12 @@ function match(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 		frame,
 		context,
 	);
-	const types: Ty[] = [];
-	for (const arm of childrenOf(node.childForFieldName("body"))) {
-		if (arm.type !== "match_arm") continue;
+	const arms = entriesOf(
+		node.childForFieldName("body"),
+		walk.file.source,
+		context.conditions,
+	).filter((arm) => arm.node.type === "match_arm");
+	const types = arms.map(({ node: arm }) => {
 		const local = newFrame(frame);
 		const pattern = arm.childForFieldName("pattern");
 		if (pattern) {
@@ -530,11 +539,9 @@ function match(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			if (matched) bindPattern(walk, matched, value, true, local, context);
 			condition(walk, guard, local, context);
 		}
-		types.push(
-			expression(walk, arm.childForFieldName("value"), local, context),
-		);
-	}
-	return mergeAll(types);
+		return expression(walk, arm.childForFieldName("value"), local, context);
+	});
+	return mergeGated(arms, types);
 }
 
 function letStatement(
@@ -575,8 +582,7 @@ function blockValue(
 		values.push(isValue ? type : UNIT);
 		if (!gated) break;
 	}
-	if (values.length === 0) return UNIT;
-	return values.length === 1 ? values[0] : thaw(join(values));
+	return values.length === 0 ? UNIT : oneOf(values);
 }
 
 /** A block, with its own frame. */
@@ -589,16 +595,20 @@ export function block(
 	if (!node) return UNKNOWN;
 	if (node.type !== "block") return expression(walk, node, parent, context);
 	const frame = newFrame(parent);
-	const statements = childrenOf(node);
-	hoist(walk, statements, frame, context.modPath);
+	const statements = entriesOf(node, walk.file.source, context.conditions);
+	hoist(
+		walk,
+		statements.map((statement) => statement.node),
+		frame,
+		context.modPath,
+	);
 	// What may give the block its value: the last statement, and before one under `cfg` the one that may take its place.
 	const tails: { type: Ty; isValue: boolean; gated: boolean }[] = [];
 	let diverges = false;
 	let labeled = false;
-	for (const statement of statements) {
+	for (const { node: statement, gated } of statements) {
 		let type = UNIT;
 		let isValue = false;
-		const gated = isGated(walk, statement, context);
 		switch (statement.type) {
 			case "label":
 				labeled = true;
@@ -623,7 +633,6 @@ export function block(
 				type = UNKNOWN;
 				break;
 			case "empty_statement":
-			case "attribute_item":
 			case "inner_attribute_item":
 			case "use_declaration":
 				continue;

@@ -178,7 +178,7 @@ export function findMethod(
 	name: string,
 	scope: Scope,
 	conditions: ReadonlySet<string> = new Set(),
-	around: TraitName | null = null,
+	around: readonly TraitName[] = [],
 ): Found {
 	const query = { index, name, scope, conditions, around };
 	if (receiver.k !== "maybeRef") return chain(query, receiver);

@@ -5,6 +5,7 @@ import {
 	type ImplDecl,
 	readVisibility,
 } from "../declarations.js";
+import { byPlace, entriesOf, genericsIn, rangesOf } from "../lists.js";
 import {
 	bindings,
 	nextStep,
@@ -20,7 +21,6 @@ import {
 	resolve,
 	scopeOf,
 	segmentsOf,
-	textOf,
 } from "./scopes.js";
 import type { Constructor, Context, Frame, Walk } from "./state.js";
 import { argOf, join, NEVER, peel, std, UNIT, UNKNOWN } from "./types.js";
@@ -71,79 +71,61 @@ function variantDecls(walk: Walk, decl: Decl): Decl[] {
 	return map.get(`${decl.kind} ${decl.key}`) ?? [decl];
 }
 
-type Field = { type: Node; visibility: Decl["visibility"] };
+type Field = { type: Node; visibility: Decl["visibility"]; gated: boolean };
 
 /** The fields that may be the one called `field`: several when `cfg` picks between them. */
 function fieldsNamed(walk: Walk, owner: Decl, field: string | number): Field[] {
 	const { source } = walk.graph.files.get(owner.file)!;
 	const body = owner.node.childForFieldName("body");
-	const found: Field[] = [];
-	if (body?.type === "field_declaration_list") {
-		for (const child of childrenOf(body)) {
-			const name = child.childForFieldName("name");
-			const type = child.childForFieldName("type");
-			if (!name || !type) continue;
+	const entries = entriesOf(body, source);
+	if (body?.type === "field_declaration_list")
+		return entries.flatMap(({ node, gated }) => {
+			const name = node.childForFieldName("name");
+			const type = node.childForFieldName("type");
+			if (!name || !type) return [];
 			const text = source.slice(name.startIndex, name.endIndex);
-			if (text.replace(/^r#/u, "") === String(field))
-				found.push({ type, ...readVisibility(child, source) });
-		}
-	} else if (
-		body?.type === "ordered_field_declaration_list" &&
-		typeof field === "number"
-	) {
-		// A field under `cfg` moves the ones behind it, so each has a range of positions.
-		let surely = 0;
-		let maybe = 0;
-		let gated = false;
-		let modifier: Node | null = null;
-		for (const child of childrenOf(body)) {
-			if (child.type === "attribute_item")
-				gated ||= /^#\s*\[\s*cfg\s*\(/u.test(
-					source.slice(child.startIndex, child.endIndex),
-				);
-			else if (child.type === "visibility_modifier") modifier = child;
-			else {
-				if (field >= surely && field <= maybe)
-					found.push({
-						type: child,
-						visibility: modifier
-							? readVisibility(modifier, source).visibility
-							: ["self"],
-					});
-				maybe++;
-				if (!gated) surely++;
-				gated = false;
-				modifier = null;
-			}
-		}
-	}
-	return found;
+			return text.replace(/^r#/u, "") === String(field)
+				? [{ type, gated, ...readVisibility(node, source) }]
+				: [];
+		});
+	if (
+		body?.type !== "ordered_field_declaration_list" ||
+		typeof field !== "number"
+	)
+		return [];
+	const count = entries.filter((entry) => !entry.gated).length;
+	return (byPlace(entries, entries)[field] ?? []).map(({ node, modifier }) => ({
+		type: node,
+		gated: field >= count,
+		visibility: modifier
+			? readVisibility(modifier, source).visibility
+			: ["self"],
+	}));
 }
 
 /** How many positional fields a constructor has; NaN when `cfg` decides it. */
 export function fieldCount(walk: Walk, constructor: Decl): number {
-	const body = childrenOf(constructor.node.childForFieldName("body"));
-	const gated = body.some(
-		(c) =>
-			c.type === "attribute_item" &&
-			/^#\s*\[\s*cfg\s*\(/u.test(textOf(walk, c)),
-	);
-	const fields = body.filter(
-		(c) => !["attribute_item", "visibility_modifier"].includes(c.type),
-	);
-	return gated ? NaN : fields.length;
+	const counts = variantDecls(walk, constructor).map((decl) => {
+		const { source } = walk.graph.files.get(decl.file)!;
+		const fields = entriesOf(decl.node.childForFieldName("body"), source);
+		return fields.some((field) => field.gated) ? NaN : fields.length;
+	});
+	return counts.every((count) => count === counts[0]) ? counts[0] : NaN;
 }
 
-/** The type of a field, or null when the struct or variant has no such field that the call can see. */
+/**
+ * The type of a field, or null when the struct or variant has no such field that the call can see. `sure`: it is there
+ * whatever `cfg` decides.
+ */
 export function fieldOf(
 	walk: Walk,
 	owner: Decl,
 	field: string | number,
 	args: Ty[],
 	scope: Scope,
-): Ty | null {
+): { type: Ty; sure: boolean } | null {
 	const types: Ty[] = [];
-	let without = false;
+	let sure = true;
 	for (const decl of variantDecls(walk, owner)) {
 		const file = walk.graph.files.get(decl.file)!;
 		const fields = fieldsNamed(walk, decl, field).filter(
@@ -156,8 +138,7 @@ export function fieldOf(
 					visibility,
 				}),
 		);
-		without ||= fields.length === 0;
-		if (fields.length === 0) continue;
+		sure &&= fields.some(({ gated }) => !gated);
 		const self = made(walk, decl, args);
 		const names = parameterNames(
 			file,
@@ -175,8 +156,7 @@ export function fieldOf(
 				),
 			);
 	}
-	if (types.length === 0) return null;
-	return without ? UNKNOWN : join(types);
+	return types.length > 0 ? { type: join(types), sure } : null;
 }
 
 export function fieldAccess(
@@ -185,18 +165,21 @@ export function fieldAccess(
 	field: string | number,
 	scope: Scope,
 ): Ty {
+	// Fields that `cfg` may leave out, and then one of the same name behind a `Deref` is meant.
+	const passed: Ty[] = [];
 	let step: Ty | null = receiver;
 	for (let i = 0; step && i < 16; i++) {
 		const base = peel(step);
 		if (base.k === "repo" && base.decl.kind === "struct") {
-			const type = fieldOf(walk, base.decl, field, base.args, scope);
-			if (type) return type;
+			const found = fieldOf(walk, base.decl, field, base.args, scope);
+			if (found) passed.push(found.type);
+			if (found?.sure) return join(passed);
 		}
 		if (base.k === "std" && base.name === "tuple" && typeof field === "number")
-			return argOf(base, field);
+			return join([...passed, argOf(base, field)]);
 		step = nextStep(walk.index, base, scope);
 	}
-	return UNKNOWN;
+	return step ? UNKNOWN : join(passed);
 }
 
 const impls = new WeakMap<FileDecls, Map<number, ImplDecl>>();
@@ -234,6 +217,25 @@ export function implNames(
 	return { scope, self, generics };
 }
 
+/** `implNames` with the generics of the function itself. `explicit`: the types that a turbofish gives them. */
+export function signatureNames(
+	walk: Walk,
+	decl: Decl,
+	owner: Ty | null,
+	explicit: Ty[],
+): ReturnType<typeof implNames> {
+	const names = implNames(walk, decl, owner);
+	const file = walk.graph.files.get(decl.file)!;
+	const own = decl.node.childForFieldName("type_parameters");
+	const ranges = rangesOf(genericsIn(own, file.source));
+	parameterNames(file, own).forEach((name, i) => {
+		const [first, last] = ranges[i];
+		const type = first === last ? explicit[first] : undefined;
+		names.generics.set(name, type ?? UNKNOWN);
+	});
+	return names;
+}
+
 const isAsync = (node: Node): boolean =>
 	childrenOf(node).some(
 		(child) =>
@@ -261,11 +263,7 @@ function returnType(
 	)
 		return UNKNOWN;
 	if (decl.kind === "method" && !implOf(walk, decl)) return UNKNOWN;
-	const { scope, self, generics } = implNames(walk, decl, owner);
-	const file = walk.graph.files.get(decl.file)!;
-	parameterNames(file, decl.node.childForFieldName("type_parameters")).forEach(
-		(name, i) => generics.set(name, explicit[i] ?? UNKNOWN),
-	);
+	const { scope, self, generics } = signatureNames(walk, decl, owner, explicit);
 	return declaredResult(decl.node, (type) =>
 		typeOf(type, scope, self, generics, walk.graph),
 	);
@@ -303,10 +301,13 @@ export function constructorOf(
 		const found = resolve(walk, segments, ns, frame, context);
 		if (found.kind === "outside") {
 			const name = found.path.at(-1);
-			return STD_CRATES.has(found.path[0]) &&
+			if (
+				STD_CRATES.has(found.path[0]) &&
 				(name === "Some" || name === "Ok" || name === "Err")
-				? { std: name }
-				: null;
+			)
+				return { std: name };
+			// A struct with named fields is no value, so a glob may have answered in its place.
+			continue;
 		}
 		if (found.kind !== "decls") continue;
 		const [decl] = found.decls;

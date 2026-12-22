@@ -1,15 +1,16 @@
 import type { Node } from "web-tree-sitter";
 import type { Decl } from "../declarations.js";
+import { boundsOf, entriesOf, genericsIn, isReceiver } from "../lists.js";
 import { conditionsOf } from "../module-tree.js";
 import { resolvePath, type Scope, type TraitName } from "../modules.js";
-import { boundOf, bringsSized, type Ty, typeOf } from "../types.js";
+import { boundOf, bringsSized, type Ty } from "../types.js";
 import { block, expression } from "./expressions.js";
 import { bindPattern } from "./patterns.js";
 import {
 	bindGated,
 	childrenOf,
 	hoist,
-	isGated,
+	lookupName,
 	nameOf,
 	newFrame,
 	scopeOf,
@@ -28,29 +29,24 @@ function genericsOf(
 	self: Ty,
 	scope: Scope,
 ): Map<string, Ty> {
+	const { source } = walk.file;
 	const generics = new Map(around);
-	const parameters = childrenOf(node.childForFieldName("type_parameters"));
-	for (const parameter of parameters) {
-		const name = parameter.childForFieldName("name");
-		if (name && !parameter.type.includes("lifetime"))
-			generics.set(nameOf(walk, name), UNKNOWN);
-	}
-	const predicates = childrenOf(node)
-		.filter((child) => child.type === "where_clause")
-		.flatMap(childrenOf);
-	for (const parameter of parameters) {
-		const name = parameter.childForFieldName("name");
-		if (!name || parameter.type !== "type_parameter") continue;
-		const text = nameOf(walk, name);
-		const bounds = [
-			parameter,
-			...predicates.filter((p) => {
-				const left = p.childForFieldName("left");
-				return left && textOf(walk, left) === text;
-			}),
-		].flatMap((bounded) => childrenOf(bounded.childForFieldName("bounds")));
+	const parameters = genericsIn(
+		node.childForFieldName("type_parameters"),
+		source,
+	).map((parameter) => ({
+		type: parameter.node.type,
+		name: nameOf(
+			walk,
+			parameter.node.childForFieldName("name") ?? parameter.node,
+		),
+	}));
+	for (const { name } of parameters) generics.set(name, UNKNOWN);
+	for (const { type, name } of parameters) {
+		if (type !== "type_parameter") continue;
+		const bounds = boundsOf(node, name, source);
 		generics.set(
-			text,
+			name,
 			boundOf(bounds, false, scope, self, generics, walk.graph),
 		);
 	}
@@ -67,27 +63,29 @@ function fn(walk: Walk, node: Node, around: Frame, context: Context): void {
 		poisoned: context.poisoned || node.hasError,
 	};
 	const frame = newFrame(around, true);
-	for (const parameter of childrenOf(node.childForFieldName("parameters"))) {
-		if (parameter.type === "self_parameter") {
+	for (const { node: parameter, gated } of entriesOf(
+		node.childForFieldName("parameters"),
+		walk.file.source,
+		inner.conditions,
+	)) {
+		const annotation = parameter.childForFieldName("type");
+		if (isReceiver(parameter)) {
 			const text = textOf(walk, parameter);
+			const type: Ty = text.startsWith("&")
+				? { k: "ref", mut: /\bmut\b/u.test(text), to: inner.self }
+				: inner.self;
 			frame.vars.set(
 				"self",
-				text.startsWith("&")
-					? { k: "ref", mut: /\bmut\b/u.test(text), to: inner.self }
-					: inner.self,
+				annotation ? written(walk, annotation, frame, inner) : type,
 			);
 			continue;
 		}
-		if (parameter.type !== "parameter") continue;
 		const pattern = parameter.childForFieldName("pattern");
-		const annotation = parameter.childForFieldName("type");
 		if (!pattern || !annotation) continue;
 		const type = written(walk, annotation, frame, inner);
-		const bind = (into: Frame) => {
-			if (pattern.type === "self") into.vars.set("self", type);
-			else bindPattern(walk, pattern, type, true, into, inner);
-		};
-		if (isGated(walk, parameter, inner)) bindGated(frame, bind);
+		const bind = (into: Frame) =>
+			bindPattern(walk, pattern, type, true, into, inner);
+		if (gated) bindGated(frame, bind);
 		else bind(frame);
 	}
 	block(walk, body, frame, inner);
@@ -102,31 +100,40 @@ function members(
 	callerOf: (member: Node) => Decl | null,
 ): void {
 	const scope = scopeOf(walk, around, context);
-	let self: Ty;
+	let self: Ty = UNKNOWN;
 	let generics: Map<string, Ty>;
-	let trait: TraitName | null = null;
+	let traits: readonly TraitName[] = [];
 	if (node.type === "impl_item") {
 		generics = genericsOf(walk, node, new Map(), UNKNOWN, scope);
 		const type = node.childForFieldName("type");
-		self = type ? typeOf(type, scope, UNKNOWN, generics, walk.graph) : UNKNOWN;
+		if (type)
+			self = written(walk, type, newFrame(around, true), {
+				...context,
+				self,
+				generics,
+			});
 		const path = node.childForFieldName("trait");
 		const segments = path && segmentsOf(walk, path);
-		const found = segments && resolvePath(walk.graph, scope, segments, "type");
-		if (found?.kind === "decls") trait = { decl: found.decls[0] };
-		else if (found?.kind === "outside") trait = { path: found.path };
+		const found =
+			segments && !lookupName(around, segments[0], "type")
+				? resolvePath(walk.graph, scope, segments, "type")
+				: null;
+		if (found?.kind === "decls") traits = [{ decl: found.decls[0] }];
+		else if (found?.kind === "outside") traits = [{ path: found.path }];
 	} else {
+		traits = context.traits;
 		const own = walk.decls.get(node.startIndex);
-		if (own) trait = { decl: own };
-		self = own
-			? {
-					k: "bound",
-					traits: [own],
-					outside: [],
-					dyn: false,
-					sized: bringsSized(own, walk.graph),
-					target: null,
-				}
-			: UNKNOWN;
+		if (own) {
+			traits = [...traits, { decl: own }];
+			self = {
+				k: "bound",
+				traits: [own],
+				outside: [],
+				dyn: false,
+				sized: bringsSized(own, walk.graph),
+				target: null,
+			};
+		}
 		generics = genericsOf(walk, node, new Map(), self, scope);
 	}
 	for (const member of childrenOf(node.childForFieldName("body"))) {
@@ -134,7 +141,7 @@ function members(
 			...context,
 			self,
 			generics,
-			trait,
+			traits,
 			from: callerOf(member),
 		};
 		if (member.type === "function_item") fn(walk, member, around, inner);
@@ -155,12 +162,7 @@ export function bodyItem(
 	frame: Frame,
 	context: Context,
 ): void {
-	const own = {
-		...context,
-		self: UNKNOWN,
-		trait: null,
-		generics: new Map<string, Ty>(),
-	};
+	const own = { ...context, self: UNKNOWN, generics: new Map<string, Ty>() };
 	switch (node.type) {
 		case "function_item":
 			fn(walk, node, frame, own);
@@ -202,7 +204,7 @@ export function items(
 			from: walk.decls.get(node.startIndex) ?? null,
 			modPath,
 			self: UNKNOWN,
-			trait: null,
+			traits: [],
 			generics: new Map(),
 			conditions: new Set(conditionsOf(node, walk.file.source)),
 			poisoned: false,

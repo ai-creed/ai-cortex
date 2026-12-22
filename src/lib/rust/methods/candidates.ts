@@ -44,7 +44,7 @@ export type Query = {
 	name: string;
 	scope: Scope;
 	conditions: ReadonlySet<string>;
-	around?: TraitName | null; // of the `impl` or trait around the call
+	around?: readonly TraitName[]; // of the `impl` and the traits around the call
 };
 
 const isParameter = (t: Ty): boolean =>
@@ -124,7 +124,7 @@ export function inScope(
 ): "in" | "out" | "unknown" {
 	const { index, scope, around } = query;
 	// rustc has the trait of the `impl` or trait around in scope there.
-	if (around && isSameTrait(around, trait)) return "in";
+	if (around?.some((other) => isSameTrait(other, trait))) return "in";
 	const key = `${scopeOf(scope)}\0${"decl" in trait ? trait.decl.key : trait.path.join("::")}`;
 	let answer = index.scopes.get(key);
 	if (!answer) {
@@ -464,6 +464,11 @@ function derefTarget(query: Query, type: Ty & { k: "repo" }): Ty | null {
 	let target: Ty | null = null;
 	for (const impl of query.index.traitImpls) {
 		if (impl.traitName !== "Deref" || impl.trait.k === "repo") continue;
+		if (
+			impl.target.k === "unknown" &&
+			impl.words?.has(type.decl.name) === false
+		)
+			continue;
 		const fits = fit(impl.target, type);
 		if (fits === "no") continue;
 		if (target || fits === "maybe" || impl.bounded || !impl.derefTarget)

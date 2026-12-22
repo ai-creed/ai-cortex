@@ -61,7 +61,7 @@ function partOf(
 	const { decl } = constructor;
 	const args =
 		base.k === "repo" && base.decl === typeDeclOf(walk, decl) ? base.args : [];
-	return fieldOf(walk, decl, field, args, scope) ?? UNKNOWN;
+	return fieldOf(walk, decl, field, args, scope)?.type ?? UNKNOWN;
 }
 
 /** Adds what a pattern binds. `whole`: the pattern is all there is, so a name has the type of the value. */

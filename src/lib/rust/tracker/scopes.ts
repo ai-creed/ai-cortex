@@ -1,8 +1,8 @@
 import type { Node } from "web-tree-sitter";
 import { rangeFromNode } from "../../adapters/_range.js";
 import type { CallEdge } from "../../models.js";
-import { attributesOf } from "../declarations.js";
-import { lexRust } from "../lexer.js";
+import { isIdentifier, lexRust, type Token } from "../lexer.js";
+import { genericsIn } from "../lists.js";
 import type { Outcome } from "../methods.js";
 import {
 	globMayBring,
@@ -17,8 +17,12 @@ import { join, thaw, UNKNOWN } from "./types.js";
 
 // What may stand around a name that a macro takes as a pattern.
 const BEFORE_PATTERN = words("let mut ref");
-const AFTER_PATTERN = words("= => in |");
+const AFTER_PATTERN = words("= => -> @ in |");
 const SEPARATORS = words("( [ { ) ] } , ; : =>");
+// The keywords that can stand beside a name in an expression.
+const EXPRESSION_WORDS = words(
+	"as async await break do dyn else if in loop match move return unsafe while yield",
+);
 
 export const childrenOf = (node: Node | null | undefined): Node[] =>
 	(node?.namedChildren ?? []).filter(
@@ -93,24 +97,37 @@ export const scopeOf = (walk: Walk, frame: Frame, context: Context): Scope => ({
 
 /**
  * `context.generics` and the types that the bodies around declare, which module paths do not see: an alias stands for
- * its target, any other is not known.
+ * its target, any other is not known. A name that an inner `use` line binds is left to the module paths.
  */
 export function typeNames(
 	walk: Walk,
 	frame: Frame,
 	context: Context,
 ): ReadonlyMap<string, Ty> {
+	const { generics } = context;
 	const names = new Map<string, Ty>();
-	for (let at: Frame | null = frame; at; at = at.parent)
+	const imported = new Set<string>();
+	let outside = false; // of the function that has the generics, which hide what stands around it
+	for (let at: Frame | null = frame; at; at = at.parent) {
+		const isFree = (name: string) =>
+			!names.has(name) &&
+			!imported.has(name) &&
+			!(outside && generics.has(name));
+		for (const name of at.uses) if (isFree(name)) imported.add(name);
 		for (const [name, { type }] of at.items)
-			if (type.length > 0 && !names.has(name))
+			if (type.length > 0 && isFree(name))
 				names.set(
 					name,
 					join(type.map((item) => aliasType(walk, item, at, context))),
 				);
-	return names.size === 0
-		? context.generics
-		: new Map([...context.generics, ...names]);
+		outside ||= at.boundary;
+	}
+	if (names.size === 0 && ![...imported].some((name) => generics.has(name)))
+		return generics;
+	return new Map([
+		...[...generics].filter(([name]) => !imported.has(name)),
+		...names,
+	]);
 }
 
 function aliasType(walk: Walk, item: Node, frame: Frame, context: Context): Ty {
@@ -121,7 +138,7 @@ function aliasType(walk: Walk, item: Node, frame: Frame, context: Context): Ty {
 		item.type === "type_item" && !item.childForFieldName("type_parameters")
 			? item.childForFieldName("type")
 			: null;
-	const type = target ? written(walk, target, frame, context) : UNKNOWN;
+	const type = target ? writtenBy(walk, item, target, frame, context) : UNKNOWN;
 	walk.aliases.set(item.startIndex, type);
 	return type;
 }
@@ -150,12 +167,27 @@ export const newFrame = (parent: Frame | null, boundary = false): Frame => ({
 	locals: parent?.locals ?? [],
 });
 
-/** Whether a line has a `cfg` of its own, so that it may not be there. */
-export const isGated = (walk: Walk, node: Node, context: Context): boolean =>
-	attributesOf(node).some((attribute) => {
-		const text = textOf(walk, attribute);
-		return /^cfg\s*\(/u.test(text) && !context.conditions.has(text);
-	});
+/** A type that `item`, a function or constant of the block of `frame`, writes. Of the generics it sees only its own. */
+export function writtenBy(
+	walk: Walk,
+	item: Node,
+	type: Node,
+	frame: Frame,
+	context: Context,
+): Ty {
+	const own = genericsIn(
+		item.childForFieldName("type_parameters"),
+		walk.file.source,
+	);
+	const generics = new Map(
+		own.map(({ node }): [string, Ty] => [
+			nameOf(walk, node.childForFieldName("name") ?? node),
+			UNKNOWN,
+		]),
+	);
+	const inside = { ...context, self: UNKNOWN, generics };
+	return written(walk, type, newFrame(frame, true), inside);
+}
 
 /** Binds through `bind` something that may or may not take the place of what the names were before. */
 export function bindGated(frame: Frame, bind: (into: Frame) => void): void {
@@ -170,9 +202,23 @@ export function bindGated(frame: Frame, bind: (into: Frame) => void): void {
 	}
 }
 
+/** Whether a name is a generic parameter, which module paths do not see. */
+export function isGeneric(
+	frame: Frame,
+	name: string,
+	context: Context,
+): boolean {
+	if (!context.generics.has(name)) return false;
+	for (let at: Frame | null = frame; at; at = at.parent) {
+		if (at.uses.has(name) || at.items.get(name)?.type.length) return false;
+		if (at.boundary) break;
+	}
+	return true;
+}
+
 type Named =
 	| { k: "variable"; type: Ty }
-	| { k: "item"; item: BodyItem }
+	| { k: "item"; item: BodyItem; frame: Frame } // of the block that declares it
 	| { k: "doubt" }
 	| null; // the module decides
 
@@ -194,7 +240,7 @@ export function lookupName(
 					: { k: "variable", type };
 		}
 		const item = at.items.get(name);
-		if (item && item[ns].length > 0) return { k: "item", item };
+		if (item && item[ns].length > 0) return { k: "item", item, frame: at };
 		if (at.uses.has(name)) return null;
 		globs.push(...at.globs);
 		outside ||= at.boundary;
@@ -334,17 +380,25 @@ export function hoist(
 export function hideByMacro(walk: Walk, node: Node, frame: Frame): void {
 	const tree = childrenOf(node).find((c) => c.type === "token_tree");
 	if (!tree) return;
-	const tokens = lexRust(textOf(walk, tree)).map((token) => token.text);
+	const tokens = lexRust(textOf(walk, tree));
+	// Two words side by side are no expression, so one of them is syntax of the macro.
+	const isSyntax = (token: Token | undefined): boolean =>
+		token !== undefined &&
+		isIdentifier(token) &&
+		!EXPRESSION_WORDS.has(token.text);
 	tokens.forEach((token, i) => {
 		const [before, after] = [tokens[i - 1], tokens[i + 1]];
 		const isPattern =
-			BEFORE_PATTERN.has(before) ||
-			AFTER_PATTERN.has(after) ||
-			(SEPARATORS.has(before) && SEPARATORS.has(after));
+			BEFORE_PATTERN.has(before?.text) ||
+			AFTER_PATTERN.has(after?.text) ||
+			(SEPARATORS.has(before?.text) && SEPARATORS.has(after?.text)) ||
+			isSyntax(before) ||
+			isSyntax(after) ||
+			(after?.text === "<" && tokens[i + 2]?.text === "-");
 		// A receiver, a callee and the start of a path are not patterns, and neither is a field.
-		const used = before === "." || [".", "(", "::"].includes(after);
-		if (!isPattern || used || token === "self") return;
-		const named = lookupName(frame, token, "value");
-		if (named?.k === "variable") frame.vars.set(token, UNKNOWN);
+		const used = before?.text === "." || [".", "(", "::"].includes(after?.text);
+		if (!isPattern || used || token.text === "self") return;
+		const named = lookupName(frame, token.text, "value");
+		if (named?.k === "variable") frame.vars.set(token.text, UNKNOWN);
 	});
 }

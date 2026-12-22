@@ -34,7 +34,7 @@ export type Context = {
 	from: Decl | null;
 	modPath: readonly string[];
 	self: Ty;
-	trait: TraitName | null; // of the `impl` or trait around, which rustc has in scope there
+	traits: readonly TraitName[]; // of the `impl` and the traits around, which rustc has in scope there
 	generics: ReadonlyMap<string, Ty>;
 	conditions: ReadonlySet<string>;
 	poisoned: boolean; // the source around did not parse, so bindings may be missing

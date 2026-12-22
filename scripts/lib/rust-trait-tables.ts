@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as prettier from "prettier";
 import { lexRust } from "../../src/lib/rust/lexer.js";
+import { STD_MODULES } from "../../src/lib/rust/prelude.js";
 
 // The std source holds no version of its own, so it is named here and changes with the folder that is read.
 const RUSTC = "1.100.1";
@@ -588,6 +589,69 @@ function dynMethods(dirs: string[]): string[] {
 	return [...out].sort();
 }
 
+/** The index after the item at `at`, which ends with a `;` or with its body. */
+function itemEnd(t: string[], at: number): number {
+	let i = at;
+	while (i < t.length && t[i] !== ";" && t[i] !== "{")
+		i = t[i] === "(" || t[i] === "[" ? close(t, i) : i + 1;
+	return t[i] === "{" ? close(t, i) : i + 1;
+}
+
+/** The variants of the `enum` whose body opens at `at`. */
+function variantNames(t: string[], at: number): string[] {
+	const names: string[] = [];
+	const end = close(t, at) - 1;
+	for (let i = at + 1; i < end; i++) {
+		while (t[i] === "#") i = close(t, i + 1);
+		if (i < end) names.push(t[i]);
+		while (i < end && t[i] !== ",")
+			i = ["(", "{", "["].includes(t[i]) ? close(t, i) : i + 1;
+	}
+	return names;
+}
+
+/** What a glob of std can bring: the functions and C types in its modules, and the variants of its enums. */
+function globbed(dirs: string[]): { lower: Lists; variants: Lists } {
+	const byModule: Record<string, Set<string>> = {};
+	const variants: Record<string, Set<string>> = {};
+	const files = dirs.flatMap((dir) =>
+		sourceFiles(dir).map((file) => ({ dir, file })),
+	);
+	for (const { dir, file } of files) {
+		const segments = path
+			.relative(dir, file)
+			.replace(/\.rs$/, "")
+			.split(path.sep);
+		// The modules of the float types stand in `num`. The intrinsics of `arch` are in one of the skipped folders.
+		const [root, inner] = segments;
+		const module = root === "num" && STD_MODULES.has(inner) ? inner : root;
+		if (!STD_MODULES.has(module) || ["arch", "prelude"].includes(module))
+			continue;
+		const lower = (byModule[module] ??= new Set());
+		const t = tokensOf(file);
+		for (let i = 0; i < t.length; i++) {
+			if (["fn", "impl", "trait", "struct", "macro_rules"].includes(t[i]))
+				i = itemEnd(t, i) - 1;
+			if (t[i] !== "pub" || t[i + 1] === "(") continue;
+			let k = i + 1;
+			while (/^(const|unsafe|safe|async|extern|".*")$/.test(t[k])) k++;
+			if (t[k] === "fn" && ID.test(t[k + 1])) lower.add(t[k + 1]);
+			if (t[k] === "use")
+				for (const [, name] of useLeaves(t, k + 1, []).leaves)
+					if (/^[a-z]/.test(name) && !STD_MODULES.has(name)) lower.add(name);
+			if (t[k] !== "enum" || !/^[A-Z]/.test(t[k + 1])) continue;
+			while (t[k] !== "{") k++;
+			const known = (variants[t[i + 2]] ??= new Set());
+			for (const name of variantNames(t, k)) known.add(name);
+			i = close(t, k) - 1;
+		}
+	}
+	return {
+		lower: sorted(sortedSets(byModule)),
+		variants: sorted(sortedSets(variants)),
+	};
+}
+
 const sorted = <T>(record: Record<string, T>): Record<string, T> =>
 	Object.fromEntries(
 		Object.entries(record).sort(([a], [b]) => (a < b ? -1 : 1)),
@@ -684,6 +748,7 @@ function collect(library: string, registry: string) {
 		dyn: dynMethods(dirs),
 		selfMethods: [...std.selfMethods].sort(),
 		own: ownTraits(dirs, std.traits),
+		globbed: globbed(dirs),
 		deps: dependencies(registry),
 	};
 }
@@ -733,6 +798,12 @@ export const STD_UNSTABLE: ReadonlySet<string> = ${words(unstable)};
 export const STD_SELF_METHODS: ReadonlySet<string> = ${words(tables.selfMethods)};
 
 export const STD_DYN_METHODS: ReadonlySet<string> = ${words(tables.dyn)};
+
+/** For each module at the root of std, the names in lower case in it and below besides modules: functions and C types. */
+export const STD_LOWER_NAMES: ReadonlyMap<string, readonly string[]> = ${lists(tables.globbed.lower)};
+
+/** The variants of the public enums, together for enums of one name. */
+export const STD_VARIANTS: ReadonlyMap<string, readonly string[]> = ${lists(tables.globbed.variants)};
 
 export const SUPERTRAITS: ReadonlyMap<string, readonly string[]> = ${lists(tables.super)};
 

@@ -1107,6 +1107,339 @@ it.each([
 	expect(await probe(GAINS, "b: bool", body, "hit")).toEqual(want);
 });
 
+const RECEIVERS = `${PRELUDE}
+use std::{rc::Rc, sync::Arc};
+pub struct On;
+impl On {
+	pub fn by_rc(self: &Rc<Self>, ok: impl Fn(Store), err: impl Fn(Decoy)) {}
+	pub fn by_arc(self: Arc<Self>, ok: impl Fn(&Store), err: impl Fn(&Decoy)) {}
+	pub fn by_box(mut self: Box<Self>, ok: fn(&Store), err: fn(&Decoy)) {}
+	pub fn by_ref(self: &Self, ok: fn(&Store), err: fn(&Decoy)) {}
+	pub fn short(&self, ok: fn(&Store), err: fn(&Decoy)) {}
+}
+`;
+
+it.each([
+	["self: &Rc<Self>", "Rc::new(On).by_rc("],
+	["self: Arc<Self>", "Arc::new(On).by_arc("],
+	["mut self: Box<Self>", "Box::new(On).by_box("],
+	["self: &Self", "On.by_ref("],
+	["&self", "On.short("],
+	["self: Arc<Self> in a path", "On::by_arc(Arc::new(On), "],
+	["self: &Self in a path", "On::by_ref(&On, "],
+	["&self in a path", "On::short(&On, "],
+])(
+	"gives two closures the types of their own parameters behind %s",
+	async (_n, call) => {
+		const body = `${call}|v| v.hit(), |e| e.hit());`;
+		expect(await probe(RECEIVERS, "", body, "hit")).toEqual([HIT, DECOY]);
+	},
+);
+
+const LISTS = `${PRELUDE}
+use std::ops::Deref;
+pub fn two(a: impl Fn(&Store), b: impl Fn(&Decoy)) {}
+pub fn front(${ON} w: fn(&Store), a: fn(&Decoy), b: fn(&Store)) {}
+pub fn middle(a: fn(&Decoy), ${ON} w: u8, b: fn(&Store)) {}
+pub fn twice<${ON} F: Fn(&Store), ${OFF} F: Fn(&Decoy)>(f: F) {}
+pub fn agrees<${ON} F: Fn(&Store), ${OFF} F: Fn(&Store) + Send>(f: F) {}
+pub fn turbo<${ON} W, A>() -> A { todo!() }
+pub struct Front<${ON} W, A, B> { pub a: A, pub b: B }
+pub struct Back<A, ${ON} W> { pub a: A }
+pub enum Ends { ${ON} V(Decoy, Store), ${OFF} V(Store, Store, Decoy) }
+pub struct Over { ${ON} pub store: Decoy, pub inner: Holder }
+impl Deref for Over { type Target = Holder; fn deref(&self) -> &Holder { &self.inner } }
+pub struct Alone { ${ON} pub store: Store }
+`;
+
+it.each([
+	[
+		"a parameter in front",
+		"",
+		"front(|x| x.hit(), |y| y.hit());",
+		[MISS, MISS],
+	],
+	[
+		"a parameter in the middle",
+		"",
+		"middle(|x| x.hit(), |y| y.hit());",
+		[DECOY, MISS],
+	],
+	[
+		"an argument",
+		"",
+		`two(${ON} |x| x.hit(), |x| x.hit(), |x| x.hit());`,
+		[HIT, MISS, DECOY],
+	],
+	[
+		"an argument of Some",
+		"",
+		`Some(${ON} Store, ${OFF} Decoy).unwrap().hit();`,
+		[MISS],
+	],
+	[
+		"an argument of Box::new",
+		"",
+		`Box::new(${ON} Store, ${OFF} Decoy).hit();`,
+		[MISS],
+	],
+	[
+		"an index of get",
+		"h: Holder",
+		`h.list.get(${ON} 0, ${OFF} 0..1).unwrap().hit();`,
+		[MISS],
+	],
+	[
+		"a closure whose result counts",
+		"o: Option<u8>",
+		`o.map(${OFF} |n| Decoy, ${ON} |n| Store).unwrap().hit();`,
+		[MISS],
+	],
+	["a generic with two bounds", "", "twice(|x| x.hit());", [MISS]],
+	["a generic with one bound twice", "", "agrees(|x| x.hit());", [HIT]],
+	["a turbofish", "", "turbo::<Store, Decoy>().hit();", [MISS]],
+	[
+		"a generic in front",
+		"p: Front<Store, Decoy>",
+		"p.a.hit(); p.b.hit();",
+		[MISS, MISS],
+	],
+	["a generic behind", "p: Back<Store>", "p.a.hit();", [HIT]],
+	[
+		"tuple elements",
+		"",
+		`let t = (${ON} Store, Decoy, Store); t.0.hit(); t.1.hit(); let (p, q) = t; p.hit(); q.hit();`,
+		[MISS, MISS, MISS, MISS],
+	],
+	[
+		"closures in a tuple",
+		"",
+		`let f: (fn(&Store), fn(&Decoy)) = (${ON} |x| x.hit(), |x| x.hit(), |x| x.hit());`,
+		[HIT, MISS, DECOY],
+	],
+	[
+		"array elements",
+		"",
+		`let v = [${ON} Some(Store), ${OFF} None]; v[0].unwrap().hit();`,
+		[MISS],
+	],
+	[
+		"match arms",
+		"n: u8",
+		`let x = match n { ${ON} _ => Some(Store), ${OFF} _ => None }; x.unwrap().hit();`,
+		[MISS],
+	],
+	[
+		"a match arm that the others decide",
+		"n: u8",
+		`let x = match n { ${ON} 1 => None, _ => Some(Store) }; x.unwrap().hit();`,
+		[HIT],
+	],
+	[
+		"variants of two lengths",
+		"e: Ends",
+		"match e { Ends::V(.., x) => x.hit() }",
+		[MISS],
+	],
+	[
+		"a field over one behind a Deref",
+		"o: Over",
+		"o.store.hit(); o.inner.store.hit();",
+		[MISS, HIT],
+	],
+	["the only field of a name", "a: Alone", "a.store.hit();", [HIT]],
+])("reads the cfg on %s", async (_n, params, body, want) => {
+	expect(await probe(LISTS, params, body, "hit")).toEqual(want);
+});
+
+it.each([
+	["another name", "impl Deref for crate::lost::Guard", HIT],
+	["the name of the type", "impl Deref for crate::lost::Alone", MISS],
+	[
+		"an alias",
+		`${ON} type Twin = Alone; ${OFF} type Twin = Wrap; impl Deref for Twin`,
+		MISS,
+	],
+])("reads a field under cfg next to a Deref for %s", async (_n, impl, want) => {
+	const items = `${PRELUDE}
+use std::ops::Deref;
+pub struct Alone { ${ON} pub store: Store }
+${impl} { type Target = Holder; fn deref(&self) -> &Holder { todo!() } }`;
+	expect(await probe(items, "a: Alone", "a.store.hit();", "hit")).toEqual([
+		want,
+	]);
+});
+
+const ZAP = `${PRELUDE}
+mod m { pub trait Zap { fn hit(&self) {} } }
+pub struct G;
+impl std::ops::Deref for G { type Target = Store; fn deref(&self) -> &Store { todo!() } }
+impl m::Zap for G {}
+pub struct U;
+`;
+
+it.each([
+	["a fn", "fn n(g: G) { g.hit(); }", MISS],
+	["a fn in a fn", "fn n() { fn k(g: G) { g.hit(); } }", MISS],
+	["a const", "const K: fn(G) = |g: G| g.hit();", MISS],
+	["a static", "static K: fn(G) = |g: G| g.hit();", MISS],
+	[
+		"a default method of a trait",
+		"trait N { fn n(&self, g: G) { g.hit(); } }",
+		MISS,
+	],
+	["an inherent impl", "struct L; impl L { fn n(g: G) { g.hit(); } }", HIT],
+	[
+		"an impl of another trait",
+		"struct L; impl Clone for L { fn clone(&self) -> L { G.hit(); L } }",
+		HIT,
+	],
+])("has the trait of the enclosing impl in %s", async (_n, body, want) => {
+	const items = `${ZAP}\nimpl m::Zap for U { fn hit(&self) { ${body} } }`;
+	expect(await rowsTo(items, "U.hit", "hit")).toEqual([want]);
+});
+
+const INNER = `${PRELUDE}
+pub trait Go { const X: Decoy; fn hit(&self); }
+pub struct T;
+impl T { pub const X: Store = Store; pub fn hit(&self) {} }
+pub const N: Store = Store;
+`;
+
+it.each([
+	[
+		"an import over an alias",
+		"type A = Decoy; { use crate::Store as A; let x: A = todo!(); x.hit(); A::make().hit(); } let y: A = todo!(); y.hit();",
+		[HIT, HIT, DECOY],
+	],
+	[
+		"an alias over an import",
+		"use crate::Store as A; { type A = Decoy; let x: A = todo!(); x.hit(); } let y: A = todo!(); y.hit();",
+		[DECOY, HIT],
+	],
+	[
+		"an import over a generic",
+		"fn n<T: Clone>(t: T) { use crate::Store as T; let x: T = todo!(); x.hit(); T::make().hit(); }",
+		[HIT, HIT],
+	],
+	[
+		"an impl for a body alias",
+		"type A = Store; impl A { fn n(&self) { self.hit(); } }",
+		[HIT],
+	],
+	[
+		"an impl for a generic under a body alias",
+		"type T = Store; impl<T> Iterator for T { fn next(&mut self) { self.hit(); } }",
+		[MISS],
+	],
+	[
+		"a constant of a generic",
+		"fn n<T: Go>() { T::X.hit(); } T::X.hit();",
+		[MISS, HIT],
+	],
+	[
+		"a const generic over a constant",
+		"fn n<const N: u8>() { N.hit(); } N.hit();",
+		[MISS, HIT],
+	],
+	[
+		"a generic result under a module type",
+		"fn n<T>(t: T) -> T { t } n(Decoy).hit();",
+		[MISS],
+	],
+	[
+		"a generic result under a body alias",
+		"type T = Store; fn n<T>(t: T) -> T { t } n(Decoy).hit();",
+		[MISS],
+	],
+	[
+		"a generic parameter under a body alias",
+		"type T = Store; fn n<T: Go>(t: T) { t.hit(); }",
+		[MISS],
+	],
+	[
+		"a result named where the function stands",
+		"type A = Store; fn n() -> A { Store } { type A = Decoy; n().hit(); }",
+		[HIT],
+	],
+	[
+		"a constant typed where it stands",
+		"type A = Store; const X: A = Store; { type A = Decoy; X.hit(); }",
+		[HIT],
+	],
+])("reads the names of inner blocks: %s", async (_n, body, want) => {
+	expect(await probe(INNER, "", body, "hit")).toEqual(want);
+});
+
+const FREE_FNS = `${PRELUDE}
+pub fn free() {}
+pub fn swap() {}
+mod tools { pub fn free() {} }
+mod pre { pub use std::mem::*; }
+`;
+
+it.each([
+	["variants of std", "use std::cmp::Ordering::*; s.hit();", "hit", HIT],
+	["a module of std", "use std::fmt::*; s.hit();", "hit", HIT],
+	["a dependency", "use dep::all::*; s.hit();", "hit", MISS],
+	["variants, a call", "use std::cmp::Ordering::*; free();", "free", "free"],
+	[
+		"variants, a path",
+		"use std::cmp::Ordering::*; tools::free();",
+		"free",
+		"tools.free",
+	],
+	[
+		"variants, a path on a type",
+		"use std::sync::atomic::Ordering::*; Store::make();",
+		"make",
+		"Store.make",
+	],
+	["a module without the name", "use std::fmt::*; free();", "free", "free"],
+	["a module with the name", "use std::mem::*; swap();", "swap", "::swap"],
+	["a module of the repo, the name", "use pre::*; swap();", "swap", "::swap"],
+	["a module of the repo, a call", "use pre::*; free();", "free", "free"],
+	["a dependency, a call", "use dep::all::*; free();", "free", "::free"],
+])("knows what a glob in a body hides: %s", async (_n, body, name, want) => {
+	const key = want.includes("::") ? want : `src/lib.rs::${want}`;
+	expect(await probe(FREE_FNS, "s: Store", body, name)).toEqual([key]);
+});
+
+it("makes a struct with named fields next to a glob of a dependency", async () => {
+	const items = "use dep::*;\npub struct Point { pub n: u8 }";
+	const made = await probe(items, "", "Point { n: 1 };", "Point");
+	expect(made).toEqual(["src/lib.rs::Point"]);
+});
+
+it("takes a lone name in a use line for a crate that no manifest names", async () => {
+	const items = `use std::io::prelude::*;\nuse other::{self, Thing};\n${PRELUDE}`;
+	expect(await probe(items, "", "Thing::make();", "make")).toEqual(["none"]);
+});
+
+it.each([
+	["std", "use std::mem::*;"],
+	["a module of the repo", "use pre::*;"],
+])("lets a function from a glob of %s hide a variable", async (_n, use) => {
+	const body = `{ ${use} swap.hit(); } swap.hit();`;
+	expect(await probe(FREE_FNS, "swap: Store", body, "hit")).toEqual([
+		MISS,
+		HIT,
+	]);
+});
+
+it.each([
+	["a name after a word", "kw!(with s); s.hit();", MISS],
+	["a name in front of a word", "kw!(s with 1); s.hit();", MISS],
+	["a name after if", "log!(if s { 1 } else { 2 }); s.hit();", HIT],
+	["a name after return", "log!(return s); s.hit();", HIT],
+	["a name in front of as", "log!(s as u8); s.hit();", HIT],
+])(
+	"hides what a macro with its own words may bind: %s",
+	async (_n, body, want) => {
+		expect(await probe(PRELUDE, "s: Store", body, "hit")).toEqual([want]);
+	},
+);
+
 describe("deep expressions", () => {
 	const HITS = `${PRELUDE}\npub fn t(s: &Store, b: bool) {`;
 

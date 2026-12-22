@@ -1,5 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import type { Decl } from "./declarations.js";
+import { entriesOf, genericsIn, rangesOf } from "./lists.js";
 import { type ModuleGraph, modulesAt } from "./module-graph.js";
 import { resolvePath, type Scope } from "./modules.js";
 import { PRIMITIVES, STD_CRATES } from "./prelude.js";
@@ -118,9 +119,16 @@ function pathOf(context: Context, node: Node): Path | null {
 
 /** Whether a block around `node` declares the name, which module paths do not see. */
 function inBody(context: Context, node: Node, name: string): boolean {
+	// A `use` line of a block hides what the blocks around it declare, and module paths see it.
+	const imports = context.scope.locals
+		.filter((use) => !use.glob && (use.alias ?? use.path.at(-1)) === name)
+		.map((use) => use.node.startIndex);
 	for (let up = node.parent; up; up = up.parent) {
 		if (up.type !== "block") continue;
-		const declares = childrenOf(up).some((child) => {
+		const children = childrenOf(up);
+		if (children.some((child) => imports.includes(child.startIndex)))
+			return false;
+		const declares = children.some((child) => {
 			const declared =
 				BODY_ITEMS.has(child.type) && child.childForFieldName("name");
 			return declared && textOf(context, declared) === name;
@@ -194,20 +202,25 @@ function parametersOf(
 	const generics = new Map<string, Ty>();
 	const args: Ty[] = [];
 	const inside = contextOf(context, decl, generics);
-	for (const parameter of childrenOf(
+	const parameters = genericsIn(
 		decl.node.childForFieldName("type_parameters"),
-	)) {
-		if (parameter.type.includes("lifetime")) continue;
-		const name = parameter.childForFieldName("name");
-		const fallback = parameter.childForFieldName("default_type");
+		context.graph.files.get(decl.file)!.source,
+	);
+	const ranges = rangesOf(parameters);
+	parameters.forEach(({ node }, i) => {
+		const name = node.childForFieldName("name");
+		const fallback = node.childForFieldName("default_type");
+		const [first, last] = ranges[i];
 		const arg =
-			written[args.length] ??
-			(fallback && !context.aliases.has(decl)
-				? read(inside, fallback)
-				: UNKNOWN);
+			first < last
+				? UNKNOWN
+				: (written[first] ??
+					(fallback && !context.aliases.has(decl)
+						? read(inside, fallback)
+						: UNKNOWN));
 		args.push(arg);
 		if (name) generics.set(textOf(inside, name), arg);
-	}
+	});
 	return { args, generics };
 }
 
@@ -459,23 +472,18 @@ function read(context: Context, node: Node): Ty {
 				childrenOf(node).some((c) => c.type === "function_modifiers")
 			)
 				return UNKNOWN;
-			// A bare `_` is a token without a name.
-			const parameters = (node.childForFieldName("parameters")?.children ?? [])
-				.filter(
-					(p): p is Node =>
-						p !== null &&
-						(p.isNamed || p.type === "_") &&
-						!p.type.includes("comment") &&
-						p.type !== "attribute_item",
-				)
-				.map((p) =>
+			const parameters = entriesOf(
+				node.childForFieldName("parameters"),
+				context.graph.files.get(context.scope.file)!.source,
+			);
+			if (parameters.some((p) => p.gated)) return UNKNOWN;
+			return std("fn", [
+				...parameters.map(({ node: p }) =>
 					read(
 						context,
 						p.type === "parameter" ? (p.childForFieldName("type") ?? p) : p,
 					),
-				);
-			return std("fn", [
-				...parameters,
+				),
 				node.childForFieldName("return_type") ? field("return_type") : UNIT,
 			]);
 		}

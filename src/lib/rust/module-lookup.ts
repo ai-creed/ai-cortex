@@ -25,6 +25,7 @@ import {
 	STD_CRATES,
 	STD_MODULES,
 } from "./prelude.js";
+import { STD_LOWER_NAMES, STD_VARIANTS } from "./std-names.js";
 
 const noDoubt = (): Doubt => ({
 	unresolved: false,
@@ -98,6 +99,23 @@ const variantsOf = (graph: ModuleGraph, owner: Decl, name: string): Target[] =>
 export const isUnresolved = (imp: Import): boolean =>
 	!imp.type?.length && !imp.value?.length && !imp.macro?.length;
 
+/** Whether a glob of what `path`, from outside the repo, names may bring `name`. */
+function outsideBrings(
+	path: readonly string[],
+	name: string,
+	ns: Namespace,
+): boolean {
+	if (!STD_CRATES.has(path[0]) || ns === "macro") return true;
+	const isCapital = /^_*[A-Z]/u.test(name);
+	const owner = path.at(-1)!;
+	if (/^[A-Z]/u.test(owner))
+		return STD_VARIANTS.get(owner)?.includes(name) ?? isCapital;
+	if (path[1] === "prelude") return PRELUDE[ns].has(name);
+	// The types and constants of the other modules are not listed.
+	if (isCapital || (ns === "type" && STD_MODULES.has(name))) return true;
+	return STD_LOWER_NAMES.get(path[1])?.includes(name) ?? true;
+}
+
 /** What `name` means in `module`, seen from `viewer`: its items and imports, then what its globs bring. */
 function lookup(
 	graph: ModuleGraph,
@@ -166,7 +184,8 @@ function lookup(
 					seen.add(key);
 					queue.push([source.module, at]);
 				} else if (source.kind === "outside") {
-					result.outside.push([...source.path, name]);
+					if (outsideBrings(source.path, name, ns))
+						result.outside.push([...source.path, name]);
 				} else if (source.kind === "decl" && source.decl.kind === "enum") {
 					result.found.push(...variantsOf(graph, source.decl, name));
 				} else {
@@ -198,9 +217,11 @@ export function mayBring(
 				found.found.length > 0 ||
 				found.unresolved ||
 				(found.macros?.has(name) ?? false) ||
-				found.outside.some(([crate]) => !STD_CRATES.has(crate))
+				found.outside.length > 0
 			);
 		}
+		if (source.kind === "outside")
+			return outsideBrings(source.path, name, "value");
 		if (source.kind === "decl" && source.decl.kind === "enum")
 			return variantsOf(graph, source.decl, name).length > 0;
 		return true;
@@ -290,7 +311,8 @@ export function resolveFirst(
 				globbed.push(...found.found);
 				addDoubt(body, found);
 			} else if (source.kind === "outside") {
-				body.outside.push([...source.path, name]);
+				if (outsideBrings(source.path, name, ns))
+					body.outside.push([...source.path, name]);
 			} else if (source.kind === "decl" && source.decl.kind === "enum") {
 				globbed.push(...variantsOf(graph, source.decl, name));
 			} else {
@@ -334,9 +356,12 @@ export function resolveFirst(
 	if (isOpen(doubt)) return [UNKNOWN];
 
 	const { outside } = doubt;
-	// Any other crate name is external.
+	// Any other crate name is external. Alone in a `use` line, a name that is no macro can be nothing else.
 	const crateLike =
-		length > 1 && /^[a-z_]/u.test(name) && !PRIMITIVES.has(name);
+		(length > 1 ||
+			(inUse && ns === "type" && !module.crate.macros.has(name))) &&
+		/^[a-z_]/u.test(name) &&
+		!PRIMITIVES.has(name);
 	if (crateLike && module.crate.crate)
 		return [{ kind: "outside", path: [name] }];
 	if (outside.length > 0) {

@@ -92,6 +92,20 @@ export function join(types: Ty[]): Ty {
 		: UNKNOWN;
 }
 
+/** The type of a value for which `cfg` picks one of `types`. */
+export const oneOf = (types: Ty[]): Ty =>
+	types.length === 1 ? types[0] : thaw(join(types));
+
+/** `mergeAll` for branches or elements that `cfg` may leave out. */
+export function mergeGated(entries: { gated: boolean }[], types: Ty[]): Ty {
+	const always = types.filter((_, i) => !entries[i].gated);
+	if (always.length === types.length) return mergeAll(types);
+	const ways = types
+		.filter((_, i) => entries[i].gated)
+		.map((type) => mergeAll([...always, type]));
+	return oneOf(always.length > 0 ? [mergeAll(always), ...ways] : ways);
+}
+
 /** The written type, with what the value shows for the parts written as `_`. */
 export function fill(written: Ty, value: Ty): Ty {
 	if (written.k === "unknown") return value;

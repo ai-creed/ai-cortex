@@ -5,6 +5,7 @@ import {
 	type FileDecls,
 	type ImplDecl,
 } from "../declarations.js";
+import { entriesOf, genericsIn, isReceiver } from "../lists.js";
 import { memberKey } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { conditionsOf } from "../module-tree.js";
@@ -41,6 +42,7 @@ type TraitImpl = {
 	trait: TraitRef;
 	traitName: string; // as written, without its path
 	target: Ty;
+	words: ReadonlySet<string> | null; // of a target that is not known; null when one of them is an alias
 	bounded: boolean;
 	conditions: readonly string[];
 	written: Map<string, Form>;
@@ -87,21 +89,15 @@ const DERIVABLE = words(
 );
 
 function selfForm(node: Node, source: string): Form {
-	const first = node
-		.childForFieldName("parameters")
-		?.namedChildren.find(
-			(p) => p && p.type !== "attribute_item" && !p.type.includes("comment"),
-		);
-	if (!first) return null;
+	const [first] = entriesOf(node.childForFieldName("parameters"), source);
+	if (!first || !isReceiver(first.node)) return null;
 	const text = (n: Node) => source.slice(n.startIndex, n.endIndex);
-	if (first.type === "self_parameter") {
-		const written = text(first);
+	const type = first.node.childForFieldName("type");
+	if (!type) {
+		const written = text(first.node);
 		if (!written.startsWith("&")) return "value";
 		return /\bmut\b/u.test(written) ? "mut" : "ref";
 	}
-	const pattern = first.childForFieldName("pattern");
-	const type = first.childForFieldName("type");
-	if (!pattern || !type || text(pattern) !== "self") return null;
 	const written = text(type).replace(/'\w+|\s/gu, "");
 	if (written === "Self") return "value";
 	if (written === "&Self") return "ref";
@@ -121,11 +117,9 @@ export const parameterNames = (
 	file: FileDecls,
 	generics: Node | null,
 ): string[] =>
-	(generics?.namedChildren ?? []).flatMap((parameter) => {
-		const name = parameter?.childForFieldName("name");
-		return name && !parameter!.type.includes("lifetime")
-			? [file.source.slice(name.startIndex, name.endIndex)]
-			: [];
+	genericsIn(generics, file.source).map(({ node }) => {
+		const name = node.childForFieldName("name");
+		return name ? file.source.slice(name.startIndex, name.endIndex) : "";
 	});
 
 /** The names of the `fn` items written in a token tree. */
@@ -177,7 +171,8 @@ export function buildMethodIndex(
 		scopes: new Map(),
 		imports: new Map(),
 	};
-	for (const file of files.values()) addFile(index, file);
+	const aliases = aliasesIn(files);
+	for (const file of files.values()) addFile(index, file, aliases);
 	for (const impl of index.traitImpls) {
 		const declared =
 			impl.trait.k === "repo"
@@ -215,7 +210,25 @@ export function formIn(
 		: undefined;
 }
 
-function addFile(index: MethodIndex, file: FileDecls): void {
+const wordsOf = (node: Node, source: string): string[] =>
+	source.slice(node.startIndex, node.endIndex).match(/\w+/gu) ?? [];
+
+/** The names that stand for a type of another name: type aliases and renamed imports. */
+const aliasesIn = (files: ReadonlyMap<string, FileDecls>): Set<string> =>
+	new Set(
+		[...files.values()].flatMap((file) => [
+			...file.decls.filter((d) => d.kind === "type").map((d) => d.name),
+			...file.uses.flatMap((use) =>
+				use.alias && use.alias !== "_" ? use.alias : [],
+			),
+		]),
+	);
+
+function addFile(
+	index: MethodIndex,
+	file: FileDecls,
+	aliases: ReadonlySet<string>,
+): void {
 	const { graph } = index;
 	const methodOf = (decl: Decl): Method => ({
 		decl,
@@ -239,11 +252,14 @@ function addFile(index: MethodIndex, file: FileDecls): void {
 				.flatMap((m) => m.node.childForFieldName("type") ?? [])
 				.map((node) => typeOf(node, scope, target, generics, graph));
 			const agreed = new Set(targets.map(printTy)).size === 1;
+			const words =
+				target.k === "unknown" ? wordsOf(impl.type, file.source) : [];
 			index.traitImpls.push({
 				...traitRef(graph, file, impl),
 				derefTarget:
 					targets.length === 0 ? null : agreed ? targets[0] : UNKNOWN,
 				target,
+				words: words.some((word) => aliases.has(word)) ? null : new Set(words),
 				bounded: hasBounds(impl),
 				conditions: conditionsOf(impl.type.parent!, file.source),
 				written: new Map(methods.map((m) => [m.decl.name, m.form])),
@@ -294,13 +310,12 @@ function addRest(
 			if (child?.type === "function_item" && name) methods.add(text(name));
 		}
 		for (const name of methods) index.methodNames.add(name);
-		const named = text(type).match(/\w+/gu) ?? [];
 		const parameters = parameterNames(
 			file,
 			node.childForFieldName("type_parameters"),
 		);
 		index.loose.push({
-			words: new Set(named),
+			words: new Set(wordsOf(type, file.source)),
 			blanket: parameters.includes(text(type).replace(/^[&\s]+/u, "")),
 			methods,
 		});
