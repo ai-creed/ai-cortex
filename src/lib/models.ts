@@ -92,6 +92,27 @@ export type CallEdge = {
 	to: string;
 	kind: "call" | "new" | "method";
 	site?: Range; // NEW: callsite location in `from`'s file
+	// Which definition under a shared key: 0 = unknown, absent = stored as NULL.
+	fromDef?: number;
+	toDef?: number;
+	traitDispatch?: boolean;
+};
+
+export type TraitImplRow = {
+	methodKey: string;
+	methodDef?: number;
+	traitName: string;
+	traitMethodKey?: string;
+};
+
+/** A call made outside any symbol, so it has the file in place of a caller key. */
+export type ModuleCall = {
+	file: string;
+	to: string;
+	toDef?: number;
+	kind: CallEdge["kind"];
+	traitDispatch?: boolean;
+	site?: Range;
 };
 
 export type FunctionNode = {
@@ -200,4 +221,6 @@ export type RepoCache = {
 	symbols: SymbolNode[];
 	refs: RefEdge[];
 	reexports: ReexportRow[];
+	traitImpls?: TraitImplRow[];
+	moduleCalls?: ModuleCall[];
 };

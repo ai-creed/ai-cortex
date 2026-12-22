@@ -91,6 +91,28 @@ export const C_SYMBOL_KINDS: SymbolKind[] = [
 	"property",
 ];
 export const C_REF_KINDS: RefKind[] = ["call", "new"];
+export const RUST_SYMBOL_KINDS: SymbolKind[] = [
+	"function",
+	"method",
+	"struct",
+	"enum",
+	"enum_member",
+	"interface",
+	"type",
+	"variable",
+	"property",
+	"namespace",
+	"macro",
+];
+export const RUST_REF_KINDS: RefKind[] = [
+	"call",
+	"new",
+	"type",
+	"implements",
+	"extends",
+	"import",
+	"export",
+];
 
 function union<T>(...lists: T[][]): T[] {
 	const seen = new Set<T>();
@@ -109,7 +131,17 @@ export function navCapabilities(): NavCapabilities {
 		symbols: true,
 		references: true,
 		referencesTable: "refs",
-		symbolKinds: union(TS_SYMBOL_KINDS, PY_SYMBOL_KINDS, C_SYMBOL_KINDS),
-		referenceKinds: union(TS_REF_KINDS, PY_REF_KINDS, C_REF_KINDS),
+		symbolKinds: union(
+			TS_SYMBOL_KINDS,
+			PY_SYMBOL_KINDS,
+			C_SYMBOL_KINDS,
+			RUST_SYMBOL_KINDS,
+		),
+		referenceKinds: union(
+			TS_REF_KINDS,
+			PY_REF_KINDS,
+			C_REF_KINDS,
+			RUST_REF_KINDS,
+		),
 	};
 }

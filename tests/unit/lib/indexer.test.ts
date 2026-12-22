@@ -89,6 +89,9 @@ beforeEach(async () => {
 		symbols: [],
 		refs: [],
 		reexports: [],
+		imports: [],
+		traitImpls: [],
+		moduleCalls: [],
 	});
 	vi.mocked(extractCallGraphRaw).mockResolvedValue({
 		rawCalls: [],
@@ -156,6 +159,9 @@ describe("buildIndex", () => {
 			symbols: [],
 			refs: [],
 			reexports: [],
+			imports: [],
+			traitImpls: [],
+			moduleCalls: [],
 		});
 		const cache = await buildIndex(mockIdentity);
 		expect(cache.calls).toHaveLength(1);

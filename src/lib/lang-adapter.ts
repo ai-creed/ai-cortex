@@ -1,10 +1,15 @@
 import type {
+	CallEdge,
 	FunctionNode,
+	ImportEdge,
+	ModuleCall,
 	Range,
+	RefEdge,
 	RefKind,
 	ReexportRow,
 	SymbolKind,
 	SymbolNode,
+	TraitImplRow,
 } from "./models.js";
 
 export type RawCallSite = {
@@ -64,6 +69,15 @@ export type RawCallData = {
 	importBindings: ImportBinding[];
 };
 
+export type RepoAnalysis = {
+	symbols: SymbolNode[];
+	calls: CallEdge[];
+	refs: RefEdge[];
+	imports: ImportEdge[];
+	traitImpls: TraitImplRow[];
+	moduleCalls: ModuleCall[];
+};
+
 export type LanguageAdapter = {
 	extensions: string[];
 	capabilities: AdapterCapabilities;
@@ -79,6 +93,8 @@ export type LanguageAdapter = {
 		filePath: string,
 		content?: string,
 	): Promise<RawCallData>;
+	/** For a language whose files cannot be resolved one at a time. `contents` is keyed by repo-relative path. */
+	analyzeRepo?(contents: ReadonlyMap<string, string>): RepoAnalysis;
 };
 
 // Backward-compatible alias. Existing code using LangAdapter continues to work.

@@ -30,6 +30,11 @@ describe("ensureAdapters", () => {
 		expect(adapterForFile("src/main.py")).toBeDefined();
 	});
 
+	it("registers an adapter for .rs files", async () => {
+		await ensureAdapters();
+		expect(adapterForFile("src/main.rs")).toBeDefined();
+	});
+
 	it("is safe when called concurrently before first resolution", async () => {
 		// Simulates the race that occurs on Linux when multiple code paths invoke
 		// ensureAdapters (or the adapter factories) simultaneously before the
