@@ -1,3 +1,4 @@
+import type { Node, Parser, Tree } from "web-tree-sitter";
 import {
 	blockCommentEnd,
 	isIdentifier,
@@ -240,4 +241,37 @@ export function maskRust(
 	});
 
 	return { text: out.join(""), vecStarts };
+}
+
+/** Where a `::` stands before type arguments that the grammar could not read. */
+function refusedSeparators(text: string, error: Node): number[] {
+	const found: number[] = [];
+	for (const child of error.namedChildren) {
+		const args =
+			child?.type === "generic_type_with_turbofish"
+				? child.childForFieldName("type_arguments")
+				: child?.type === "type_arguments"
+					? child
+					: null;
+		const separator = args && /::\s*$/u.exec(text.slice(0, args.startIndex));
+		if (separator) found.push(separator.index);
+	}
+	return found;
+}
+
+/**
+ * Parses masked text. The grammar does not know `Vec::<T>` where a type is written, so a `::` that it could not read
+ * is blanked and the text parsed again. An expression, which needs the `::`, parses and is left as it is.
+ */
+export function parseRust(parser: Parser, text: string): Tree | null {
+	const tree = parser.parse(text);
+	if (!tree?.rootNode.hasError) return tree;
+	const separators = tree.rootNode
+		.descendantsOfType("ERROR")
+		.flatMap((error) => refusedSeparators(text, error!));
+	if (separators.length === 0) return tree;
+	tree.delete();
+	const out = text.split("");
+	for (const at of separators) out[at] = out[at + 1] = " ";
+	return parser.parse(out.join(""));
 }

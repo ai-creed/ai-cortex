@@ -4,7 +4,7 @@ import { readCrates } from "./cargo.js";
 import { collectDeclarations, type FileDecls } from "./declarations.js";
 import { lexRust, repoMacroNames, type Token } from "./lexer.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
-import { maskRust } from "./source.js";
+import { maskRust, parseRust } from "./source.js";
 
 /** `contents` holds the `.rs`, `Cargo.toml` and `Cargo.lock` files of one repo, by repo-relative path. */
 export function analyzeRust(
@@ -30,7 +30,10 @@ export function analyzeRust(
 	try {
 		for (const { file, source, tokens } of lexed) {
 			try {
-				const tree = parser.parse(maskRust(source, tokens, repoMacros).text);
+				const tree = parseRust(
+					parser,
+					maskRust(source, tokens, repoMacros).text,
+				);
 				if (!tree) continue;
 				trees.push(tree);
 				files.push(collectDeclarations(file, source, tree));

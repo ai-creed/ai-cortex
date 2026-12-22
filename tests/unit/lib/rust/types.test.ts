@@ -18,7 +18,13 @@ import {
 	STD_UNSTABLE,
 	SUPERTRAITS,
 } from "../../../../src/lib/rust/std-names.js";
-import { POINTERS, stdMethod } from "../../../../src/lib/rust/std-table.js";
+import {
+	DEP_ALIASES,
+	POINTERS,
+	stdMethod,
+	versionFits,
+} from "../../../../src/lib/rust/std-table.js";
+import { parseRust } from "../../../../src/lib/rust/source.js";
 import {
 	boundOf,
 	bringsSized,
@@ -61,7 +67,7 @@ function crate(source: string) {
 	const decls = collectDeclarations(
 		"src/lib.rs",
 		source,
-		parser.parse(source)!,
+		parseRust(parser, source)!,
 	);
 	const files = new Map<string, FileDecls>([["src/lib.rs", decls]]);
 	const graph = buildModules(
@@ -156,6 +162,15 @@ it.each([
 	["Vec<_>", "Vec<?>"],
 	["Vec", "Vec<?>"],
 	["Option<vec![u8]>", "Option<?>"],
+	["fn(&Store)", "fn<&Store,tuple>"],
+	["fn(*const Store)", "fn<pointer<Store>,tuple>"],
+	["fn(Vec<Store>)", "fn<Vec<Store>,tuple>"],
+	["fn(&mut Vec<Store>)", "fn<&mut Vec<Store>,tuple>"],
+	["fn(x: &Store, y: Vec<u8>) -> u8", "fn<&Store,Vec<u8>,u8>"],
+	["fn(#[cfg(unix)] u8, u16)", "fn<u8,u16,tuple>"],
+	["Vec::<Store>", "Vec<Store>"],
+	["std::vec::Vec::<Store>", "Vec<Store>"],
+	["Option<std::vec::Vec::<u8>>", "Option<Vec<u8>>"],
 ])("reads the edge case %s", (written, want) => {
 	expect(ty(written)).toBe(want);
 });
@@ -399,6 +414,41 @@ it.each([
 	expect(printTy(stdMethod(parse(on), method, UNKNOWN).result)).toBe(want);
 });
 
+it.each([
+	["Option<&Store>", "map_or"],
+	["Option<&Store>", "map_or_else"],
+	["Result<&Store,u8>", "map_or"],
+	["Result<&Store,u8>", "map_or_else"],
+	["Iterator<&Store>", "fold"],
+])(
+	"leaves a result that another argument can coerce unknown: %s.%s",
+	(on, method) => {
+		const { result, params } = stdMethod(parse(on), method, std("u8"));
+		expect(printTy(result)).toBe("?");
+		if (method !== "map_or_else" || on.startsWith("Option"))
+			expect(printTy(params.at(-1)!)).toBe("&Store");
+	},
+);
+
+it("gives `drain` only to the set that has it", () => {
+	const drain = (on: string) =>
+		printTy(stdMethod(parse(on), "drain", UNKNOWN).result);
+	expect(drain("HashSet<Store>")).toBe("Iterator<Store>");
+	expect(drain("BTreeSet<Store>")).toBe("?");
+});
+
+it("knows the module of a trait that std defines more than once", () => {
+	for (const n of [
+		"AsFd",
+		"AsRawFd",
+		"FromRawFd",
+		"IntoRawFd",
+		"PermissionsExt",
+		"DirEntryExt",
+	])
+		expect(STD_TRAIT_MODULES.has(n)).toBe(true);
+});
+
 it("gives nothing for a type that is not from std", () => {
 	expect(stdMethod(read("Store"), "unwrap", UNKNOWN)).toEqual({
 		result: UNKNOWN,
@@ -548,4 +598,154 @@ it("knows the traits of common dependencies", () => {
 	]);
 	expect(DEP_TRAITS.get("anyhow")!.traits.has("Result")).toBe(false);
 	expect([...DEP_TRAITS.get("chrono")!.foreign]).toEqual(["Locale"]);
+});
+
+describe("dependency aliases", () => {
+	const pkg = (name: string, deps: string) =>
+		`[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n${deps}`;
+	const lock = (...packages: [string, string][]) =>
+		packages
+			.map(([n, v]) => `[[package]]\nname = "${n}"\nversion = "${v}"\n`)
+			.join("");
+	const DEPS =
+		'anyhow = "1"\nserde_json = "1"\nclap = "4"\nchrono = "0.4"\ntoml = "0.8"\nuuid = "1"\n';
+	const LOCK = lock(
+		["anyhow", "1.0.105"],
+		["serde_json", "1.0.100"],
+		["clap", "4.6.10"],
+		["chrono", "0.4.45"],
+		["toml", "0.8.23"],
+		["uuid", "1.29.3"],
+	);
+
+	/** The type of `probe`'s parameter in `file` of a repo made of `files`. */
+	function inRepo(files: Record<string, string>, file = "src/lib.rs"): string {
+		const contents = new Map(Object.entries(files));
+		const decls = new Map<string, FileDecls>();
+		for (const [name, source] of contents) {
+			if (name.endsWith(".rs"))
+				decls.set(
+					name,
+					collectDeclarations(name, source, parseRust(parser, source)!),
+				);
+		}
+		const graph = buildModules(
+			readCrates(contents, new Set(contents.keys())),
+			decls,
+		);
+		const [parameter] = decls
+			.get(file)!
+			.tree.rootNode.descendantsOfType("parameter");
+		return printTy(
+			typeOf(
+				parameter!.childForFieldName("type"),
+				{ file, modPath: [], locals: [] },
+				UNKNOWN,
+				new Map(),
+				graph,
+			),
+		);
+	}
+
+	const alias = (
+		written: string,
+		extra = "",
+		deps = DEPS,
+		locked: string | null = LOCK,
+	): string =>
+		inRepo({
+			"Cargo.toml": pkg("fixture", deps),
+			...(locked === null ? {} : { "Cargo.lock": locked }),
+			"src/lib.rs": `pub struct Store; ${extra}\nfn probe(x: ${written}) {}`,
+		});
+
+	it.each([
+		["anyhow::Result<Store>", "", "Result<Store,?>"],
+		["anyhow::Result<Store, u8>", "", "Result<Store,u8>"],
+		["Result<Store>", "use anyhow::Result;", "Result<Store,?>"],
+		["Result<Store, u8>", "use anyhow::Result;", "Result<Store,u8>"],
+		["serde_json::Result<Store>", "", "Result<Store,?>"],
+		["serde_json::error::Result<Store>", "", "Result<Store,?>"],
+		["clap::error::Result<Store>", "", "Result<Store,?>"],
+		["clap::error::Result<Store, u8>", "", "Result<Store,u8>"],
+		["chrono::ParseResult<Store>", "", "Result<Store,?>"],
+		["chrono::format::ParseResult<Store>", "", "Result<Store,?>"],
+		["toml::value::Array", "", "Vec<?>"],
+		["uuid::Bytes", "", "array<u8>"],
+		["clap::Result<Store>", "", "outside"],
+		["anyhow::Error", "", "outside"],
+	])("reads %s beside '%s'", (written, extra, want) => {
+		expect(alias(written, extra)).toBe(want);
+	});
+
+	it("looks a renamed dependency up by its package name", () => {
+		const deps = 'oops = { package = "anyhow", version = "1" }\n';
+		expect(alias("oops::Result<Store>", "", deps)).toBe("Result<Store,?>");
+	});
+
+	it.each([
+		["no lock file", null, "outside"],
+		["a lock file without the package", lock(["other", "1.0.0"]), "outside"],
+		[
+			"an older compatible version",
+			lock(["anyhow", "1.0.90"]),
+			"Result<Store,?>",
+		],
+		["a newer version", lock(["anyhow", "1.0.106"]), "outside"],
+		["an incompatible version", lock(["anyhow", "0.9.9"]), "outside"],
+		[
+			"one of two versions that does not fit",
+			lock(["anyhow", "1.0.105"], ["anyhow", "0.9.9"]),
+			"outside",
+		],
+	])("needs a version that fits: %s", (_n, locked, want) => {
+		expect(alias("anyhow::Result<Store>", "", DEPS, locked)).toBe(want);
+	});
+
+	it("leaves an undeclared crate alone", () => {
+		expect(alias("anyhow::Result<Store>", "", "")).toBe("outside");
+	});
+
+	it.each([
+		["1.0.105", "Result<Store,?>"],
+		["2.0.0", "outside"],
+	])("asks every crate of a file, the second one with %s", (version, want) => {
+		const files = {
+			"a/Cargo.toml": pkg("a", 'anyhow = "1"\n'),
+			"a/Cargo.lock": lock(["anyhow", "1.0.105"]),
+			"a/src/lib.rs": "mod shared;",
+			"a/src/shared.rs":
+				"pub struct Store; fn probe(x: anyhow::Result<Store>) {}",
+			"b/Cargo.toml": pkg("b", 'anyhow = "1"\n'),
+			"b/Cargo.lock": lock(["anyhow", version]),
+			"b/src/lib.rs": '#[path = "../../a/src/shared.rs"] mod shared;',
+		};
+		expect(inRepo(files, "a/src/shared.rs")).toBe(want);
+	});
+
+	it.each([
+		["1.2.3", "1.2.3", true],
+		["1.2.3", "1.0.0", true],
+		["1.2.3", "1.2.4", false],
+		["1.2.3", "1.3.0", false],
+		["1.2.3", "0.2.3", false],
+		["1.2.3", "2.0.0", false],
+		["0.8.23", "0.8.1", true],
+		["0.8.23", "0.7.0", false],
+		["0.0.3", "0.0.3", true],
+		["0.0.3", "0.0.2", false],
+		["1.2.3", "1.2.3+build.1", true],
+		["1.2.3", "1.2.0-rc.1", false],
+	])("fits %s as read and %s as locked: %s", (read, locked, fits) => {
+		expect(versionFits(read, [locked])).toBe(fits);
+	});
+
+	it("fits no version without a lock file", () => {
+		expect(versionFits("1.0.0", [])).toBe(false);
+	});
+
+	it("reads the versions that the trait table reads", () => {
+		for (const { crate, version } of DEP_ALIASES.values())
+			expect(version).toBe(DEP_TRAITS.get(crate)!.version);
+	});
 });

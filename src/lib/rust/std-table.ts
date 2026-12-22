@@ -91,6 +91,86 @@ export const STD_TYPES: ReadonlyMap<string, { name: string; arity: number }> =
 		),
 	);
 
+// Aliases of std types in the dependencies of dep-traits.ts: the path, the package, the version read, the definition
+// in its source, and the type, with A and B for the written arguments.
+const ALIASES: [string, string, string, string, string][] = [
+	[
+		"anyhow::Result",
+		"anyhow",
+		"1.0.105",
+		"pub type Result<T, E = Error> = core::result::Result<T, E>",
+		"Result<A,B>",
+	],
+	...["serde_json::Result", "serde_json::error::Result"].map(
+		(path): [string, string, string, string, string] => [
+			path,
+			"serde_json",
+			"1.0.157",
+			"pub type Result<T> = result::Result<T, Error>",
+			"Result<A,?>",
+		],
+	),
+	[
+		"clap::error::Result",
+		"clap",
+		"4.6.10",
+		"pub type Result<T, E = Error> = StdResult<T, E>", // in clap_builder, which clap re-exports
+		"Result<A,B>",
+	],
+	...["chrono::ParseResult", "chrono::format::ParseResult"].map(
+		(path): [string, string, string, string, string] => [
+			path,
+			"chrono",
+			"0.4.45",
+			"pub type ParseResult<T> = Result<T, ParseError>",
+			"Result<A,?>",
+		],
+	),
+	[
+		"toml::value::Array",
+		"toml",
+		"0.8.23",
+		"pub type Array = Vec<Value>",
+		"Vec<?>",
+	],
+	["uuid::Bytes", "uuid", "1.29.3", "pub type Bytes = [u8; 16]", "array<u8>"],
+];
+
+export const DEP_ALIASES: ReadonlyMap<
+	string,
+	{ crate: string; version: string; definition: string; type: string }
+> = new Map(
+	ALIASES.map(([path, crate, version, definition, type]) => [
+		path,
+		{ crate, version, definition, type },
+	]),
+);
+
+const semver = (version: string): number[] | null =>
+	/^(\d+)\.(\d+)\.(\d+)(?:\+.*)?$/u.exec(version)?.slice(1).map(Number) ?? null;
+
+/**
+ * Whether what was read from version `read` holds for a package locked to `versions`: each is semver-compatible with it,
+ * as Cargo counts that, and not newer. False without a lock file.
+ */
+export function versionFits(
+	read: string,
+	versions: readonly string[],
+): boolean {
+	const [major, minor, patch] = semver(read)!;
+	return (
+		versions.length > 0 &&
+		versions.every((version) => {
+			const locked = semver(version);
+			if (!locked || locked[0] !== major) return false;
+			if (major > 0)
+				return locked[1] < minor || (locked[1] === minor && locked[2] <= patch);
+			if (locked[1] !== minor) return false;
+			return minor > 0 ? locked[2] <= patch : locked[2] === patch;
+		})
+	);
+}
+
 // Method names that share a result, then the result and after "|" the types of a closure's parameters.
 // A and B: the receiver's type arguments. R: the closure's result. S: the receiver. ~X: X behind references.
 type Methods = Record<string, string>;
@@ -108,7 +188,7 @@ const OPTION: Methods = {
 	ok_or_else: "Result<A,R>",
 	map: "Option<R> | A",
 	and_then: "R | A",
-	"map_or map_or_else": "R | A",
+	"map_or map_or_else": "? | A",
 	filter: "S | ~A",
 	inspect: "S | ~A",
 	"is_some_and is_none_or": "bool | A",
@@ -135,8 +215,8 @@ const RESULT: Methods = {
 	map_err: "Result<A,R> | B",
 	and_then: "R | A",
 	or_else: "R | B",
-	map_or: "R | A",
-	map_or_else: "R",
+	map_or: "? | A",
+	map_or_else: "?",
 	inspect: "S | ~A",
 	inspect_err: "S | ~B",
 	is_ok_and: "bool | A",
@@ -170,7 +250,7 @@ const ITERATOR: Methods = {
 	"count len": "usize",
 	"any all": "bool | A",
 	for_each: "tuple | A",
-	fold: "R | ?, A",
+	fold: "? | ?, A",
 };
 
 const SLICE: Methods = {
@@ -251,7 +331,6 @@ const SET: Methods = {
 	retain: "tuple | ~A",
 	"iter into_iter union intersection difference symmetric_difference":
 		"Iterator<~A>",
-	drain: "Iterator<A>",
 	"clone to_owned": "copy(S)",
 };
 
@@ -376,7 +455,7 @@ const METHODS: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
 					"range range_mut": "Iterator<tuple<~A,~B>>",
 				},
 			],
-			["HashSet", SET],
+			["HashSet", { ...SET, drain: "Iterator<A>" }],
 			[
 				"BTreeSet",
 				{ ...SET, "first last": "Option<~A>", "pop_first pop_last": SET.take },
@@ -605,7 +684,16 @@ function build(tokens: string[], values: Record<string, Ty>): Ty {
 const tokensOf = (entry: string): string[] =>
 	entry.match(/[A-Za-z0-9_:]+|\S/gu) ?? [];
 
-/** Result and closure parameter types of a std method; unknown when there is no entry. What std returns by value keeps its type, what it returns behind a reference is maybeRef. */
+/** The type that a dependency alias stands for, with the written arguments `args`. */
+export const aliased = (type: string, args: Ty[]): Ty =>
+	build(tokensOf(type), { A: args[0] ?? UNKNOWN, B: args[1] ?? UNKNOWN });
+
+/**
+ * Result and closure parameter types of a std method; unknown when there is no entry. What std returns by value keeps
+ * its type, what it returns behind a reference is maybeRef.
+ * `receiver` is the type whose method the lookup chose, after its deref steps: `clone` on `&&u32` and `to_owned` on the
+ * `&&str` items of an iterator are a reference's, not the ones listed for `u32` and `str`.
+ */
 export function stdMethod(
 	receiver: Ty,
 	name: string,

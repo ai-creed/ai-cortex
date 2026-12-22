@@ -321,7 +321,7 @@ function readTrait(
 		unstable: before?.unstable ?? new Set(),
 		stableSomewhere: before?.stableSomewhere ?? new Set(),
 		supers: supers.filter((bound) => bound !== "Sized"),
-		stable,
+		stable: stable || Boolean(before?.stable),
 	};
 	out.info[name] = info;
 	if (t[body] !== "{") return;

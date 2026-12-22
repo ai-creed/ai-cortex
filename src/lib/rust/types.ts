@@ -1,8 +1,15 @@
 import type { Node } from "web-tree-sitter";
 import type { Decl } from "./declarations.js";
-import { type ModuleGraph, resolvePath, type Scope } from "./modules.js";
+import { type ModuleGraph, modulesAt } from "./module-graph.js";
+import { resolvePath, type Scope } from "./modules.js";
 import { PRIMITIVES, STD_CRATES } from "./prelude.js";
-import { STD_TYPES, words } from "./std-table.js";
+import {
+	aliased,
+	DEP_ALIASES,
+	STD_TYPES,
+	versionFits,
+	words,
+} from "./std-table.js";
 
 export type Ty =
 	| { k: "repo"; decl: Decl; args: Ty[] }
@@ -220,7 +227,31 @@ function fromDecl(context: Context, decl: Decl, written: Ty[]): Ty {
 	return read(contextOf(context, decl, generics), body);
 }
 
-function fromOutside(path: readonly string[], args: () => Ty[]): Ty {
+/** Whether every crate of the file locks the package to versions that the one read stands for. */
+function dependencyFits(
+	context: Context,
+	crate: string,
+	version: string,
+): boolean {
+	const { graph, scope } = context;
+	const modules = modulesAt(graph, scope.file, scope.modPath);
+	return (
+		modules.length > 0 &&
+		modules.every((module) =>
+			[...(module.crate.crate?.outside.values() ?? [])].some(
+				(dep) =>
+					dep.package.replaceAll("-", "_") === crate &&
+					versionFits(version, dep.versions),
+			),
+		)
+	);
+}
+
+function fromOutside(
+	context: Context,
+	path: readonly string[],
+	args: () => Ty[],
+): Ty {
 	const [crate, ...rest] = path;
 	const std = (name: string, list: Ty[] = []): Ty => ({
 		k: "std",
@@ -228,7 +259,13 @@ function fromOutside(path: readonly string[], args: () => Ty[]): Ty {
 		args: list,
 	});
 	if (path.length === 1 && PRIMITIVES.has(crate)) return std(crate);
-	if (!STD_CRATES.has(crate)) return { k: "outside", name: path.join("::") };
+	if (!STD_CRATES.has(crate)) {
+		const name = path.join("::");
+		const alias = DEP_ALIASES.get(name);
+		return alias && dependencyFits(context, crate, alias.version)
+			? aliased(alias.type, args())
+			: { k: "outside", name };
+	}
 	const inside = rest.join("::");
 	if (rest.length === 2 && rest[0] === "primitive" && PRIMITIVES.has(rest[1]))
 		return std(rest[1]);
@@ -263,7 +300,7 @@ function named(context: Context, node: Node): Ty {
 	)
 		return { k: "std", name: head, args: [] };
 	if (found.kind === "outside")
-		return fromOutside(found.path, () => argumentsOf(context, args));
+		return fromOutside(context, found.path, () => argumentsOf(context, args));
 	return found.kind === "decls" && found.decls.length === 1
 		? fromDecl(context, found.decls[0], argumentsOf(context, args))
 		: UNKNOWN;
@@ -422,9 +459,14 @@ function read(context: Context, node: Node): Ty {
 				childrenOf(node).some((c) => c.type === "function_modifiers")
 			)
 				return UNKNOWN;
-			const parameters = childrenOf(node.childForFieldName("parameters")).map(
-				(p) => read(context, p.childForFieldName("type") ?? p),
-			);
+			const parameters = childrenOf(node.childForFieldName("parameters"))
+				.filter((p) => p.type !== "attribute_item")
+				.map((p) =>
+					read(
+						context,
+						p.type === "parameter" ? (p.childForFieldName("type") ?? p) : p,
+					),
+				);
 			return std("fn", [
 				...parameters,
 				node.childForFieldName("return_type") ? field("return_type") : UNIT,

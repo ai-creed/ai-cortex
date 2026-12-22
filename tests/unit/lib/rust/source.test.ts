@@ -6,7 +6,11 @@ import {
 	lexRust,
 	repoMacroNames,
 } from "../../../../src/lib/rust/lexer.js";
-import { LISTED_MACROS, maskRust } from "../../../../src/lib/rust/source.js";
+import {
+	LISTED_MACROS,
+	maskRust,
+	parseRust,
+} from "../../../../src/lib/rust/source.js";
 
 let parser: Parser;
 
@@ -438,4 +442,30 @@ describe("repoMacroNames", () => {
 			"#[macro_export]\nmacro_rules! one { () => {} }\nmacro_rules!two(() => {});\n// macro_rules! no\none!();";
 		expect(repoMacroNames(lexRust(source))).toEqual(["one", "two"]);
 	});
+});
+
+it.each([
+	"fn p(x: Vec::<S>, y: u8) {}",
+	"fn p(x: std::vec::Vec::<S>) {}",
+	"fn p() -> Vec::<S> { a() }",
+	"fn p() -> std::vec::Vec::<S> { a() }",
+	"struct T { a: Vec::<S>, b: &'a std::vec::Vec::<S> }",
+	"fn p() { let x: Vec::<S> = y; let z: std::vec::Vec::<S> = todo!(); }",
+	"type A = std::vec::Vec::<S>;",
+	"fn p(x: Option<std::vec::Vec::<S>>) {}",
+	"impl T for Vec::<S> {}",
+])("parses `::` before the arguments of a written type: %s", (source) => {
+	const tree = parseRust(parser, source)!;
+	expect(tree.rootNode.hasError, tree.rootNode.toString()).toBe(false);
+	expect(tree.rootNode.endIndex).toBe(source.length);
+});
+
+it("keeps `::` where an expression needs it, also beside a type that does not", () => {
+	const source =
+		"fn p(x: Vec::<S>) { Vec::<u8>::new(); parse::<u8>(); W { m: PhantomData::<S>, f: parse::<u8> }; }";
+	const tree = parseRust(parser, source)!;
+	expect(tree.rootNode.hasError, tree.rootNode.toString()).toBe(false);
+	expect(
+		tree.rootNode.descendantsOfType("generic_function").map((n) => n!.text),
+	).toEqual(["parse::<u8>", "PhantomData::<S>", "parse::<u8>"]);
 });
