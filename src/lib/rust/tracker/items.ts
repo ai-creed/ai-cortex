@@ -368,7 +368,10 @@ export function items(
 				break;
 			case "enum_item":
 				for (const variant of childrenOf(node.childForFieldName("body")))
-					expression(walk, variant.childForFieldName("value"), frame, context);
+					expression(walk, variant.childForFieldName("value"), frame, {
+						...context,
+						from: walk.decls.get(variant.startIndex) ?? context.from,
+					});
 				break;
 			case "mod_item": {
 				const name = node.childForFieldName("name");

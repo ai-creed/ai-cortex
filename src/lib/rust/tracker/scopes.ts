@@ -328,6 +328,8 @@ export function record(
 ): void {
 	walk.visited.add(name.startIndex);
 	const writtenName = nameOf(walk, name);
+	// Broken code such as `x.()` has a call without a name.
+	if (!writtenName) return;
 	walk.calls.push({
 		file: walk.file.file,
 		from: context.from,

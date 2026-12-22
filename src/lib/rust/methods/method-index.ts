@@ -262,7 +262,9 @@ function headerOf(
 				length !== false &&
 				!names.includes(textIn(file.source, length))) ||
 			node.type === "pointer_type" ||
-			(node.type === "dynamic_type" && writesArguments(node)) ||
+			// In `dyn A + B` the node of the `dyn` holds the first bound alone.
+			((node.type === "dynamic_type" || node.type === "bounded_type") &&
+				writesArguments(node)) ||
 			node.namedChildren.some((c) => c !== null && isFixed(c))
 		);
 	};

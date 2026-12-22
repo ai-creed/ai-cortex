@@ -380,3 +380,24 @@ pub fn call(x: [A; 2]) { x.go(); }
 `;
 	expect(await calls(source, "go")).toEqual(["slice.go"]);
 });
+
+it("sees the type arguments of a dyn trait written after an auto trait", async () => {
+	const source = `
+pub trait P<T> {}
+pub trait Tr { fn go(&self); }
+impl<T: ?Sized> Tr for T { fn go(&self) {} }
+impl dyn Send + P<u16> { pub fn go(&self) {} }
+pub fn call(x: &'static (dyn P<u8> + Send)) { x.go(); }
+`;
+	// rustc runs the blanket impl; that the arguments differ is not read, so nothing is linked.
+	expect(await calls(source, "go")).toEqual(["::go"]);
+});
+
+it("marks a call behind unseen references as one of the trait's method", async () => {
+	const source = `
+pub trait P { fn go(&mut self); }
+impl dyn P { pub fn go(&self) {} }
+pub fn call(x: &mut Box<dyn P>) { x.as_mut().go(); }
+`;
+	expect(await calls(source, "go")).toEqual(["P.go#0+trait"]);
+});

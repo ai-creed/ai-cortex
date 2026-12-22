@@ -1960,3 +1960,22 @@ describe("deep expressions", () => {
 		expect(targets(a, T, "f")).toEqual(["src/lib.rs::f"]);
 	});
 });
+
+it("names the variant as the caller in its discriminant", async () => {
+	const a = await analyze({
+		"src/lib.rs":
+			"pub const fn parse() -> isize { 0 }\npub enum E { A = parse(), B = custom!(parse()) }",
+	});
+	expect(a.calls.map((c) => [c.from, c.to])).toEqual([
+		["src/lib.rs::E.A", "src/lib.rs::parse"],
+		["src/lib.rs::E.B", "::parse"],
+	]);
+});
+
+it("gives no row for a call without a name", async () => {
+	const a = await analyze({
+		"src/lib.rs": "pub struct S;\nimpl S { fn f(&self) { self.(); } }",
+	});
+	expect(a.calls).toEqual([]);
+	expect(a.refs!.filter((r) => r.kind === "call")).toEqual([]);
+});

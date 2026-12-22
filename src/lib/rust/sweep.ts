@@ -1,11 +1,18 @@
+import type { Node } from "web-tree-sitter";
 import type { Range } from "../models.js";
 import type { Decl, FileDecls } from "./declarations.js";
-import { callTokens, matchingBrackets, type Token } from "./lexer.js";
+import {
+	callTokens,
+	isIdentifier,
+	matchingBrackets,
+	type Token,
+} from "./lexer.js";
 import type { TrackedCall } from "./tracker.js";
 
-// A repo function can have one of these as a raw name, and `match (a, b)` is still no call to it.
+// A repo function can have one of these as a raw name, and `match (a, b)` is still no call to it. A word that some
+// edition allows as a plain name, such as `gen`, stays out, except `dyn`, since `dyn (Trait)` is a type.
 const KEYWORDS = new Set(
-	"as async await break const continue crate dyn else enum extern false fn for gen if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while".split(
+	"as break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while".split(
 		" ",
 	),
 );
@@ -17,7 +24,7 @@ const BUILT_IN_ATTRIBUTES = new Set(
 	),
 );
 
-/** The ranges of token indices, ends included, in which a `name(` is no call. */
+/** The indices of the tokens that are no call, even in front of a `(`. */
 function notCalls(tokens: Token[]): Set<number> {
 	const pairs = matchingBrackets(tokens);
 	const skipped = new Set<number>();
@@ -52,12 +59,31 @@ function notCalls(tokens: Token[]): Set<number> {
 
 	/** The names that the body between `open` and its closer declares as tuple variants. */
 	const variants = (open: number): void => {
-		const close = pairs.get(open) ?? tokens.length;
+		const close = pairs.get(open);
+		if (close === undefined) return;
 		for (let i = open + 1; i < close; i++) {
 			const inner = pairs.get(i);
 			if (inner !== undefined) i = inner;
 			else if (["{", ",", "]"].includes(tokens[i - 1].text)) skipped.add(i);
 		}
+	};
+
+	/** The `{` of the body of the `enum` at `at`, when it has one. */
+	const enumBody = (at: number): number | null => {
+		const name = at + (tokens[at + 1]?.text === "$" ? 2 : 1);
+		if (!tokens[name] || !isIdentifier(tokens[name])) return null;
+		if (!["{", "<", "where"].includes(tokens[name + 1]?.text)) return null;
+		let angles = 0;
+		// Stopping at the next `enum` keeps a run of the word from being read once for each.
+		for (let i = name + 1; i < tokens.length; i++) {
+			const { text } = tokens[i];
+			if (text === "{" && angles === 0) return i;
+			if ([")", "]", "}", ";", "enum"].includes(text)) return null;
+			if (text === "<") angles++;
+			else if (text === ">") angles--;
+			else i = pairs.get(i) ?? i;
+		}
+		return null;
 	};
 
 	tokens.forEach(({ text }, i) => {
@@ -72,38 +98,70 @@ function notCalls(tokens: Token[]): Set<number> {
 		} else if (text === "struct") {
 			skipped.add(i + 1);
 		} else if (text === "enum") {
-			let open = i + 2;
-			while (open < tokens.length && !["{", ";"].includes(tokens[open].text))
-				open++;
-			if (tokens[open]?.text === "{") variants(open);
+			const open = enumBody(i);
+			if (open !== null) variants(open);
 		}
 	});
 	return skipped;
 }
 
-/** The names that a renaming `use` of the file gives to a repo function, each with the original. */
+/** A renaming `use`, and the module or block in which it holds. */
+type Rename = { original: string; scope: Node };
+
+/** The renaming `use` lines of the file that give a repo function another name, by that name, in source order. */
 function renames(
 	file: FileDecls,
 	repoNames: ReadonlySet<string>,
-): Map<string, string> {
-	const found = new Map<string, string>();
+): Map<string, Rename[]> {
+	const found = new Map<string, Rename[]>();
 	const uses = [...file.uses, ...file.localUses].sort(
 		(a, b) => a.node.startIndex - b.node.startIndex,
 	);
-	for (const { alias, path } of uses) {
+	for (const { alias, path, node } of uses) {
 		const original = path.at(-1);
 		if (
-			alias &&
-			alias !== "_" &&
-			original !== undefined &&
-			original !== alias &&
-			repoNames.has(original) &&
-			!found.has(alias)
+			!alias ||
+			alias === "_" ||
+			original === undefined ||
+			original === alias ||
+			!repoNames.has(original)
 		)
-			found.set(alias, original);
+			continue;
+		let scope = node;
+		while (scope.parent && !["block", "declaration_list"].includes(scope.type))
+			scope = scope.parent;
+		const list = found.get(alias);
+		if (list) list.push({ original, scope });
+		else found.set(alias, [{ original, scope }]);
 	}
 	return found;
 }
+
+/**
+ * The function that a renaming `use` means at an offset. With several originals it is the one of the innermost module or
+ * block around that has such a `use`, and the first when none is around, since one row is the limit.
+ */
+function renamedAt(list: Rename[], offset: number): string {
+	if (list.every((r) => r.original === list[0].original))
+		return list[0].original;
+	let best = list[0];
+	let size = Infinity;
+	for (const rename of list) {
+		const { startIndex, endIndex } = rename.scope;
+		if (offset < startIndex || offset >= endIndex) continue;
+		if (endIndex - startIndex < size) {
+			best = rename;
+			size = endIndex - startIndex;
+		}
+	}
+	return best.original;
+}
+
+/** Whether the name at `at` can be one that a `use` gave: not a method, and not an item of some other path. */
+const canBeRenamed = (tokens: Token[], at: number): boolean =>
+	tokens[at - 1]?.text !== "." &&
+	(tokens[at - 1]?.text !== "::" ||
+		["self", "super", "crate"].includes(tokens[at - 2]?.text));
 
 /** Turns offsets of `source` into positions as the rows have them. */
 function rangesIn(source: string): (from: number, to: number) => Range {
@@ -172,7 +230,8 @@ export function sweepCalls(
 	for (const call of callTokens(tokens)) {
 		const { name, start, nameEnd, close, afterDot } = call;
 		const at = indexAt.get(start)!;
-		const original = afterDot ? undefined : renamed.get(name);
+		const uses = canBeRenamed(tokens, at) ? renamed.get(name) : undefined;
+		const original = uses && renamedAt(uses, start);
 		if (
 			visited.has(start) ||
 			skipped.has(at) ||
@@ -186,7 +245,8 @@ export function sweepCalls(
 			writtenName: name,
 			nameStart: start,
 			nameRange: rangeOf(start, nameEnd),
-			site: rangeOf(start, Math.min(close + 1, file.source.length)),
+			// A `(` that is never closed has the end of the last token in place of a `)`.
+			site: rangeOf(start, file.source[close] === ")" ? close + 1 : close),
 			kind: afterDot ? "method" : "call",
 			outcome: { kind: "unproved", name: original ?? name },
 		});

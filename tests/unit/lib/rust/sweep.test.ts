@@ -252,6 +252,107 @@ it("keeps every call to a repo function of a file that the tracker cannot walk",
 	);
 });
 
+it.each(["gen", "async", "await"])(
+	"keeps calls to a function and a method named %s",
+	async (name) => {
+		const source = `
+fn ${name}() {}
+struct S;
+impl S { fn ${name}(&self) {} }
+macro_rules! g { () => { ${name}() }; }
+fn f(s: S) { custom!(${name}(), s.${name}::<u8>()); }
+`;
+		expect(await unproved(source)).toEqual([
+			["g", `::${name}`],
+			["f", `::${name}`],
+			["f", `::${name}`],
+		]);
+	},
+);
+
+it("reads the body of an enum only where the enum has one", async () => {
+	const source = `
+fn parse(_: u8) {}
+fn size() -> usize { 0 }
+macro_rules! k { (enum $n:ident) => { parse(1) }; }
+custom!(enum, { parse(1) });
+enum E<const N: usize = { size() }> where [(); N]: Sized { parse(u8) }
+`;
+	expect(await unproved(source)).toEqual([
+		["k", "::parse"],
+		["E", "::size"],
+		[null, "::parse"],
+	]);
+});
+
+it("reads many enum words in one macro in a short time", async () => {
+	const words = "enum ".repeat(100_000);
+	const started = performance.now();
+	await analyze({ [LIB]: `fn parse() {}\ncustom!(${words});` });
+	// A scan from each word to the end of the macro takes half a minute.
+	expect(performance.now() - started).toBeLessThan(15_000);
+}, 60_000);
+
+it("applies a rename after `::` only behind self, super or crate", async () => {
+	const source = `
+pub fn build() {}
+pub struct S;
+impl S { pub fn new() -> S { S } }
+use crate::build as new;
+fn f() { custom!(S::new(), crate::new(), self::new(), super::new(), new()); }
+`;
+	expect((await unproved(source)).map(([, to]) => to)).toEqual([
+		"::new",
+		"::build",
+		"::build",
+		"::build",
+		"::build",
+	]);
+});
+
+it("takes the rename of the module or block that holds the call", async () => {
+	const source = `
+mod m { pub fn parse() {} pub fn read() {} pub fn load() {} }
+fn p() {}
+mod a { use crate::m::parse as p; fn f() { custom!(p()) } }
+mod b {
+	use crate::m::read as p;
+	fn f() { custom!(p()) }
+	fn g() { use crate::m::load as p; custom!(p()) }
+}
+mod c { fn f() { custom!(p()) } }
+`;
+	expect(await unproved(source)).toEqual([
+		["a.f", "::parse"],
+		["b.f", "::read"],
+		["b.g", "::load"],
+		["c.f", "::parse"],
+	]);
+});
+
+it("keeps a call that a broken region reads as a pattern", async () => {
+	const source = `
+fn parse() {}
+struct Foo(u8);
+fn Load() {}
+enum K { Load(u8) }
+fn f(o: Option<Foo>, k: K) {
+	let = parse();
+	let Some(Foo(x)) = o else { return };
+	let K::Load(z) = k;
+	let y = = 1;
+}
+`;
+	expect(await unproved(source)).toEqual([["f", "::parse"]]);
+});
+
+it("ends the range of a call that is never closed at its last token", async () => {
+	const b = await analyze({ [LIB]: "fn parse() {}\ncustom!(parse(1\n" });
+	expect(b.moduleCalls!.map((c) => c.site)).toEqual([
+		{ line: 2, column: 9, endLine: 2, endColumn: 15 },
+	]);
+});
+
 /** The name offsets and the offsets after `)` of the calls that the grammar reads in a file, listed macros apart. */
 function parsedCalls(source: string, repoMacros: ReadonlySet<string>) {
 	const tree = parseRust(

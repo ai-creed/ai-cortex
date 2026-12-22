@@ -276,8 +276,11 @@ function anyReferences(query: Query, to: Ty): Found {
 		// An `impl` behind more references than are tried may be the one that runs.
 		...deep.flatMap((target) => (typeof target === "string" ? [] : target)),
 	];
+	const traitDispatch = all.some(
+		(f) => f.outcome.kind === "linked" && f.outcome.traitDispatch,
+	);
 	return found(
-		{ ...outcome, candidates: [...new Set(decls)] },
+		{ ...outcome, traitDispatch, candidates: [...new Set(decls)] },
 		chosen,
 		declared ? null : first.owner,
 	);

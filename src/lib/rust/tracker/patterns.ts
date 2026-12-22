@@ -156,7 +156,8 @@ export function bindPattern(
 				path.type === "scoped_identifier"
 					? path.childForFieldName("name")!
 					: path;
-			walk.visited.add(last.startIndex);
+			// Where the source did not parse, the grammar can read a call as a pattern.
+			if (!context.poisoned || constructor) walk.visited.add(last.startIndex);
 			const items = positions(node).filter(
 				(c) => c.startIndex !== path.startIndex,
 			);
