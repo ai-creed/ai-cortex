@@ -504,3 +504,32 @@ fn f() { use m::b1 as p; mod q { pub fn p() {} fn t() { custom!(p()) } } }
 `;
 	expect(await unproved(inBody)).toEqual([["f", "::p"]]);
 });
+
+it("reads the whole path of a use line inside a macro", async () => {
+	const aliasElsewhere = `
+mod m { pub fn a1() {} }
+pub use m::a1 as decode;
+mod t { fn f() { custom!({ use crate::decode; decode() }); } }
+`;
+	expect(await unproved(aliasElsewhere)).toEqual([["t.f", "::a1"]]);
+	const grouped = `
+mod m { pub mod n { pub fn a1() {} } }
+pub use m::n::a1 as decode;
+fn f() { custom!({ use crate::{m::{self}, decode as other}; other() }); }
+macro_rules! g { () => {{ use $crate::decode; decode() }}; }
+`;
+	expect(await unproved(grouped)).toEqual([
+		["f", "::a1"],
+		["g", "::a1"],
+	]);
+});
+
+it("takes the nearer of two renames where neither is of the module", async () => {
+	const source = `
+mod m { pub fn a1() {} pub fn b1() {} }
+mod a { use crate::m::a1 as p; }
+use m::b1 as p;
+mod t { use super::*; item!{} fn f() { custom!(p()); } }
+`;
+	expect(await unproved(source)).toEqual([["t.f", "::b1"]]);
+});

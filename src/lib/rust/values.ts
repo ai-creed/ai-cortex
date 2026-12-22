@@ -9,7 +9,7 @@ import {
 	matchingBrackets,
 	type Token,
 } from "./lexer.js";
-import type { ModuleGraph } from "./modules.js";
+import type { ModuleGraph, Resolution } from "./modules.js";
 import { callers, notCalls, rangesIn } from "./sweep.js";
 import {
 	isGenericAt,
@@ -48,7 +48,7 @@ export const isFunction = (decl: Decl): boolean =>
 
 // Built-in attributes that take strings which are never paths.
 const PLAIN_STRINGS = new Set(
-	"crate_name crate_type export_name feature link_name link_section should_panic target_feature windows_subsystem".split(
+	"crate_name crate_type export_name feature lang link_name link_section rustc_diagnostic_item should_panic target_feature windows_subsystem".split(
 		" ",
 	),
 );
@@ -200,7 +200,7 @@ export function sweepValues(
 	{ tokens, strings, patterns, isUnwalked }: SweptFile,
 	visited: ReadonlySet<number>,
 ): RefEdge[] {
-	const { any } = repoNamesOf(graph);
+	const { any, free } = repoNamesOf(graph);
 	const { skipped, attributes } = notCalls(tokens);
 	const pairs = matchingBrackets(tokens);
 	const uses = useLines(tokens);
@@ -213,39 +213,49 @@ export function sweepValues(
 		to: string | undefined;
 	}[] = [];
 
+	const mayBeFunction = (start: number, segments: readonly string[]) =>
+		mayNameAt(graph, file, start, segments).some(isFunction);
+
+	/** The one key that every one of the paths names, when all of them name functions. */
+	const keyOf = (all: Resolution[]): string | undefined => {
+		const decls = all.flatMap((r) => (r.kind === "decls" ? r.decls : []));
+		const one =
+			all.every((r) => r.kind === "decls") &&
+			decls.every((d) => isFunction(d) && d.key === decls[0].key);
+		return one ? decls[0].key : undefined;
+	};
+
 	/**
-	 * Takes the row of a path, if it can mean a repo function. `inside`: what a `use` line inside a macro brings under
-	 * the name.
+	 * Takes the row of a path, if it can mean a repo function. `brought`: the paths that `use` lines inside a macro
+	 * bring under the one name of the path, which are read in its place.
 	 */
 	const take = (
 		start: number,
 		end: number,
 		segments: string[],
-		inside?: string,
+		brought?: readonly (readonly string[])[],
 	): void => {
 		const name = segments[segments.length - 1];
 		if (segments.length === 1 && isGenericAt(file, start, name)) return;
-		const resolved = resolveAt(graph, file, start, segments, "value");
-		let to: string | undefined;
-		if (resolved.kind === "decls") {
-			const { decls } = resolved;
-			if (!decls.some(isFunction)) return;
-			const [first] = decls;
-			if (decls.every((d) => isFunction(d) && d.key === first.key))
-				to = first.key;
-		} else if (resolved.kind !== "unknown") {
-			return;
-		} else if (segments.length === 1) {
-			if (!mayNameAt(graph, file, start, name).some(isFunction)) return;
-		} else if (
-			!any.has(name) ||
-			// A module of the name is what the path means, as in `serde(with = "..")`.
-			resolveAt(graph, file, start, segments, "type").kind === "module"
-		) {
-			return;
-		}
-		if (inside !== undefined && inside !== name) to = undefined;
-		found.push({ start, end, name, to });
+		const paths = brought ?? [segments];
+		const resolved = paths.map((p) =>
+			resolveAt(graph, file, start, p, "value"),
+		);
+		const mayBeMeant = paths.some((path, i) => {
+			const found = resolved[i];
+			if (found.kind === "decls") return found.decls.some(isFunction);
+			if (found.kind !== "unknown") return false;
+			if (path.length === 1) return mayBeFunction(start, path);
+			// A `use` line cannot name a method.
+			const reachable = brought ? free : any;
+			if (!reachable.has(name) && !reachable.has(path.at(-1)!)) return false;
+			// A module of the name is what the path means, as in `serde(with = "..")`, unless a function may share it.
+			return (
+				resolveAt(graph, file, start, path, "type").kind !== "module" ||
+				mayBeFunction(start, path)
+			);
+		});
+		if (mayBeMeant) found.push({ start, end, name, to: keyOf(resolved) });
 	};
 
 	const wanted = new Set<number>();
@@ -276,13 +286,14 @@ export function sweepValues(
 		)
 			continue;
 		const path = pathAt(tokens, at);
-		const inside = path.length === 1 ? usedInMacro(at, path[0]) : undefined;
-		take(token.start, token.end, path, inside);
+		const brought = path.length === 1 ? usedInMacro(at, path[0]) : undefined;
+		take(token.start, token.end, path, brought);
 	}
 
 	for (const { name, from, to } of attributes) {
 		if (PLAIN_STRINGS.has(name) || from >= to) continue;
-		const argumentsEnd = tokens[to - 1].end;
+		// A string is no token, so the last one may be behind all of them.
+		const argumentsEnd = tokens[to]?.start ?? file.source.length;
 		for (
 			let i = firstFrom(strings, tokens[from].start);
 			i < strings.length && strings[i].end <= argumentsEnd;
@@ -293,7 +304,9 @@ export function sweepValues(
 			if (value === null) continue;
 			const inner = lexRust(value);
 			const last = lastNameOf(inner);
-			if (last === null) continue;
+			// Comments and literals give no token, and make text of a string that has a path in it.
+			const spelled = inner.map((t) => value.slice(t.start, t.end)).join("");
+			if (last === null || spelled !== value.replace(/\s/gu, "")) continue;
 			// The quote and the `#`s of a raw string end it.
 			const content =
 				string.start + string.text.lastIndexOf('"') - value.length;

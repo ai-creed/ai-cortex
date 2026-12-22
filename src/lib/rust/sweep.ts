@@ -152,18 +152,24 @@ function renames(
 
 /**
  * The function that a renaming `use` means at an offset. With several originals it is the one of the innermost module or
- * block around that has such a `use`, and the first when none is around, since one row is the limit.
+ * block around: of those in which the rename holds, else of any, since a glob may bring it from there. One row is the
+ * limit, so it is the first when none is around.
  */
 function renamedAt(list: Rename[], offset: number, modPath: string): string {
 	if (list.every((r) => r.original === list[0].original))
 		return list[0].original;
 	let best = list[0];
 	let size = Infinity;
+	let isHeld = false;
 	for (const rename of list) {
 		const { startIndex, endIndex } = rename.scope;
-		if (holds(rename, offset, modPath) && endIndex - startIndex < size) {
+		if (offset < startIndex || offset >= endIndex) continue;
+		const held = holds(rename, offset, modPath);
+		const length = endIndex - startIndex;
+		if (held === isHeld ? length < size : held) {
 			best = rename;
-			size = endIndex - startIndex;
+			size = length;
+			isHeld = held;
 		}
 	}
 	return best.original;
@@ -262,9 +268,23 @@ export function sweepCalls(
 		name: string,
 	): string | undefined => {
 		const path = pathAt(tokens, at);
-		const inside = path.length === 1 ? usedInMacro(at, name) : undefined;
-		if (inside !== undefined)
-			return inside !== name && repoNames.has(inside) ? inside : undefined;
+		// One row is the limit, so the first of the lines that `cfg` picks between.
+		const brought = path.length === 1 ? usedInMacro(at, name)?.[0] : undefined;
+		if (brought) {
+			const last = brought.at(-1)!;
+			const found = resolveAt(graph, file, start, brought, "value");
+			// Where the path is in doubt, a `use` elsewhere in the file may still tell what an alias stands for.
+			const elsewhere =
+				found.kind === "unknown" && !repoNames.has(last) && renamed.get(last);
+			const original =
+				functionName(found) ??
+				(elsewhere
+					? renamedAt(elsewhere, start, modPathAt(file, start))
+					: last);
+			return original !== name && repoNames.has(original)
+				? original
+				: undefined;
+		}
 		const named = functionName(resolveAt(graph, file, start, path, "value"));
 		if (named !== undefined) return named === name ? undefined : named;
 		const list = renamed.get(name);

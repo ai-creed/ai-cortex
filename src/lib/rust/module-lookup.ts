@@ -117,7 +117,10 @@ function outsideBrings(
 	return STD_LOWER_NAMES.get(path[1])?.includes(name) ?? true;
 }
 
-/** What `name` means in `module`, seen from `viewer`: its items and imports, then what its globs bring. */
+/**
+ * What `name` means in `module`, seen from `viewer`: its items and imports, then what its globs bring. `pastUnknown`:
+ * an import that leads nowhere known does not hide what a glob brings.
+ */
 function lookup(
 	graph: ModuleGraph,
 	module: Module,
@@ -125,10 +128,13 @@ function lookup(
 	ns: Namespace,
 	viewer: Module,
 	exclude?: Import,
+	pastUnknown = false,
 ): Lookup {
 	// What `exclude` may not see, every other question may.
 	const cacheKey =
-		graph.frozen && !exclude && `${module.id}\0${name}\0${ns}\0${viewer.id}`;
+		graph.frozen &&
+		!exclude &&
+		`${module.id}\0${name}\0${ns}\0${viewer.id}\0${pastUnknown}`;
 	const cached = cacheKey ? graph.lookups.get(cacheKey) : undefined;
 	if (cached) return cached;
 
@@ -151,7 +157,9 @@ function lookup(
 			// An outside import may bring no name of this namespace, so the globs still count.
 			if (
 				!isConditional(conditions, at) &&
-				!targets.every((t) => t.kind === "outside")
+				!targets.every(
+					(t) => t.kind === "outside" || (pastUnknown && t.kind === "unknown"),
+				)
 			)
 				taken = true;
 		};
@@ -215,7 +223,9 @@ export function declsNamed(
 	const found = blocks.flatMap((block) =>
 		[...ranksOf(graph, module, block, name, "value")].flatMap((r) => r.found),
 	);
-	found.push(...lookup(graph, module, name, "value", module).found);
+	found.push(
+		...lookup(graph, module, name, "value", module, undefined, true).found,
+	);
 	return found.flatMap((t) => (t.kind === "decl" ? [t.decl] : []));
 }
 

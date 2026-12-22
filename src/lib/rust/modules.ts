@@ -64,15 +64,28 @@ export function innermostBrings(
 	return answers.size === 1 ? answer : "maybe";
 }
 
-/** The repo declarations that a plain name may mean as a value, whatever doubt there is about which. */
+/** The repo declarations that a path may mean as a value, whatever doubt there is about which. */
 export const mayName = (
 	graph: ModuleGraph,
 	{ file, modPath, locals }: Scope,
-	name: string,
+	path: readonly string[],
 ): Decl[] =>
-	modulesAt(graph, file, modPath).flatMap((module) =>
-		declsNamed(graph, module, localBlocks(graph, module, locals), name),
-	);
+	modulesAt(graph, file, modPath).flatMap((module) => {
+		const blocks = localBlocks(graph, module, locals);
+		const name = path.at(-1)!;
+		if (path.length === 1) return declsNamed(graph, module, blocks, name);
+		return resolveSegments(
+			graph,
+			module,
+			blocks,
+			path.slice(0, -1),
+			"type",
+			undefined,
+			false,
+		).flatMap((t) =>
+			t.kind === "module" ? declsNamed(graph, t.module, [], name) : [],
+		);
+	});
 
 function resolutionOf(targets: Target[]): Resolution {
 	const list = unique(targets);

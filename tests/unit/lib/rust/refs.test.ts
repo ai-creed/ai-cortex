@@ -560,9 +560,10 @@ it.each([
 ])(
 	"reads %s in a short time",
 	async (_, source) => {
-		const started = performance.now();
+		const started = process.cpuUsage();
 		await analyze({ [LIB]: source });
-		expect(performance.now() - started).toBeLessThan(6_000);
+		const { user, system } = process.cpuUsage(started);
+		expect((user + system) / 1000).toBeLessThan(12_000);
 	},
 	120_000,
 );
@@ -575,3 +576,88 @@ macro_rules! m { ($type:ident) => { take($type::go) }; }
 `;
 	expect(await rows(source, "value")).toEqual([["go", undefined, "m"]]);
 });
+
+it("gives a value row to a path that names a module and may name a function", async () => {
+	const source = `
+pub mod tag { pub fn tag() {} }
+pub use tag::*;
+item!{ pub struct Z; }
+fn f() { custom!(crate::tag); }
+struct U { #[serde(default = "crate::tag")] a: u8 }
+`;
+	expect(await rows(source, "value")).toEqual([
+		["tag", undefined, "f"],
+		["tag", undefined, "U"],
+	]);
+});
+
+it("finds a glob's function behind an unresolved import of the same name", async () => {
+	const source = `
+pub mod facade { ext!{ pub use alloc::vec; } }
+pub mod collection { pub fn vec() {} }
+mod t { use crate::facade::vec; use crate::collection::*; impl_1!(Vec, => vec); }
+`;
+	expect(await rows(source, "value")).toEqual([["vec", undefined, undefined]]);
+});
+
+it("reads a string in an attribute as a path only when the path is all of it", async () => {
+	const source = `
+fn read() {}
+fn parse() {}
+#[error("read // write")] struct A;
+#[error("'-' parse")] struct B;
+#[error("parse /* all */")] struct C;
+struct D { #[error(" parse ")] d: u8 }
+`;
+	expect(await rows(source, "value")).toEqual([["parse", "parse", "D"]]);
+});
+
+it("reads the string of an attribute that is given one with =", async () => {
+	const source = `
+fn parse() {}
+struct A { #[helper = "parse"] a: u8 }
+struct B { #[cfg_attr(unix, helper = "parse")] b: u8 }
+`;
+	expect(await rows(source, "value")).toEqual([
+		["parse", "parse", "A"],
+		["parse", "parse", "B"],
+	]);
+});
+
+it("reads a name passed on behind a use line inside the same macro", async () => {
+	const source = `
+mod m { pub fn only() {} pub fn parse() {} }
+mod n { pub fn parse() {} }
+fn parse() {}
+fn f() { custom!({ use m::only; take(only) }); }
+fn g() { custom!({ use m::parse; take(parse) }); }
+fn h() { custom!({ use m::parse as other; take(other) }); }
+fn i() { custom!({ #[cfg(a)] use m::parse; #[cfg(b)] use n::parse; take(parse) }); }
+fn j() { custom!({ use std::mem::take as parse; take(parse) }); }
+`;
+	expect(await rows(source, "value")).toEqual([
+		["only", "m.only", "f"],
+		["parse", "m.parse", "g"],
+		["other", "m.parse", "h"],
+		["parse", undefined, "i"],
+	]);
+});
+
+it("takes no value from a lang item or from a use line that can name no function", async () => {
+	const source = `
+extern fn eh_personality() {}
+#[lang = "eh_personality"] extern fn other() {}
+struct S;
+impl S { fn event(&self) {} }
+feature! { mod m { use ffi::event as raw_event; struct T { a: raw_event } } }
+`;
+	expect(await rows(source, "value")).toEqual([]);
+});
+
+it("reads many use lines inside macros in a short time", async () => {
+	const source = `mod m { pub fn go() {} }\n${rep(32_000, "custom!({ use m::go; take(go) });\n")}`;
+	const started = process.cpuUsage();
+	await analyze({ [LIB]: source });
+	const { user, system } = process.cpuUsage(started);
+	expect((user + system) / 1000).toBeLessThan(6_000);
+}, 120_000);

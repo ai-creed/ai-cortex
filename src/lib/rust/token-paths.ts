@@ -88,18 +88,73 @@ export function pathAt(tokens: Token[], at: number): string[] {
 	return after();
 }
 
-/** A name that a `use` line inside a macro brings, and the tokens between the brackets around the line. */
-type MacroUse = { name: string; original: string; from: number; to: number };
+/** The brackets around some `use` lines, and the paths that the lines between them give one name. */
+type MacroUse = {
+	from: number;
+	to: number;
+	paths: string[][];
+	outer: MacroUse | null; // the nearest pair around this one that brings the name too
+};
 
-/** The `use` lines inside macro calls and macro bodies, which the tree does not show. */
-function usesInMacros(file: FileDecls, tokens: Token[]): MacroUse[] {
+// No real path is this long, and a longer one would be copied once for each name in its braces.
+const LONGEST_PATH = 64;
+
+/** The names that the `use` line at the token `at` brings, each with its path, in the order in which they stand. */
+function linePaths(
+	tokens: Token[],
+	at: number,
+	end: number,
+): [string, string[]][] {
+	const found: [string, string[]][] = [];
+	const groups: string[][] = [];
+	let path: string[] = [];
+	const add = (segment: string): void => {
+		if (path.length >= LONGEST_PATH) path = [NO_NAME];
+		path.push(segment);
+	};
+	for (let i = at + 1; i < end; i++) {
+		const { text } = tokens[i];
+		if (text === ";" || text === "use") break;
+		if (text === "{") {
+			groups.push(path.slice());
+		} else if (text === "," || text === "}") {
+			if (text === "}") groups.pop();
+			path = groups.at(-1)?.slice() ?? [];
+		} else if (text === "::") {
+			if (path.length === 0) add("");
+		} else if (text === "$") {
+			if (tokens[i + 1]?.text !== "crate") add(NO_NAME);
+		} else if (isPathName(tokens[i])) {
+			add(plain(text));
+			const next = tokens[i + 1]?.text;
+			const alias = next === "as" ? tokens[i + 2] : undefined;
+			if (!alias && i + 1 < end && ![",", "}", ";"].includes(next)) continue;
+			// `a::{self}` names `a`.
+			if (path.length > 1 && path.at(-1) === "self") path.pop();
+			found.push([alias ? plain(alias.text) : path.at(-1)!, path.slice()]);
+			if (alias) i += 2;
+		} else if (text !== "*") {
+			add(NO_NAME);
+		}
+	}
+	return found;
+}
+
+/**
+ * The `use` lines inside macro calls and macro bodies, which the tree does not show, by the name that they bring and in
+ * the order in which their brackets open.
+ */
+function usesInMacros(
+	file: FileDecls,
+	tokens: Token[],
+): Map<string, MacroUse[]> {
 	const macros = file.tree.rootNode
 		.descendantsOfType(["macro_invocation", "macro_definition"])
 		.flatMap((node) => (node ? [[node.startIndex, node.endIndex]] : []));
-	if (macros.length === 0) return [];
+	const found = new Map<string, MacroUse[]>();
+	if (macros.length === 0) return found;
 	const pairs = matchingBrackets(tokens);
 	const open: number[] = [];
-	const found: MacroUse[] = [];
 	let macro = 0;
 	let end = 0;
 	tokens.forEach(({ text, start }, i) => {
@@ -109,39 +164,56 @@ function usesInMacros(file: FileDecls, tokens: Token[]): MacroUse[] {
 		while (macro < macros.length && macros[macro][0] <= start)
 			end = Math.max(end, macros[macro++][1]);
 		if (text !== "use" || start >= end || tokens[i + 1]?.text === "<") return;
-		const around = open.at(-1) ?? -1;
-		const to = pairs.get(around) ?? tokens.length;
-		for (let j = i + 1; j < to && tokens[j].text !== ";"; j++) {
-			if (!isPathName(tokens[j])) continue;
-			const next = tokens[j + 1]?.text;
-			const alias = next === "as" ? tokens[j + 2] : undefined;
-			const isLast =
-				tokens[j - 1]?.text !== "as" && [",", "}", ";"].includes(next ?? "");
-			if (!alias && !isLast) continue;
-			found.push({
-				name: plain((alias ?? tokens[j]).text),
-				original: plain(tokens[j].text),
-				from: around,
-				to,
-			});
+		const from = open.at(-1) ?? -1;
+		const to = pairs.get(from) ?? tokens.length;
+		for (const [name, path] of linePaths(tokens, i, to)) {
+			const use = { from, to, paths: [path], outer: null };
+			const uses = found.get(name);
+			if (uses) uses.push(use);
+			else found.set(name, [use]);
 		}
 	});
+	for (const [name, uses] of found) {
+		const nested: MacroUse[] = [];
+		// A line behind an inner pair of brackets belongs to a pair that opened before it.
+		for (const use of uses.sort((a, b) => a.from - b.from)) {
+			let outer: MacroUse | null = nested.at(-1) ?? null;
+			if (outer?.from === use.from) {
+				outer.paths.push(use.paths[0]);
+				continue;
+			}
+			while (outer && outer.to <= use.from) outer = outer.outer;
+			use.outer = outer;
+			nested.push(use);
+		}
+		found.set(name, nested);
+	}
 	return found;
 }
 
 /**
- * What a `use` line inside a macro, the nearest around the token at `at`, brings under `name`: the last name of its
- * path.
+ * The paths that the `use` lines inside a macro, the nearest around the token at `at`, bring under `name`: several
+ * when `cfg` picks between them.
  */
 export function macroUses(
 	file: FileDecls,
 	tokens: Token[],
-): (at: number, name: string) => string | undefined {
+): (at: number, name: string) => readonly (readonly string[])[] | undefined {
 	const uses = usesInMacros(file, tokens);
-	return (at, name) =>
-		uses
-			.filter((u) => u.name === name && u.from < at && at < u.to)
-			.sort((a, b) => a.to - a.from - (b.to - b.from))[0]?.original;
+	return (at, name) => {
+		const list = uses.get(name);
+		if (!list) return undefined;
+		let low = 0;
+		let high = list.length;
+		while (low < high) {
+			const middle = (low + high) >> 1;
+			if (list[middle].from < at) low = middle + 1;
+			else high = middle;
+		}
+		let use: MacroUse | null = list[low - 1] ?? null;
+		while (use && use.to <= at) use = use.outer;
+		return use?.paths;
+	};
 }
 
 /** A module, block, `impl` or trait, and what a path written in it is seen from. */
@@ -271,13 +343,13 @@ export function isGenericAt(
 	return false;
 }
 
-/** The repo declarations that a plain name at `offset` may mean, whatever doubt there is about which. */
+/** The repo declarations that a path at `offset` may mean, whatever doubt there is about which. */
 export const mayNameAt = (
 	graph: ModuleGraph,
 	file: FileDecls,
 	offset: number,
-	name: string,
-): Decl[] => mayName(graph, regionAt(file, offset).scope, name);
+	path: readonly string[],
+): Decl[] => mayName(graph, regionAt(file, offset).scope, path);
 
 /** What a path written at `offset` names, seen from the modules and blocks around it. */
 export function resolveAt(
