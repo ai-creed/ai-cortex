@@ -72,6 +72,7 @@ export function analyzeRust(
 			}
 			const rest = sweepCalls(
 				file,
+				graph,
 				tokensOf.get(file.file)!,
 				visited,
 				repoNames,

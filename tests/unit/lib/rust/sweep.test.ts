@@ -289,8 +289,8 @@ it("reads many enum words in one macro in a short time", async () => {
 	const words = "enum ".repeat(100_000);
 	const started = performance.now();
 	await analyze({ [LIB]: `fn parse() {}\ncustom!(${words});` });
-	// A scan from each word to the end of the macro takes half a minute.
-	expect(performance.now() - started).toBeLessThan(15_000);
+	// A scan from each word to the end of the macro takes 15 s, and one scan takes 0.2 s.
+	expect(performance.now() - started).toBeLessThan(5_000);
 }, 60_000);
 
 it("applies a rename after `::` only behind self, super or crate", async () => {
@@ -320,13 +320,13 @@ mod b {
 	fn f() { custom!(p()) }
 	fn g() { use crate::m::load as p; custom!(p()) }
 }
-mod c { fn f() { custom!(p()) } }
+mod c { use super::*; fn f() { custom!(p()) } }
 `;
 	expect(await unproved(source)).toEqual([
 		["a.f", "::parse"],
 		["b.f", "::read"],
 		["b.g", "::load"],
-		["c.f", "::parse"],
+		["c.f", "::p"],
 	]);
 });
 
@@ -436,4 +436,52 @@ describe("over all fixture files", () => {
 		expect(wrong).toEqual([]);
 		expect(parsed).toBeGreaterThan(60);
 	});
+});
+
+it("takes a renamed function that is called through its module", async () => {
+	const source = `
+mod m { pub fn parse() {} }
+mod a { pub use crate::m::parse as p; }
+macro_rules! k { () => { $crate::a::p() }; }
+fn f() { custom!(a::p()); }
+`;
+	expect(await unproved(source)).toEqual([
+		["k", "::parse"],
+		["f", "::parse"],
+	]);
+});
+
+it("takes a rename that another file writes", async () => {
+	const b = await analyze({
+		[LIB]: "mod a;\npub fn parse() {}\nfn f() { custom!(a::p()); }\n",
+		"src/a.rs": "pub use crate::parse as p;\n",
+	});
+	expect(b.calls.map((c) => c.to)).toEqual(["::parse"]);
+});
+
+it("reads crate, super and self as the module that they name", async () => {
+	const source = `
+use m::parse as p;
+mod m { pub fn parse() {} pub fn read() {} }
+fn g() { use crate::m::read as p; custom!(self::p()) }
+mod b {
+	use crate::m::read as p;
+	fn f() { custom!(crate::p(), super::p()) }
+}
+`;
+	expect(await unproved(source)).toEqual([
+		["g", "::parse"],
+		["b.f", "::parse"],
+		["b.f", "::parse"],
+	]);
+});
+
+it("keeps the written name where no rename holds", async () => {
+	const source = `
+mod m { pub fn fake() {} }
+fn parse() {}
+fn f() { custom!(parse()); }
+mod tests { use crate::m::fake as parse; }
+`;
+	expect(await unproved(source)).toEqual([["f", "::parse"]]);
 });

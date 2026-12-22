@@ -7,6 +7,8 @@ import {
 	matchingBrackets,
 	type Token,
 } from "./lexer.js";
+import type { ModuleGraph, Resolution } from "./modules.js";
+import { pathAt, resolveAt } from "./token-paths.js";
 import type { TrackedCall } from "./tracker.js";
 
 // A repo function can have one of these as a raw name, and `match (a, b)` is still no call to it. A word that some
@@ -148,8 +150,7 @@ function renamedAt(list: Rename[], offset: number): string {
 	let size = Infinity;
 	for (const rename of list) {
 		const { startIndex, endIndex } = rename.scope;
-		if (offset < startIndex || offset >= endIndex) continue;
-		if (endIndex - startIndex < size) {
+		if (holds(rename, offset) && endIndex - startIndex < size) {
 			best = rename;
 			size = endIndex - startIndex;
 		}
@@ -157,11 +158,20 @@ function renamedAt(list: Rename[], offset: number): string {
 	return best.original;
 }
 
-/** Whether the name at `at` can be one that a `use` gave: not a method, and not an item of some other path. */
-const canBeRenamed = (tokens: Token[], at: number): boolean =>
-	tokens[at - 1]?.text !== "." &&
-	(tokens[at - 1]?.text !== "::" ||
-		["self", "super", "crate"].includes(tokens[at - 2]?.text));
+const holds = ({ scope }: Rename, offset: number): boolean =>
+	offset >= scope.startIndex && offset < scope.endIndex;
+
+/** The one name of the repo functions that a path names, if it names functions only. */
+function functionName(found: Resolution): string | undefined {
+	if (found.kind !== "decls") return undefined;
+	const [first] = found.decls;
+	return found.decls.every(
+		(d) =>
+			(d.kind === "function" || d.kind === "method") && d.name === first.name,
+	)
+		? first.name
+		: undefined;
+}
 
 /** Turns offsets of `source` into positions as the rows have them. */
 function rangesIn(source: string): (from: number, to: number) => Range {
@@ -217,6 +227,7 @@ function callers(decls: readonly Decl[]): (offset: number) => Decl | null {
  */
 export function sweepCalls(
 	file: FileDecls,
+	graph: ModuleGraph,
 	tokens: Token[],
 	visited: ReadonlySet<number>,
 	repoNames: ReadonlySet<string>,
@@ -227,18 +238,38 @@ export function sweepCalls(
 	const rangeOf = rangesIn(file.source);
 	const callerAt = callers(file.decls);
 	const found: TrackedCall[] = [];
+	/** The function that a call without a receiver calls, where that is not what is written. */
+	const renamedName = (
+		at: number,
+		start: number,
+		name: string,
+	): string | undefined => {
+		const path = pathAt(tokens, at);
+		const named = functionName(
+			resolveAt(graph, file, start, path, "value"),
+		);
+		if (named !== undefined) return named === name ? undefined : named;
+		const list = renamed.get(name);
+		if (!list) return undefined;
+		// Where the path does not resolve, a written name that is a repo function stays, unless a `use` may mean it.
+		if (!repoNames.has(name) || ["self", "super", "crate"].includes(path[0]))
+			return renamedAt(list, start);
+		const held = list.filter((rename) => holds(rename, start));
+		return path.length === 1 && held.length > 0
+			? renamedAt(held, start)
+			: undefined;
+	};
 	for (const call of callTokens(tokens)) {
 		const { name, start, nameEnd, close, afterDot } = call;
 		const at = indexAt.get(start)!;
-		const uses = canBeRenamed(tokens, at) ? renamed.get(name) : undefined;
-		const original = uses && renamedAt(uses, start);
 		if (
 			visited.has(start) ||
 			skipped.has(at) ||
-			KEYWORDS.has(tokens[at].text) ||
-			(original === undefined && !repoNames.has(name))
+			KEYWORDS.has(tokens[at].text)
 		)
 			continue;
+		const original = afterDot ? undefined : renamedName(at, start, name);
+		if (original === undefined && !repoNames.has(name)) continue;
 		found.push({
 			file: file.file,
 			from: callerAt(start),
