@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { readCacheForWorktree, writeCache } from "../../src/lib/cache-store.js";
 import { diffChangedFiles } from "../../src/lib/diff-files.js";
 import { buildIncrementalIndex, buildIndex } from "../../src/lib/indexer.js";
 import type { RepoCache } from "../../src/lib/models.js";
@@ -127,12 +128,17 @@ const ROW_LISTS = [
 	"moduleCalls",
 ] as const;
 
+/** A row read from the store has its fields in another order than a new one. */
+const inOneOrder = (row: unknown): string =>
+	JSON.stringify(row, (_, value) =>
+		value && typeof value === "object" && !Array.isArray(value)
+			? Object.fromEntries(Object.entries(value).sort())
+			: value,
+	);
+
 function sortedRows(c: RepoCache): Record<string, string[]> {
 	return Object.fromEntries(
-		ROW_LISTS.map((list) => [
-			list,
-			(c[list] ?? []).map((row) => JSON.stringify(row)).sort(),
-		]),
+		ROW_LISTS.map((list) => [list, (c[list] ?? []).map(inOneOrder).sort()]),
 	);
 }
 
@@ -160,50 +166,104 @@ function edit(repo: string, file: string, from: string, to: string): void {
 	write(repo, file, before.replace(from, to));
 }
 
-/** Indexes, applies `change`, and returns the old rows, the incremental ones and those of a full build. */
+type Setup = {
+	extra?: Record<string, string>; // committed with the fixture
+	untracked?: Record<string, string>; // written after the commit, before the first index
+	byGit?: boolean; // the changed files are those that git names
+};
+
+/**
+ * Indexes, applies `change`, and returns the old rows, the incremental ones and those of a full build. The old rows
+ * come from the store, as when ai-cortex refreshes on its own.
+ */
 async function refresh(
 	change: (repo: string) => void,
-	extra: Record<string, string> = {},
+	{ extra, untracked = {}, byGit = false }: Setup = {},
 ) {
 	const repo = freshCopy(extra);
+	for (const [file, body] of Object.entries(untracked)) write(repo, file, body);
 	const identity = resolveRepoIdentity(repo);
-	const before = await buildIndex(identity);
+	await writeCache(await buildIndex(identity));
+	const before = (await readCacheForWorktree(
+		identity.repoKey,
+		identity.worktreeKey,
+	))!;
 	change(repo);
 	const diff = await diffChangedFiles(identity, before, {
-		forceHashCompare: true,
+		forceHashCompare: !byGit,
 	});
+	expect(diff.method).toBe(byGit ? "git-diff" : "hash-compare");
 	const next = await buildIncrementalIndex(identity, before, diff, true);
 	const full = await buildIndex(identity);
 	return { before, next, full };
 }
 
-const rustRows = (c: RepoCache) => ({
-	imports: c.imports.filter((e) => e.from.endsWith(".rs")),
-	symbols: c.symbols.filter((s) => s.file.endsWith(".rs")),
-});
+function rustRows(c: RepoCache) {
+	const isRust = (file: string): boolean => file.split("::")[0].endsWith(".rs");
+	return sortedRows({
+		...c,
+		files: [],
+		reexports: [],
+		imports: c.imports.filter((e) => isRust(e.from)),
+		calls: c.calls.filter((e) => isRust(e.from)),
+		functions: c.functions.filter((f) => isRust(f.file)),
+		symbols: c.symbols.filter((s) => isRust(s.file)),
+		refs: c.refs.filter((r) => isRust(r.file)),
+	});
+}
 
-it.each<[string, (repo: string) => void, boolean]>([
+const R = "crates/core/src/refresh";
+
+/** A crate whose one call is linked only with a version of `anyhow` that the tables know. */
+const LOCKED: Record<string, string> = {
+	"crates/extra/Cargo.toml":
+		'[package]\nname = "extra"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nanyhow = "1"\n',
+	"crates/extra/src/lib.rs":
+		"use anyhow::Context;\npub mod more;\npub struct Foo;\nimpl Foo { pub fn baz(&self) {} }\npub fn extra(f: Foo) { f.baz(); }\n",
+	"Cargo.lock": `${fs.readFileSync(new URL("../fixtures/rust-workspace/Cargo.lock", import.meta.url), "utf8")}
+[[package]]
+name = "anyhow"
+version = "1.0.105"
+`,
+};
+
+const movePlace = (repo: string): void =>
+	fs.renameSync(
+		path.join(repo, "crates/core/src/odd/place.rs"),
+		path.join(repo, "crates/core/src/odd/moved.rs"),
+	);
+
+it.each<[string, (repo: string) => void, Setup?]>([
 	[
 		".rs changed",
 		(repo) =>
 			edit(
 				repo,
-				"crates/core/src/refresh/caller.rs",
+				`${R}/caller.rs`,
 				"use super::hub::Hub;",
 				"use super::sides::Left as Hub;",
 			),
-		true,
 	],
 	[
 		".rs added",
 		(repo) =>
 			write(repo, "crates/core/src/bin/tool.rs", "use core_lib::walk;\n"),
-		true,
 	],
 	[
 		".rs removed",
 		(repo) => fs.rmSync(path.join(repo, "crates/core/src/odd/place.rs")),
-		true,
+	],
+	[".rs renamed", movePlace],
+	[".rs renamed, as git names it", movePlace, { byGit: true }],
+	[
+		".gitignore hides a .rs file",
+		(repo) => write(repo, ".gitignore", "crates/util/src/later.rs\n"),
+		{
+			extra: {
+				"crates/util/src/lib.rs": "mod later;\npub fn parse_util() {}\n",
+			},
+			untracked: { "crates/util/src/later.rs": "pub fn later() {}\n" },
+		},
 	],
 	[
 		"Cargo.toml changed",
@@ -214,7 +274,20 @@ it.each<[string, (repo: string) => void, boolean]>([
 				'tools = { path = "../util", package = "util" }',
 				'util = { path = "../util" }',
 			),
-		true,
+	],
+	[
+		"Cargo.toml changed in a folder without Rust files",
+		(repo) =>
+			edit(
+				repo,
+				"Cargo.toml",
+				'core-lib = { path = "crates/core" }',
+				'core-lib = { path = "crates/nope" }',
+			),
+	],
+	[
+		"Cargo.toml no longer parses",
+		(repo) => edit(repo, "crates/util/Cargo.toml", "[package]", "[package"),
 	],
 	[
 		"Cargo.toml added",
@@ -224,34 +297,58 @@ it.each<[string, (repo: string) => void, boolean]>([
 				"crates/extra/Cargo.toml",
 				'[package]\nname = "extra"\nversion = "0.1.0"\nedition = "2021"\n',
 			),
-		true,
 	],
 	[
 		"Cargo.toml removed",
 		(repo) => fs.rmSync(path.join(repo, "crates/util/Cargo.toml")),
-		true,
 	],
 	[
 		"Cargo.lock changed",
-		(repo) =>
-			edit(
-				repo,
-				"Cargo.lock",
-				"version = 4\n",
-				'version = 4\n\n[[package]]\nname = "anyhow"\nversion = "1.0.200"\n',
-			),
-		false,
+		(repo) => edit(repo, "Cargo.lock", '"1.0.105"', '"1.0.200"'),
+		{ extra: LOCKED },
 	],
 ])(
 	"an incremental build equals a full one after each kind of change: %s",
-	async (_n, change, moves) => {
-		const { before, next, full } = await refresh(change);
+	async (_n, change, setup) => {
+		const { before, next, full } = await refresh(change, setup);
 		expect(sortedRows(next)).toEqual(sortedRows(full));
-		if (moves) expect(rustRows(next)).not.toEqual(rustRows(before));
+		expect(rustRows(next)).not.toEqual(rustRows(before));
 	},
 );
 
+it("a changed return type updates a file that does not import it", async () => {
+	const { before, next, full } = await refresh((repo) =>
+		edit(
+			repo,
+			`${R}/maker.rs`,
+			"pub fn make(&self) -> Left {\n        Left",
+			"pub fn make(&self) -> Right {\n        Right",
+		),
+	);
+	const caller = `${R}/caller.rs::call_side`;
+	expect(targets(before, caller, "go")).toEqual([`${R}/sides.rs::Left.go`]);
+	expect(before.imports).not.toContainEqual({
+		from: `${R}/caller.rs`,
+		to: `${R}/maker.rs`,
+	});
+	expect(targets(next, caller, "go")).toEqual([`${R}/sides.rs::Right.go`]);
+	expect(sortedRows(next)).toEqual(sortedRows(full));
+});
+
 describe("refresh without Rust changes", () => {
+	it("a TypeScript change keeps every Rust row", async () => {
+		const { before, next, full } = await refresh((repo) =>
+			write(repo, "web/loose.ts", "export function run() {}\n"),
+		);
+		expect(sortedRows(next)).toEqual(sortedRows(full));
+		expect(rustRows(next)).toEqual(rustRows(before));
+		expect(next.traitImpls?.length).toBeGreaterThan(0);
+		expect(next.moduleCalls?.length).toBeGreaterThan(0);
+		// Each column that only some rows have is among those kept.
+		for (const column of ["fromDef", "toDef", "traitDispatch", "site"] as const)
+			expect(next.calls.some((c) => c[column] !== undefined)).toBe(true);
+	});
+
 	it("keeps every Rust row and links no other language to Rust", async () => {
 		const { before, next, full } = await refresh((repo) =>
 			write(
@@ -279,8 +376,7 @@ describe("refresh without Rust changes", () => {
 				if (file.endsWith(".rs")) fs.rmSync(path.join(repo, file));
 		});
 		expect(sortedRows(next)).toEqual(sortedRows(full));
-		expect(rustRows(next)).toEqual({ imports: [], symbols: [] });
-		expect(next.functions.some((f) => f.file.endsWith(".rs"))).toBe(false);
+		expect(Object.values(rustRows(next)).flat()).toEqual([]);
 	});
 });
 
@@ -428,8 +524,5 @@ it("records the functions that are passed by name", () => {
 		.filter((r) => r.kind === "value" && r.file === walk)
 		.map((r) => [r.from, r.to]);
 	expect(passed).toContainEqual([`${walk}::by_name`, `${walk}::pass`]);
-	expect(passed).toContainEqual([
-		`${walk}::Config`,
-		`${walk}::default_limit`,
-	]);
+	expect(passed).toContainEqual([`${walk}::Config`, `${walk}::default_limit`]);
 });
