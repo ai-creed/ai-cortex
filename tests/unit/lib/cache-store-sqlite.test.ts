@@ -98,9 +98,11 @@ describe("openStructuralDb", () => {
 				"functions",
 				"imports",
 				"meta",
+				"module_calls",
 				"reexports",
 				"refs",
 				"symbols",
+				"trait_impls",
 			]);
 			expect(db.pragma("user_version", { simple: true })).toBe(
 				STORE_FORMAT_VERSION,

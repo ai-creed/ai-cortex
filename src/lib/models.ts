@@ -1,6 +1,6 @@
 // src/lib/models.ts
 
-export const SCHEMA_VERSION = "3.2";
+export const SCHEMA_VERSION = "3.3";
 
 export class RepoIdentityError extends Error {
 	constructor(message: string, options?: ErrorOptions) {

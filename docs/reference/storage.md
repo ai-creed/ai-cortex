@@ -110,7 +110,7 @@ It contains:
 - package metadata
 - `meta` keys `navCapabilities` (emitted kinds, for feature detection), `indexSeq` (increases on every successful write), and `contentFingerprint` (hash of file contents)
 
-The store format is version 2 and the content schema is `3.2`. Stores or legacy `.json` caches from older versions are discarded and reindexed once on first use. See the [index contract](../architecture/cortex-index-contract.md) for the column-level shape.
+The store format is version 2 and the content schema is `3.3`. Stores or legacy `.json` caches from older versions are discarded and reindexed once on first use. See the [index contract](../architecture/cortex-index-contract.md) for the column-level shape.
 
 Known limitations of incremental builds:
 

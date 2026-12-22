@@ -16,7 +16,7 @@ import { loadRepoStores } from "../../../../src/lib/graph/load.js";
 
 function minimalCache(repoKey: string): RepoCache {
 	return {
-		schemaVersion: "3.2",
+		schemaVersion: "3.3",
 		indexSeq: 0,
 		contentFingerprint: "",
 		symbols: [],

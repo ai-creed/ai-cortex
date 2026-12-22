@@ -13,6 +13,9 @@ import type {
 	SymbolNode,
 	RefEdge,
 	ReexportRow,
+	ModuleCall,
+	TraitImplRow,
+	Range,
 } from "./models.js";
 import { SCHEMA_VERSION } from "./models.js";
 import { checkpointAndVerify } from "./cache-store-migrate.js";
@@ -36,10 +39,21 @@ CREATE TABLE IF NOT EXISTS functions (
 CREATE INDEX IF NOT EXISTS idx_fn_file_name ON functions(file, qualified_name);
 CREATE TABLE IF NOT EXISTS calls (
   from_key TEXT NOT NULL, to_key TEXT NOT NULL, kind TEXT NOT NULL,
-  site_line INTEGER, site_col INTEGER, site_end_line INTEGER, site_end_col INTEGER
+  site_line INTEGER, site_col INTEGER, site_end_line INTEGER, site_end_col INTEGER,
+  from_def INTEGER, to_def INTEGER, trait_dispatch INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_calls_to ON calls(to_key);
 CREATE INDEX IF NOT EXISTS idx_calls_from ON calls(from_key);
+CREATE TABLE IF NOT EXISTS trait_impls (
+  method_key TEXT NOT NULL, method_def INTEGER, trait_name TEXT NOT NULL, trait_method_key TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trait_impls_method ON trait_impls(method_key);
+CREATE INDEX IF NOT EXISTS idx_trait_impls_trait_method ON trait_impls(trait_method_key);
+CREATE TABLE IF NOT EXISTS module_calls (
+  file TEXT NOT NULL, to_key TEXT NOT NULL, to_def INTEGER, kind TEXT NOT NULL, trait_dispatch INTEGER,
+  site_line INTEGER, site_col INTEGER, site_end_line INTEGER, site_end_col INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_module_calls_to ON module_calls(to_key);
 CREATE TABLE IF NOT EXISTS symbols (
   key TEXT NOT NULL, file TEXT NOT NULL, qualified_name TEXT NOT NULL, name TEXT NOT NULL,
   kind TEXT NOT NULL, container_key TEXT, exported INTEGER NOT NULL, is_default_export INTEGER NOT NULL,
@@ -80,20 +94,38 @@ type FnExt = FunctionNode & {
 	endColumn?: number;
 	id?: string;
 };
-type CallSite = {
-	line: number;
-	column: number;
-	endLine: number;
-	endColumn: number;
+
+type SiteRow = {
+	site_line: number | null;
+	site_col: number | null;
+	site_end_line: number | null;
+	site_end_col: number | null;
 };
-type CallExt = CallEdge & { site?: CallSite };
+
+const siteColumns = (site: Range | undefined): SiteRow => ({
+	site_line: site?.line ?? null,
+	site_col: site?.column ?? null,
+	site_end_line: site?.endLine ?? null,
+	site_end_col: site?.endColumn ?? null,
+});
+
+const siteFromRow = (r: SiteRow): Range | undefined =>
+	r.site_line === null
+		? undefined
+		: {
+				line: r.site_line,
+				column: r.site_col as number,
+				endLine: r.site_end_line as number,
+				endColumn: r.site_end_col as number,
+			};
 
 export function replaceAll(db: DB, cache: RepoCache): void {
 	const tx = db.transaction(() => {
 		db.exec(
 			"DELETE FROM meta; DELETE FROM files; DELETE FROM docs; " +
 				"DELETE FROM imports; DELETE FROM functions; DELETE FROM calls; " +
-				"DELETE FROM symbols; DELETE FROM refs; DELETE FROM reexports;",
+				"DELETE FROM symbols; DELETE FROM refs; DELETE FROM reexports; " +
+				"DELETE FROM trait_impls; DELETE FROM module_calls;",
 		);
 
 		const metaIns = db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)");
@@ -159,19 +191,44 @@ export function replaceAll(db: DB, cache: RepoCache): void {
 		}
 
 		const callIns = db.prepare(
-			"INSERT INTO calls (from_key, to_key, kind, site_line, site_col, site_end_line, site_end_col) " +
-				"VALUES (@from_key, @to_key, @kind, @site_line, @site_col, @site_end_line, @site_end_col)",
+			"INSERT INTO calls (from_key, to_key, kind, site_line, site_col, site_end_line, site_end_col, from_def, to_def, trait_dispatch) " +
+				"VALUES (@from_key, @to_key, @kind, @site_line, @site_col, @site_end_line, @site_end_col, @from_def, @to_def, @trait_dispatch)",
 		);
-		for (const cRaw of cache.calls) {
-			const c = cRaw as CallExt;
+		for (const c of cache.calls) {
 			callIns.run({
 				from_key: c.from,
 				to_key: c.to,
 				kind: c.kind,
-				site_line: c.site?.line ?? null,
-				site_col: c.site?.column ?? null,
-				site_end_line: c.site?.endLine ?? null,
-				site_end_col: c.site?.endColumn ?? null,
+				...siteColumns(c.site),
+				from_def: c.fromDef ?? null,
+				to_def: c.toDef ?? null,
+				trait_dispatch: c.traitDispatch ? 1 : null,
+			});
+		}
+		const moduleCallIns = db.prepare(
+			"INSERT INTO module_calls (file, to_key, to_def, kind, trait_dispatch, site_line, site_col, site_end_line, site_end_col) " +
+				"VALUES (@file, @to_key, @to_def, @kind, @trait_dispatch, @site_line, @site_col, @site_end_line, @site_end_col)",
+		);
+		for (const c of cache.moduleCalls ?? []) {
+			moduleCallIns.run({
+				file: c.file,
+				to_key: c.to,
+				to_def: c.toDef ?? null,
+				kind: c.kind,
+				trait_dispatch: c.traitDispatch ? 1 : null,
+				...siteColumns(c.site),
+			});
+		}
+		const traitImplIns = db.prepare(
+			"INSERT INTO trait_impls (method_key, method_def, trait_name, trait_method_key) " +
+				"VALUES (@method_key, @method_def, @trait_name, @trait_method_key)",
+		);
+		for (const t of cache.traitImpls ?? []) {
+			traitImplIns.run({
+				method_key: t.methodKey,
+				method_def: t.methodDef ?? null,
+				trait_name: t.traitName,
+				trait_method_key: t.traitMethodKey ?? null,
 			});
 		}
 		const symIns = db.prepare(
@@ -297,30 +354,68 @@ export function assembleCache(db: DB, options: ReadOptions = {}): RepoCache {
 	});
 
 	const calls: CallEdge[] = (
-		db.prepare("SELECT * FROM calls").all() as Array<{
-			from_key: string;
-			to_key: string;
-			kind: string;
-			site_line: number | null;
-			site_col: number | null;
-			site_end_line: number | null;
-			site_end_col: number | null;
-		}>
+		db.prepare("SELECT * FROM calls").all() as Array<
+			SiteRow & {
+				from_key: string;
+				to_key: string;
+				kind: string;
+				from_def: number | null;
+				to_def: number | null;
+				trait_dispatch: number | null;
+			}
+		>
 	).map((r) => {
 		const c: CallEdge = {
 			from: r.from_key,
 			to: r.to_key,
 			kind: r.kind as CallEdge["kind"],
 		};
-		if (r.site_line !== null) {
-			(c as CallExt).site = {
-				line: r.site_line,
-				column: r.site_col as number,
-				endLine: r.site_end_line as number,
-				endColumn: r.site_end_col as number,
-			};
-		}
+		const site = siteFromRow(r);
+		if (site) c.site = site;
+		if (r.from_def !== null) c.fromDef = r.from_def;
+		if (r.to_def !== null) c.toDef = r.to_def;
+		if (r.trait_dispatch === 1) c.traitDispatch = true;
 		return c;
+	});
+
+	const moduleCalls: ModuleCall[] = (
+		db.prepare("SELECT * FROM module_calls ORDER BY rowid").all() as Array<
+			SiteRow & {
+				file: string;
+				to_key: string;
+				to_def: number | null;
+				kind: string;
+				trait_dispatch: number | null;
+			}
+		>
+	).map((r) => {
+		const c: ModuleCall = {
+			file: r.file,
+			to: r.to_key,
+			kind: r.kind as ModuleCall["kind"],
+		};
+		const site = siteFromRow(r);
+		if (site) c.site = site;
+		if (r.to_def !== null) c.toDef = r.to_def;
+		if (r.trait_dispatch === 1) c.traitDispatch = true;
+		return c;
+	});
+
+	const traitImpls: TraitImplRow[] = (
+		db.prepare("SELECT * FROM trait_impls ORDER BY rowid").all() as Array<{
+			method_key: string;
+			method_def: number | null;
+			trait_name: string;
+			trait_method_key: string | null;
+		}>
+	).map((r) => {
+		const t: TraitImplRow = {
+			methodKey: r.method_key,
+			traitName: r.trait_name,
+		};
+		if (r.method_def !== null) t.methodDef = r.method_def;
+		if (r.trait_method_key !== null) t.traitMethodKey = r.trait_method_key;
+		return t;
 	});
 
 	const symbols: SymbolNode[] = !nav ? [] : (db.prepare("SELECT * FROM symbols ORDER BY rowid").all() as Array<{ file: string; qualified_name: string; name: string; kind: string; container_key: string | null; exported: number; is_default_export: number; is_declaration_only: number; line: number; col: number; end_line: number; end_col: number; name_line: number; name_col: number; name_end_line: number; name_end_col: number }>).map((r) => {
@@ -368,6 +463,9 @@ export function assembleCache(db: DB, options: ReadOptions = {}): RepoCache {
 		refs,
 		reexports,
 	};
+	// Absent rather than empty, to match a cache that the indexer built.
+	if (moduleCalls.length > 0) cache.moduleCalls = moduleCalls;
+	if (traitImpls.length > 0) cache.traitImpls = traitImpls;
 	if (m.has("dirtyAtIndex")) cache.dirtyAtIndex = m.get("dirtyAtIndex") === "1";
 	if (!nav) navlessCaches.add(cache);
 	return cache;

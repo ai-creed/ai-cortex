@@ -18,7 +18,7 @@ const WEB_DIR = path.resolve("dist/web/graph");
 
 function cache(repoKey: string): RepoCache {
 	return {
-		schemaVersion: "3.2",
+		schemaVersion: "3.3",
 		indexSeq: 0,
 		contentFingerprint: "",
 		symbols: [],

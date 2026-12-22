@@ -1,6 +1,6 @@
 # Cortex Index Contract
 
-Status: v3.2. Binding for all ai-* consumers (ai-whisper, ai-14all, ai-samantha).
+Status: v3.3. Binding for all ai-* consumers (ai-whisper, ai-14all, ai-samantha).
 
 ## 1. Versioning policy
 
@@ -67,7 +67,8 @@ SQLite database holding one row; it is never deleted by ai-cortex's own
 invalidation, so numbering continues across store-format resets.
 
 The structural graph is stored as rows: `files`, `docs`, `imports`, `functions`,
-`calls`, `symbols`, `refs`, and the writer-internal `reexports`, plus a `meta`
+`calls`, `symbols`, `refs`, `trait_impls`, `module_calls`, and the
+writer-internal `reexports`, plus a `meta`
 key/value table for scalar fields. `CallEdge.site` is four nullable INTEGER
 columns on `calls` (`site_line`, `site_col`, `site_end_line`, `site_end_col`);
 `FunctionNode` ranges are nullable INTEGER columns on `functions` (`col`,
@@ -123,6 +124,63 @@ CREATE TABLE refs (
 -- indexes: idx_refs_to(to_key), idx_refs_name(name), idx_refs_file(file, line)
 ```
 
+For one Rust call site, `refs.to_key` equals the `to_key` in `calls` or
+`module_calls` whenever the call is linked.
+
+### `calls` columns added in 3.3
+
+All three are nullable and are NULL for every language other than Rust.
+
+| Column | Meaning |
+|---|---|
+| `from_def` | Which definition under `from_key` makes the call (see below). |
+| `to_def` | Which definition under `to_key` receives the call (see below). |
+| `trait_dispatch` | `1` when the call links to a trait's method and the source does not say which type runs. |
+
+`trait_dispatch` is NULL otherwise, including when a known type uses the trait's
+default body, so that call is never shown under another type's implementation.
+
+Several definitions can share one key, such as `fmt` for two traits on one type.
+A `_def` column says which one is meant: its position, counted from 1, among all
+`symbols` rows with that key ordered by `name_line` and `name_col`. The value is
+NULL when the key has one row, and always for other languages. In `to_def`, `0`
+means the key has several rows and the source does not say which one is called.
+A position is valid within one snapshot.
+
+### `trait_impls`
+
+Added in 3.3. Holds rows for Rust only.
+
+```sql
+CREATE TABLE trait_impls (
+  method_key       TEXT NOT NULL,  -- symbols.key of a method in `impl Trait for Type`
+  method_def       INTEGER,        -- which definition under method_key, as for the `_def` columns
+  trait_name       TEXT NOT NULL,  -- last segment of the trait path, e.g. 'Display'
+  trait_method_key TEXT            -- symbols.key of the trait's method, NULL when it is not found in the repo
+);
+-- indexes: idx_trait_impls_method(method_key), idx_trait_impls_trait_method(trait_method_key)
+```
+
+### `module_calls`
+
+Added in 3.3. Holds rows for Rust only: calls at module scope with no symbol
+around them. Such a call has no caller key, so it has no `calls` row.
+
+```sql
+CREATE TABLE module_calls (
+  file           TEXT NOT NULL,  -- file that holds the call
+  to_key         TEXT NOT NULL,  -- this and the columns below: as in `calls`
+  to_def         INTEGER,
+  kind           TEXT NOT NULL,
+  trait_dispatch INTEGER,
+  site_line      INTEGER,
+  site_col       INTEGER,
+  site_end_line  INTEGER,
+  site_end_col   INTEGER
+);
+-- index: idx_module_calls_to(to_key)
+```
+
 ### `reexports` (writer-internal)
 
 Persists each file's named re-exports so one-hop resolution survives
@@ -145,8 +203,8 @@ One row per named export-from specifier; `export * from` produces no row.
 
 | key | Value | Meaning |
 |---|---|---|
-| `schemaVersion` | `"3.2"` | Content contract version. |
-| `navCapabilities` | JSON | `{"symbols":true,"references":true,"referencesTable":"refs","symbolKinds":[...],"referenceKinds":[...]}`. The union of kinds the registered adapters can emit (static per adapter, not observed in this repo). A 3.2 writer always emits it. |
+| `schemaVersion` | `"3.3"` | Content contract version. |
+| `navCapabilities` | JSON | `{"symbols":true,"references":true,"referencesTable":"refs","symbolKinds":[...],"referenceKinds":[...]}`. The union of kinds the registered adapters can emit (static per adapter, not observed in this repo). A writer at 3.2 or later always emits it. |
 | `indexSeq` | integer as text | Increases on every successful write, full or incremental, including the empty-diff timestamp-only refresh and dirty-worktree reindexes under an unchanged `fingerprint`. Every successful write publishes a value strictly greater than the previous one for that store path. A path with no prior store and no sidecar starts at `1`. |
 | `contentFingerprint` | hex text | sha1 (lowercase hex) over the lines `${path}\t${content_hash ?? ""}`, one per `files` row, sorted by UTF-16 code unit, and joined by `\n` with no trailing newline. Consumers should treat it as opaque and compare it only for equality. Unchanged when only `indexedAt` moves, so a consumer can skip re-ingest when content is the same even though `indexSeq` moved. |
 
@@ -220,8 +278,8 @@ Shared by `refs.to_key` and `calls.to_key`. Syntactic, first hit wins:
    or `Class.m` written literally where `Class` is the enclosing class,
    resolves to `${file}::${enclosingClass}.${m}`, where `enclosingClass` is the
    fully qualified name of the innermost enclosing class (`N.C` for
-   `namespace N { class C { ... } }`). Inherited members are not followed in
-   3.2 and fall through.
+   `namespace N { class C { ... } }`). Inherited members are not followed and
+   fall through.
 2. **Same-file bare match.** `name` equals a module-scope `qualified_name` in
    the same file.
 3. **Import binding.** A ref of kind `import` resolves directly: named imports
@@ -248,11 +306,18 @@ Shared by `refs.to_key` and `calls.to_key`. Syntactic, first hit wins:
 If a step yields more than one candidate (overloads aside, which share a key),
 the ref is left unresolved.
 
+Rust is the exception to these rules in three ways:
+
+- Re-exports are followed past one hop, until the chain ends or repeats.
+- Glob re-exports are followed.
+- A call known to leave the repo has no `calls` row. Its `refs` row stays, with
+  `to_key` NULL.
+
 Invariants and limits consumers should rely on:
 
-- A non-null `refs.to_key` and any `calls.to_key` not starting with `::` name a
-  key present in `symbols`. Stale keys pointing at a deleted or moved symbol
-  are a contract violation.
+- A non-null `refs.to_key`, and any `calls.to_key` or `module_calls.to_key` not
+  starting with `::`, name a key present in `symbols`. Stale keys pointing at a
+  deleted or moved symbol are a contract violation.
 - `calls.to_key` may name any `symbols` key, including module-level variables
   (for example a call to `const execAsync = promisify(exec)`), because step 2
   has no kind restriction. Consumers that join `calls` to `functions` will not
@@ -265,8 +330,8 @@ Invariants and limits consumers should rely on:
   rows; join to `symbols` instead.
 - `refs` kinds `read` and `write` are not emitted.
 - Writers keep every table consistent in one snapshot: `symbols`, `refs`,
-  `reexports`, `functions`, `calls`, `imports`, `files`, and `meta` are replaced
-  in one transaction, and the published `indexSeq` is stamped before the
+  `reexports`, `functions`, `calls`, `trait_impls`, `module_calls`, `imports`,
+  `files`, and `meta` are replaced in one transaction, and the published `indexSeq` is stamped before the
   atomic rename, so readers of the canonical path only see whole snapshots.
 
 ## 9. CLI contract
@@ -324,38 +389,44 @@ reindex checks are covered by the production-path `writeCache` test in
 ## Appendix A: Closed kind sets
 
 Readers treat an unknown value as `other`. The columns show what each adapter
-can emit in 3.2 (the union is advertised in `navCapabilities`). TypeScript and
-JavaScript are complete; Python and C-family are best effort, so an omission
-there is not a contract violation.
+can emit in 3.3 (the union is advertised in `navCapabilities`). TypeScript and
+JavaScript are complete; Python, C-family and Rust are best effort, so an
+omission there is not a contract violation.
 
 ### Symbol kinds
 
-| kind | Meaning | TS/JS | Python | C-family |
-|---|---|---|---|---|
-| `function` | Function declaration, or const bound to an arrow/function expression, or default-exported function | yes | yes | yes (prototypes are declaration-only) |
-| `method` | Member function, including declaration-only signatures | yes | yes | yes |
-| `class` | Class declaration or class expression bound to a const | yes | yes | yes |
-| `interface` | Interface declaration | yes | no | no |
-| `type` | Type alias or typedef | yes | no | yes |
-| `struct` | Struct or union | no | no | yes |
-| `enum` | Enum declaration | yes | no | yes |
-| `enum_member` | Enum member | yes | no | yes |
-| `variable` | Module or file-scope variable whose value is not a function; each destructured name is one row | yes | yes | yes |
-| `property` | Class or struct field, interface property signature | yes | no | yes |
-| `namespace` | `namespace X {}` or `module` | yes | no | no |
-| `macro` | Preprocessor macro | no | no | yes |
+| kind | Meaning | TS/JS | Python | C-family | Rust |
+|---|---|---|---|---|---|
+| `function` | Function declaration, or const bound to an arrow/function expression, or default-exported function | yes | yes | yes (prototypes are declaration-only) | yes (`extern` items are declaration-only) |
+| `method` | Member function, including declaration-only signatures | yes | yes | yes | yes |
+| `class` | Class declaration or class expression bound to a const | yes | yes | yes | no |
+| `interface` | Interface declaration, or Rust trait | yes | no | no | yes |
+| `type` | Type alias, typedef or associated type | yes | no | yes | yes |
+| `struct` | Struct or union | no | no | yes | yes |
+| `enum` | Enum declaration | yes | no | yes | yes |
+| `enum_member` | Enum member or variant | yes | no | yes | yes |
+| `variable` | Module or file-scope variable whose value is not a function; each destructured name is one row. Rust `const` and `static`, associated ones included | yes | yes | yes | yes |
+| `property` | Class or struct field, interface property signature | yes | no | yes | yes |
+| `namespace` | `namespace X {}`, `module`, or inline `mod name {}` | yes | no | no | yes |
+| `macro` | Preprocessor macro, or `macro_rules!` | no | no | yes | yes |
 
 ### Reference kinds
 
-| kind | Position | TS/JS | Python | C-family |
-|---|---|---|---|---|
-| `call` | Callee of a call expression | yes | yes | yes |
-| `new` | Constructor of a new expression | yes | no | yes |
-| `type` | Identifier in a type position | yes | no | no |
-| `extends` | Heritage clause | yes | yes | no |
-| `implements` | Heritage clause | yes | no | no |
-| `import` | Import specifier (see the form table in section 8) | yes | yes | no |
-| `export` | Re-export or export specifier | yes | no | no |
-| `member` | Property access that is not a call | yes | no | no |
-| `jsx` | JSX/TSX element tag | yes | no | no |
-| `decorator` | Decorator expression | yes | no | no |
+| kind | Position | TS/JS | Python | C-family | Rust |
+|---|---|---|---|---|---|
+| `call` | Callee of a call expression | yes | yes | yes | yes |
+| `new` | Constructor of a new expression, struct literal or tuple-struct or variant constructor | yes | no | yes | yes |
+| `type` | Identifier in a type position | yes | no | no | yes |
+| `extends` | Heritage clause or supertrait | yes | yes | no | yes |
+| `implements` | Heritage clause or `impl Trait for Type` | yes | no | no | yes |
+| `import` | Import specifier (see the form table in section 8) | yes | yes | no | yes |
+| `export` | Re-export, export specifier or `pub use` | yes | no | no | yes |
+| `member` | Property access that is not a call | yes | no | no | no |
+| `jsx` | JSX/TSX element tag | yes | no | no | no |
+| `decorator` | Decorator expression | yes | no | no | no |
+| `value` | Function or method named without being called | no | no | no | yes |
+
+`value` covers a repo function or method passed by name, such as `.map(parse)`,
+or named by a string in an attribute, such as
+`#[serde(default = "default_limit")]`. Import lines are not `value`. When more
+than one function fits, `to_key` is NULL.
