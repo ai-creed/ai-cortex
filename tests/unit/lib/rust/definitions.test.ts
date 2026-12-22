@@ -160,6 +160,39 @@ pub fn call(x: X) { X::go(&x); }
 	expect(await calls(source, "go")).toEqual(["X.go#1"]);
 });
 
+const NAMED_BY_PATH = `
+pub struct X;
+impl X {
+	pub fn quiet() -> Self { X }
+	pub fn again() { Self::quiet(); }
+	pub fn go(&self) {}
+}
+pub trait Tr { fn quiet(&self); fn go(); }
+impl Tr for X { fn quiet(&self) {} fn go() {} }
+type A = X;
+use X as Renamed;
+`;
+
+it.each([
+	["the type", "X::quiet();", "quiet", "X.quiet#1"],
+	["Self in the inherent impl", "", "quiet", "X.quiet#1"],
+	["the type in angle brackets", "<X>::quiet();", "quiet", "X.quiet#1"],
+	["a type alias", "A::quiet();", "quiet", "X.quiet#1"],
+	["a renaming use", "Renamed::quiet();", "quiet", "X.quiet#1"],
+	["the trait", "<X as Tr>::quiet(&x);", "quiet", "X.quiet#2"],
+	["a value, which has only the trait's", "x.quiet();", "quiet", "X.quiet#2"],
+	["the type, for a method beside a function", "X::go(&x);", "go", "X.go#1"],
+	["a value, for a method beside a function", "x.go();", "go", "X.go#1"],
+])(
+	"records the only function that takes a call through %s",
+	async (_n, body, name, want) => {
+		const source = `${NAMED_BY_PATH}pub fn call(x: X) { ${body} }`;
+		expect(await calls(source, name, body ? "call" : "X.again")).toEqual([
+			want,
+		]);
+	},
+);
+
 const REFS = `
 use super::Foo;
 pub trait Bar { fn bar(&self); }

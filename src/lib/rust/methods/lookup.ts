@@ -276,7 +276,7 @@ function anyReferences(query: Query, to: Ty): Found {
 
 /**
  * `found`, marked when an inherent method and a trait's that share its key take `self` differently for `type`. A path
- * call also names what takes no `self`, and does not add references to the type.
+ * call does not add references to the type.
  */
 export function markSelfForms(
 	query: Query,
@@ -290,12 +290,12 @@ export function markSelfForms(
 		.filter(({ method }) => method.decl.key === outcome.key)
 		.map(({ method }) => method.form);
 	const traits = traitForms(query, type, outcome.key, byPath);
-	const isCalled = (form: Form) => byPath || form !== null;
-	const isMixed = inherent
-		.filter(isCalled)
-		.some((own) =>
-			traits.filter(isCalled).some((form) => own === "other" || form !== own),
-		);
+	// Only two methods can differ: where one of the two takes no `self`, a call names one of them alone.
+	const isMixed = inherent.some(
+		(own) =>
+			own !== null &&
+			traits.some((form) => form !== null && (own === "other" || form !== own)),
+	);
 	return isMixed
 		? { ...found, outcome: { ...outcome, mixedSelf: true } }
 		: found;
