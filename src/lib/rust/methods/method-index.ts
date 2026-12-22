@@ -51,7 +51,7 @@ export type ImplHeader = {
 	target: Ty;
 	params: ReadonlyMap<string, Param>;
 	predicates: readonly Predicate[];
-	fixed: boolean; // it writes an array length, which `Ty` does not keep
+	fixed: boolean; // it writes what `Ty` does not keep, such as an array length
 	words: ReadonlySet<string> | null; // of a target that is not known; null when one of them is an alias
 	conditions: readonly string[];
 };
@@ -194,6 +194,22 @@ const aliasesIn = (files: ReadonlyMap<string, FileDecls>): Set<string> =>
 		]),
 	);
 
+const writesArguments = (node: Node): boolean =>
+	node.descendantsOfType("function_type").length > 0 ||
+	node
+		.descendantsOfType("type_arguments")
+		.some((list) => list?.namedChildren.some((c) => c?.type !== "lifetime"));
+
+/** Whether there is more to the type than `Ty` says. */
+const losesDetail = (t: Ty): boolean =>
+	t.k === "ref"
+		? losesDetail(t.to)
+		: t.k === "bound"
+			? t.dyn
+			: (t.k === "std" || t.k === "repo") &&
+				((t.k === "std" && (t.name === "array" || t.name === "pointer")) ||
+					t.args.some(losesDetail));
+
 /** What the header of an `impl` says about the types that it covers. */
 function headerOf(
 	graph: ModuleGraph,
@@ -237,15 +253,19 @@ function headerOf(
 			(length !== null &&
 				length !== false &&
 				!names.includes(textIn(file.source, length))) ||
+			node.type === "pointer_type" ||
+			(node.type === "dynamic_type" && writesArguments(node)) ||
 			node.namedChildren.some((c) => c !== null && isFixed(c))
 		);
 	};
+	const isAliased = wordsOf(impl.type, file.source).some((w) => aliases.has(w));
 	const written = target.k === "unknown" ? wordsOf(impl.type, file.source) : [];
 	return {
 		target,
 		params,
 		predicates,
-		fixed: isFixed(impl.type),
+		// An alias may hide any of these.
+		fixed: isFixed(impl.type) || (isAliased && losesDetail(target)),
 		words: written.some((word) => aliases.has(word)) ? null : new Set(written),
 		conditions: conditionsOf(owner, file.source),
 	};
@@ -457,6 +477,11 @@ function addRest(
 			node.childForFieldName("type_parameters"),
 		);
 		const trait = node.childForFieldName("trait");
+		const traitName = trait
+			? (segmentsIn(trait, file.source)?.at(-1) ?? null)
+			: null;
+		if (traitName !== null)
+			for (const name of defaultsOf(index, file, traitName)) methods.add(name);
 		const segments = segmentsIn(type, file.source);
 		const blanket = parameters.includes(text(type).replace(/^[&\s]+/u, ""));
 		addLoose(index, {
@@ -466,10 +491,35 @@ function addRest(
 					: null,
 			words: new Set(wordsOf(type, file.source)),
 			blanket,
-			trait: trait ? (segmentsIn(trait, file.source)?.at(-1) ?? null) : null,
+			trait: traitName,
 			methods,
 		});
 	}
+}
+
+/** The methods with a body of the traits of this name: those of modules, and those in bodies of the file. */
+function defaultsOf(
+	index: MethodIndex,
+	file: FileDecls,
+	trait: string,
+): string[] {
+	const ofModules = [...index.traits.values()]
+		.filter((info) => info.decls[0].name === trait)
+		.flatMap((info) => [...info.defaults]);
+	const ofBodies = file.tree.rootNode
+		.descendantsOfType("trait_item")
+		.filter((node) => {
+			const name = node?.childForFieldName("name");
+			return name && textIn(file.source, name) === trait;
+		})
+		.flatMap((node) => node!.childForFieldName("body")?.namedChildren ?? [])
+		.flatMap((child) => {
+			const name = child?.childForFieldName("name");
+			return child?.type === "function_item" && name
+				? [textIn(file.source, name)]
+				: [];
+		});
+	return [...ofModules, ...ofBodies];
 }
 
 const DERIVE = /\bderive\s*\(([^)]*)\)/u;

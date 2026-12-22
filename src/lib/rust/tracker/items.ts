@@ -25,12 +25,16 @@ import {
 import type { Context, Frame, Walk } from "./state.js";
 import { UNKNOWN } from "./types.js";
 
-/** The frame of a function, `impl` or trait, with its generic parameters as far as their bounds tell. */
+/**
+ * The frame of a function, `impl` or trait, with its generic parameters as far as their bounds tell. `member`: a method
+ * of the item, whose `where` clause may add to them.
+ */
 function itemFrame(
 	walk: Walk,
 	node: Node,
 	around: Frame,
 	context: Context,
+	member?: Node,
 ): Frame {
 	const { source } = walk.file;
 	const types = new Map<string, Ty>();
@@ -47,7 +51,10 @@ function itemFrame(
 	const scope = scopeOf(walk, frame, context);
 	const names = typeNames(walk, frame, context);
 	for (const name of types.keys()) {
-		const bounds = boundsOf(node, name, source);
+		const bounds = [
+			...boundsOf(node, name, source),
+			...(member ? boundsOf(member, name, source) : []),
+		];
 		const bound = boundOf(
 			bounds,
 			false,
@@ -70,14 +77,10 @@ function askedBy(
 	node: Node,
 	frame: Frame,
 	context: Context,
+	merged: readonly string[] = [], // the outer names whose bounds are already added
 ): ReadonlySet<string> {
 	const { source } = walk.file;
-	const own = new Set(
-		genericsIn(node.childForFieldName("type_parameters"), source).map(
-			({ node: parameter }) =>
-				nameOf(walk, parameter.childForFieldName("name") ?? parameter),
-		),
-	);
+	const own = new Set([...parametersOf(walk, node), ...merged]);
 	const predicates = childrenOf(node)
 		.filter((child) => child.type === "where_clause")
 		.flatMap((clause) => entriesOf(clause, source))
@@ -93,15 +96,61 @@ function askedBy(
 			/::\s*Target$/u.test(textOf(walk, predicate.childForFieldName("left")!))
 		)
 			asked.add("::Target");
-		const bounds = entriesOf(predicate.childForFieldName("bounds"), source);
-		for (const { trait } of readBounds(
-			walk.graph,
-			scope,
-			bounds.map((b) => b.node),
-		).bounds)
+		const bounds = entriesOf(predicate.childForFieldName("bounds"), source).map(
+			(b) => b.node,
+		);
+		for (const { trait } of readBounds(walk.graph, scope, bounds).bounds)
 			if (trait) asked.add(trait.id);
 	}
 	return asked;
+}
+
+const parametersOf = (walk: Walk, node: Node): string[] =>
+	genericsIn(node.childForFieldName("type_parameters"), walk.file.source).map(
+		({ node: parameter }) =>
+			nameOf(walk, parameter.childForFieldName("name") ?? parameter),
+	);
+
+/** The names of the `impl` or trait `node` that the `where` clause of one of its methods bounds. */
+function boundByMember(walk: Walk, node: Node, member: Node): string[] {
+	const outer = new Set(parametersOf(walk, node));
+	if (node.type === "trait_item") outer.add("Self");
+	return childrenOf(member)
+		.filter((child) => child.type === "where_clause")
+		.flatMap((clause) => entriesOf(clause, walk.file.source))
+		.flatMap(({ node: predicate }) => {
+			const left = predicate.childForFieldName("left");
+			const name = left && textOf(walk, left);
+			return name && outer.has(name) ? [name] : [];
+		});
+}
+
+/** `Self` in a trait with what the `where` clause of the method adds to it. */
+function withBounds(
+	walk: Walk,
+	self: Ty,
+	member: Node,
+	frame: Frame,
+	context: Context,
+): Ty {
+	const bounds = boundsOf(member, "Self", walk.file.source);
+	if (self.k !== "bound" || bounds.length === 0) return self;
+	const added = boundOf(
+		bounds,
+		false,
+		scopeOf(walk, frame, context),
+		self,
+		typeNames(walk, frame, context),
+		walk.graph,
+	);
+	// A bound that is not known may have any method.
+	if (added.k !== "bound") return UNKNOWN;
+	return {
+		...self,
+		traits: [...self.traits, ...added.traits],
+		outside: [...self.outside, ...added.outside],
+		sized: self.sized || added.sized,
+	};
 }
 
 const conditionsIn = (
@@ -115,14 +164,20 @@ const conditionsIn = (
 		: new Set([...context.conditions, ...own]);
 };
 
-function fn(walk: Walk, node: Node, around: Frame, context: Context): void {
+function fn(
+	walk: Walk,
+	node: Node,
+	around: Frame,
+	context: Context,
+	merged: readonly string[] = [],
+): void {
 	const body = node.childForFieldName("body");
 	if (!body) return;
 	const held = { ...context, conditions: conditionsIn(walk, node, context) };
 	const frame = itemFrame(walk, node, around, held);
 	const inner = {
 		...held,
-		asked: askedBy(walk, node, frame, held),
+		asked: askedBy(walk, node, frame, held, merged),
 		poisoned: held.poisoned || node.hasError,
 	};
 	for (const { node: parameter, gated } of entriesOf(
@@ -195,8 +250,22 @@ function members(
 	const asked = askedBy(walk, node, frame, context);
 	for (const member of childrenOf(node.childForFieldName("body"))) {
 		const inner = { ...context, self, traits, asked, from: callerOf(member) };
-		if (member.type === "function_item") fn(walk, member, frame, inner);
-		else if (member.type === "const_item")
+		if (member.type === "function_item") {
+			const merged = boundByMember(walk, node, member);
+			if (merged.length === 0) {
+				fn(walk, member, frame, inner);
+				continue;
+			}
+			const own = itemFrame(walk, node, around, { ...context, self }, member);
+			const type = node.childForFieldName("type");
+			inner.self =
+				node.type === "trait_item"
+					? withBounds(walk, self, member, own, context)
+					: type
+						? written(walk, type, own, { ...context, self: UNKNOWN })
+						: self;
+			fn(walk, member, own, inner, merged);
+		} else if (member.type === "const_item")
 			expression(walk, member.childForFieldName("value"), frame, {
 				...inner,
 				conditions: conditionsIn(walk, member, inner),

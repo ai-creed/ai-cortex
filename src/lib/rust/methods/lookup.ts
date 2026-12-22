@@ -13,7 +13,7 @@ import {
 import { type MethodIndex, UNKNOWN } from "./method-index.js";
 import { derefOf } from "./steps.js";
 import { stdRef } from "./trait-refs.js";
-import { chainsOf, envOf, ref } from "./traits.js";
+import { chainsOf, envOf, newLookup, ref } from "./traits.js";
 
 export type Outcome =
 	// candidates: the definitions that may run, one when the source decides it
@@ -49,6 +49,7 @@ export function queryOf(
 	{ conditions = new Set(), around = [], asked = new Set() }: Surroundings,
 ): Query {
 	const held: CallScope = { ...scope, conditions };
+	newLookup(index);
 	return { env: envOf(index, conditions, asked), name, scope: held, around };
 }
 

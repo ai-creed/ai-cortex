@@ -24,7 +24,7 @@ import {
 	UNKNOWN,
 } from "./method-index.js";
 import { isOpen } from "./open.js";
-import { repoTrait, traitNameOf, type TraitRef } from "./trait-refs.js";
+import { repoTrait, stdRef, traitNameOf, type TraitRef } from "./trait-refs.js";
 import {
 	closureOf,
 	type Env,
@@ -36,6 +36,7 @@ import {
 	type Known,
 	least,
 	mayBeLoose,
+	substitute,
 	under,
 } from "./traits.js";
 
@@ -219,7 +220,8 @@ function implMethods(
 	return impls.flatMap((impl) => {
 		const methods = impl.methods.get(name);
 		if (!methods) return [];
-		const fit = type.k === "repo" ? fits(env, impl, type) : "yes";
+		const fit =
+			type.k === "repo" ? fits(env, impl, type) : impl.fixed ? "maybe" : "yes";
 		if (fit === "no") return [];
 		return methods.flatMap((method) => {
 			const form = shape === null ? "yes" : formFits(method.form, shape);
@@ -265,7 +267,9 @@ function writesStd(
 			(target.k !== "repo" ||
 				[...bounds].every((key) => {
 					const [decl] = env.index.traits.get(key)?.decls ?? [];
-					return !decl || hasTraitRef(env, target, repoTrait(decl)) !== "no";
+					// The parameters of the `impl` stand for any type.
+					const any = substitute(target, new Map());
+					return !decl || hasTraitRef(env, any, repoTrait(decl)) !== "no";
 				})),
 	);
 }
@@ -300,6 +304,8 @@ export function boundMethods(
 	for (const key of closure.repo) {
 		const info = index.traits.get(key);
 		if (!info) continue;
+		const where = type.opaque ? inScope(query, repoTrait(info.decls[0])) : "in";
+		if (where === "out") continue;
 		for (const method of info.methods.get(name) ?? []) {
 			const form = formOf(method.form);
 			if (form === "no") continue;
@@ -307,7 +313,8 @@ export function boundMethods(
 			found.push(
 				candidate(type, {
 					target: [method.decl],
-					sure: form === "yes" && under(env, method.conditions),
+					sure:
+						where === "in" && form === "yes" && under(env, method.conditions),
 					inherent: true,
 					trait: `r:${decl.key}`,
 					dispatch: true,
@@ -319,7 +326,8 @@ export function boundMethods(
 		const table = STD_TRAITS.get(trait)?.get(name);
 		const form =
 			shape === null ? (table ? "yes" : "no") : tableFits(table, shape);
-		if (form === "no") continue;
+		const where = type.opaque ? inScope(query, stdRef(trait)) : "in";
+		if (form === "no" || where === "out") continue;
 		// A call on a type parameter is one of the trait's method, whatever `impl` runs. Behind a `dyn` or `impl` type that
 		// the repo makes, or a supertrait of a repo trait, a repo `impl` may be the one that runs. Every method of `Error`
 		// has a body in std, and that is what such a call is taken to name.
@@ -330,7 +338,9 @@ export function boundMethods(
 			candidate(type, {
 				target: written ? "unknown" : "outside",
 				sure:
-					form === "yes" && (written || !STD_UNSTABLE.has(`${trait}.${name}`)),
+					where === "in" &&
+					form === "yes" &&
+					(written || !STD_UNSTABLE.has(`${trait}.${name}`)),
 				inherent: true,
 				std: true,
 				trait: `s:${trait}`,
@@ -634,6 +644,19 @@ export const fromImport = (type: Ty): Candidate =>
 		unseen: "dependency",
 	});
 
+/**
+ * A type that is not of the repo or std may have a `&self` method of its own, which a reference to it reaches. It
+ * matters only when a repo method has the name, because no other method can be linked.
+ */
+function ownUnseen(query: Query, type: Ty, shape: string): Candidate[] {
+	const base = type.k === "maybeRef" ? type.to : type;
+	return shape.includes("&") &&
+		(base.k === "outside" || base.k === "unknown") &&
+		query.env.index.methodNames.has(query.name)
+		? [candidate(type, { target: "outside", inherent: true })]
+		: [];
+}
+
 export function candidatesAt(query: Query, place: Ty): Candidate[] {
 	const found = views(place).flatMap(([type, shape]) => [
 		...inherentCandidates(query, type, shape),
@@ -642,6 +665,7 @@ export function candidatesAt(query: Query, place: Ty): Candidate[] {
 		),
 		...unseen(query, type, shape),
 		...openTraitCandidates(query, type),
+		...ownUnseen(query, type, shape),
 	]);
 	if (dependencies(query).open) found.push(fromImport(place));
 	return found;

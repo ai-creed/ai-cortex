@@ -141,8 +141,6 @@ export function findFunction(
 	surroundings: Surroundings = {},
 	owner?: string, // the last name of the path to a type from outside
 ): Found {
-	if (type.k === "ref")
-		return findFunction(index, type.to, name, scope, surroundings);
 	if (type.k === "unknown" || type.k === "maybeRef") return unproved(name);
 	// What a path from outside names may be a trait, and then an `impl` of it in the repo may run.
 	const isWrittenFor = ({ trait, written }: TraitImpl): boolean =>

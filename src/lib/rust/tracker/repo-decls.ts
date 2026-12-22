@@ -275,12 +275,11 @@ export function signatureNames(
 function namesSelf(walk: Walk, decl: Decl): boolean {
 	if (!traitAround(decl)) return false;
 	const { source } = walk.graph.files.get(decl.file)!;
-	return ["parameters", "return_type"].some((field) => {
-		const node = decl.node.childForFieldName(field);
-		return (
-			node && /\bSelf\b/u.test(source.slice(node.startIndex, node.endIndex))
-		);
-	});
+	const { startIndex, endIndex } = decl.node;
+	const body = decl.node.childForFieldName("body");
+	return /\bSelf\b/u.test(
+		source.slice(startIndex, body?.startIndex ?? endIndex),
+	);
 }
 
 /**
@@ -311,10 +310,32 @@ const isAsync = (node: Node): boolean =>
 			child.children.some((c) => c?.type === "async"),
 	);
 
+/** `type` with each `impl Trait` in it marked as one that was returned. */
+function opaque(type: Ty): Ty {
+	switch (type.k) {
+		case "bound":
+			return type.dyn || type.generic ? type : { ...type, opaque: true };
+		case "ref":
+			return { ...type, to: opaque(type.to) };
+		case "repo":
+		case "std":
+			return { ...type, args: type.args.map(opaque) };
+		default:
+			return type;
+	}
+}
+
 /** What a function gives back, its return type read by `read`. */
 export function declaredResult(node: Node, read: (type: Node) => Ty): Ty {
 	const type = node.childForFieldName("return_type");
-	const result = !type ? UNIT : type.type === "never_type" ? NEVER : read(type);
+	const written = !type
+		? UNIT
+		: type.type === "never_type"
+			? NEVER
+			: read(type);
+	const result = type?.descendantsOfType("abstract_type").length
+		? opaque(written)
+		: written;
 	return isAsync(node) ? std("Future", result) : result;
 }
 

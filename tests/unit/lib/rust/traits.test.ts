@@ -188,8 +188,9 @@ const split = (
 	parameters: string,
 	body: string,
 	use = "use b::Bar;",
+	generics = "",
 ): Files => ({
-	[LIB]: `mod a;\nmod b;\nuse a::Foo;\n${use}\npub fn call(${parameters}) { ${body} }`,
+	[LIB]: `mod a;\nmod b;\nuse a::Foo;\n${use}\npub fn call${generics}(${parameters}) { ${body} }`,
 	"src/a.rs": `${inherent}`,
 	"src/b.rs": `use crate::a::Foo;\n${other}`,
 });
@@ -800,9 +801,10 @@ it.each<[string, Files, string]>([
 		split(
 			"pub struct Foo;",
 			`use std::fmt::Display;\npub trait Port: Display { fn bar(&self); }\n${barTrait("self", blanket("Display", "self"))}`,
-			"f: impl Port",
+			"f: P",
 			"f.bar();",
 			"use b::{Bar, Port};",
+			"<P: Port>",
 		),
 		"src/b.rs::T.bar",
 	],
@@ -1352,7 +1354,7 @@ it.each([
 	[
 		"parameter with a repo trait",
 		"trait Port {}",
-		"p: impl Port",
+		"<P: Port>(p: P)",
 		"p.nope()",
 		"nope",
 		"::nope",
@@ -1371,7 +1373,7 @@ it.each([
 	[
 		"parameter with a std trait",
 		"",
-		"p: impl Iterator",
+		"<P: Iterator>(p: P)",
 		"p.nope()",
 		"nope",
 		"none",
@@ -1391,7 +1393,7 @@ it.each([
 	async (_name, items, parameter, body, method, want) => {
 		const files = {
 			"Cargo.toml": manifest("dep", "anyhow", "serde"),
-			[LIB]: `${items}\npub fn call(${parameter}) { ${body}; }`,
+			[LIB]: `${items}\npub fn call${parameter.startsWith("<") ? parameter : `(${parameter})`} { ${body}; }`,
 		};
 		expect(await calls(files, method)).toEqual([want]);
 	},
@@ -1765,3 +1767,237 @@ pub fn call(s: Store) { s.dup().go(); }
 	expect(await calls(files, "dup")).toEqual(["Dup.dup"]);
 	expect(await calls(files, "go")).toEqual(["::go"]);
 });
+
+const TWO_GO = `
+pub struct A;
+pub struct B;
+impl A { pub fn go(&self) {} }
+impl B { pub fn go(&self) {} }
+`;
+
+it.each([
+	["a bound of a type parameter", "fn with<F: FnOnce(&Self)>(&self, f: F) {}"],
+	["a where clause", "fn with<F>(&self, f: F) where F: FnOnce(&Self) {}"],
+])("reads Self anew from %s", async (_name, method) => {
+	const source = `${TWO_GO}
+pub trait With { ${method} }
+impl With for A {}
+impl With for B {}
+pub fn call() { A.with(|x| x.go()); B.with(|x| x.go()); }
+pub fn swapped() { B.with(|x| x.go()); A.with(|x| x.go()); }
+pub fn paths() { With::with(&A, |x| x.go()); <B as With>::with(&B, |x| x.go()); }
+`;
+	expect(await calls(source, "go")).toEqual(["A.go", "B.go"]);
+	expect(await calls(source, "go", "swapped")).toEqual(["B.go", "A.go"]);
+	// Without a receiver in the path, the argument that decides `Self` is read only after the closure.
+	expect(await calls(source, "go", "paths")).toEqual(["::go", "B.go"]);
+});
+
+const SHOUT = `
+pub struct Foo;
+impl Foo { pub fn go(&self) {} }
+pub trait Shout { fn go(&self) {} }
+impl<T> Shout for T {}
+`;
+
+it.each([
+	["a reference to a type of another crate", "c: &dep::Conn", "c.go();"],
+	[
+		"a reference to an unknown value",
+		"",
+		"let y = mystery(); let r = &y; r.go();",
+	],
+	["a pointer behind a reference", "c: &Box<dep::Conn>", "c.go();"],
+])("leaves a blanket method unproved on %s", async (_name, parameter, body) => {
+	const files = {
+		[LIB]: `${SHOUT}pub fn call(${parameter}) { ${body} }`,
+		"Cargo.toml": manifest("dep"),
+	};
+	expect(await calls(files, "go")).toEqual(["::go"]);
+});
+
+const REFS = `
+pub struct Foo;
+impl Foo { pub fn go() {} }
+pub trait Port { fn go() {} fn send(&self); }
+impl Port for Foo { fn go() {} fn send(&self) {} }
+`;
+
+it.each([
+	[
+		"Self in an impl for a reference",
+		"impl Port for &Foo { fn send(&self) { Self::go(); } }",
+		"Port.go",
+	],
+	[
+		"a reference type written in angle brackets",
+		"impl Port for &Foo { fn send(&self) {} }\nfn send() { <&Foo>::go(); }",
+		"Port.go",
+	],
+	[
+		"an alias of a reference type",
+		"type R = &'static Foo;\nimpl Port for &Foo { fn send(&self) {} }\nfn send() { R::go(); }",
+		"Port.go",
+	],
+])("does not dereference in a path call: %s", async (_name, rest, want) => {
+	const caller = rest.includes("fn send() {") ? "send" : "Foo.send";
+	const all = await analyze({ [LIB]: `${REFS}${rest}` });
+	const from = caller === "send" ? "send" : caller;
+	expect(
+		targets(all, `${LIB}::${from}`, "go").map((t) => t.replace(`${LIB}::`, "")),
+	).toContain(want);
+});
+
+it("runs the impl of the type behind a reference for Self::name of a blanket impl", async () => {
+	const source = `
+pub trait Port { fn go(&self) {} fn send(&self); }
+impl<T: Port> Port for &T { fn go(&self) {} fn send(&self) { Self::go(self) } }
+`;
+	expect(await calls(source, "go", "T.send")).toEqual(["T.go"]);
+});
+
+it("keeps a path call on a reference to an outside type that a blanket impl covers", async () => {
+	const files = {
+		[LIB]: `
+pub trait Shout { fn go(&self) {} }
+impl<T> Shout for T {}
+pub fn call(c: dep::Conn) { <&dep::Conn>::go(&&c); }
+`,
+		"Cargo.toml": manifest("dep"),
+	};
+	expect(await calls(files, "go")).toEqual(["Shout.go"]);
+});
+
+const BOUNDS = `
+pub struct Foo;
+pub struct W<T>(T);
+pub trait A { fn go(&mut self); }
+mod m { pub trait B { fn go(&self); } }
+pub mod n { pub trait C: super::m::B {} }
+`;
+
+it.each([
+	[
+		"an imported trait on a parameter of the impl",
+		"use m::B;\nimpl<T> W<T> { fn g(&self, x: &T) where T: B { x.go(); } }",
+		"W.g",
+		"m.B.go+trait",
+	],
+	[
+		"a trait that is not imported, beside a bound of the impl",
+		"impl<T: A> W<T> { fn f(&self, mut x: T) where T: m::B { x.go(); } }",
+		"W.f",
+		"m.B.go+trait",
+	],
+	[
+		"a supertrait that brings the method",
+		"impl<T> W<T> { fn g(&self, x: &T) where T: n::C { x.go(); } }",
+		"W.g",
+		"m.B.go+trait",
+	],
+	[
+		"Self of a trait's method",
+		"pub trait S { fn go(&mut self); fn f(&self) where Self: m::B { self.go(); } }",
+		"S.f",
+		"m.B.go+trait",
+	],
+	[
+		"nothing for a type that only holds a parameter, without the import",
+		"pub trait S { fn go(&mut self); }\nimpl<T> S for W<T> { fn go(&mut self) {} }\nimpl<T> W<T> { fn f(&mut self) where W<T>: m::B { self.go(); } }",
+		"W.f",
+		"W.go",
+	],
+])("adds the bounds of a method: %s", async (_name, rest, caller, want) => {
+	expect(await calls(`${BOUNDS}${rest}`, "go", caller)).toEqual([want]);
+});
+
+it.each([
+	[
+		"a returned impl Trait whose trait is not imported",
+		"mod m { pub trait Port { fn go(&self) {} } }\nimpl m::Port for Foo {}\npub trait Bar { fn go(&self) {} }\nimpl<T> Bar for T {}\nfn make() -> impl m::Port { Foo }\npub fn call() { make().go(); }",
+		"Bar.go",
+	],
+	[
+		"a returned impl Trait whose trait is imported",
+		"mod m { pub trait Port { fn go(&self) {} } }\nuse m::Port;\nimpl Port for Foo {}\nfn make() -> impl Port { Foo }\npub fn call() { make().go(); }",
+		"m.Port.go+trait",
+	],
+	[
+		"an impl Trait argument, which needs no import",
+		"mod m { pub trait Port { fn go(&self) {} } }\npub fn call(x: impl m::Port) { x.go(); }",
+		"m.Port.go+trait",
+	],
+])("needs the import for %s", async (_name, rest, want) => {
+	expect(await calls(`pub struct Foo;\n${rest}`, "go")).toEqual([want]);
+});
+
+const WITH_TWO = `
+pub struct A;
+pub trait Two { fn go(&self) {} }
+`;
+
+it.each([
+	[
+		"a tuple of another size",
+		"pub trait Bar { fn go(self) {} }\nimpl Bar for () {}\nimpl<T: ?Sized> Two for T {}\npub fn call(x: (A, A)) { x.go(); }",
+		["Two.go"],
+	],
+	[
+		"another argument of a dyn trait",
+		"pub struct B;\npub trait Get<T> { fn get(&self) {} }\nimpl dyn Get<A> { fn go(&self) {} }\nimpl<T: ?Sized> Two for T {}\npub fn call(x: &(dyn Get<B> + 'static)) { x.go(); }",
+		["::go"],
+	],
+	[
+		"a trait impl for a dyn trait with another argument",
+		"pub struct B;\npub trait Get<T> { fn get(&self) {} }\npub trait Bar { fn go(&self) {} }\nimpl Bar for dyn Get<A> {}\nimpl Two for dyn Get<B> {}\npub fn call(x: &(dyn Get<B> + 'static)) { x.go(); }",
+		["::go"],
+	],
+	[
+		"an array length behind an alias",
+		"pub type K4 = [u8; 4];\npub trait Bar { fn go(self) {} }\nimpl Bar for K4 {}\nimpl<T: ?Sized> Two for T {}\npub fn call(y: [u8; 8]) { y.go(); }",
+		["::go"],
+	],
+	[
+		"another kind of raw pointer",
+		"pub trait Bar { fn go(self) {} }\nimpl Bar for *const u8 {}\nimpl<T: ?Sized> Two for T {}\npub fn call(x: *mut u8) { x.go(); }",
+		["::go"],
+	],
+	[
+		"a default of a trait of a body",
+		"impl A { fn go(&self) {} }\npub fn call() { trait L: Sized { fn go(self) {} } impl L for A {} A.go(); }",
+		["::go"],
+	],
+	[
+		"a default of a repo trait that a body implements",
+		"pub trait L: Sized { fn go(self) {} }\nimpl A { fn go(&self) {} }\npub fn call() { impl L for A {} A.go(); }",
+		["::go"],
+	],
+])("does not take for certain %s", async (_name, rest, want) => {
+	expect(await calls(`${WITH_TWO}${rest}`, "go")).toEqual(want);
+});
+
+it("does not call the clone of a generic impl outside for a supertrait", async () => {
+	const source = `
+pub struct Foo;
+pub struct W<T>(T);
+impl<T: Clone> Clone for W<T> { fn clone(&self) -> Self { todo!() } }
+pub trait Q: Clone + Sized { fn dup(&self) -> Self { self.clone() } }
+impl Q for W<Foo> {}
+`;
+	expect(await calls(source, "clone", "Q.dup")).toEqual(["::clone"]);
+});
+
+it("ends a question that bounds make ever larger", async () => {
+	const source = `
+pub trait Ser {}
+pub struct Foo;
+impl Foo { pub fn go(&self) {} }
+pub trait Ext { fn go(&self) {} }
+impl<T: Ser> Ext for T {}
+impl<T> Ser for T where Box<T>: Ser, Vec<T>: Ser, Option<T>: Ser {}
+pub fn call(f: Foo) { f.go(); }
+`;
+	const started = Date.now();
+	expect(await calls(source, "go")).toEqual(["Foo.go"]);
+	expect(Date.now() - started).toBeLessThan(10_000);
+}, 30_000);

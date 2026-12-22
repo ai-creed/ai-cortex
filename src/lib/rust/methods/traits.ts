@@ -99,7 +99,7 @@ export function tyKey(t: Ty): string {
 		case "outside":
 			return `::${t.name}`;
 		case "bound":
-			return `dyn[${t.traits.map((d) => d.key)}][${t.outside.map((p) => p.join("::"))}]${t.dyn}${t.sized}${t.generic}${t.target ? tyKey(t.target) : ""}`;
+			return `dyn[${t.traits.map((d) => d.key)}][${t.outside.map((p) => p.join("::"))}]${t.dyn}${t.sized}${t.generic}${t.opaque}${t.target ? tyKey(t.target) : ""}`;
 		case "unknown":
 			return "?";
 	}
@@ -107,6 +107,12 @@ export function tyKey(t: Ty): string {
 
 // A blanket impl can lead to ever larger types, and the answer for one of these depends only on the question.
 const MAX_DEPTH = 16;
+// Bounds that ask for several larger types each give ever more questions; only code that rustc rejects gets this far.
+const BUDGET = 2000;
+
+export function newLookup(index: MethodIndex): void {
+	askingOf(index).spent = 0;
+}
 
 function depth(t: Ty): number {
 	switch (t.k) {
@@ -239,7 +245,9 @@ export function match(pattern: Ty, actual: Ty, into: Bindings): Known {
 				? all(pattern.args, actual.args)
 				: "no";
 		case "std":
-			return actual.k === "std" && actual.name === pattern.name
+			return actual.k === "std" &&
+				actual.name === pattern.name &&
+				(pattern.name !== "tuple" || actual.args.length === pattern.args.length)
 				? all(pattern.args, actual.args)
 				: "no";
 		case "ref":
@@ -422,12 +430,13 @@ type Asking = {
 	open: Map<string, number>; // the questions that are being asked, by their depth
 	low: number; // the depth of the outermost question that an answer since has run into
 	known: Map<string, Known>;
+	spent: number; // the questions evaluated for the lookup at hand
 };
 
 function askingOf(index: MethodIndex): Asking {
 	let asking = index.cache.get("asking") as Asking | undefined;
 	if (!asking) {
-		asking = { open: new Map(), low: Infinity, known: new Map() };
+		asking = { open: new Map(), low: Infinity, known: new Map(), spent: 0 };
 		index.cache.set("asking", asking);
 	}
 	return asking;
@@ -454,6 +463,11 @@ export function hasTraitRef(
 			return "no";
 		}
 		if (depth(type) > MAX_DEPTH) return "maybe";
+		if (++asking.spent > BUDGET) {
+			// Nothing that rests on this answer is kept, because another lookup may get further.
+			asking.low = -1;
+			return "maybe";
+		}
 		const at = asking.open.size;
 		const outer = asking.low;
 		asking.low = Infinity;
@@ -595,6 +609,7 @@ export function hasTrait(
 	aside = false,
 ): Known {
 	const env = envOf(index, scope.conditions ?? new Set(), new Set());
+	newLookup(index);
 	const ref = "decl" in trait ? repoTrait(trait.decl) : refOfPath(trait.path);
 	return hasTraitRef(env, type, ref, args, aside);
 }

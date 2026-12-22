@@ -24,6 +24,7 @@ export type Ty =
 			dyn: boolean;
 			target: Ty | null; // from `Deref<Target = X>`
 			generic?: true; // a type parameter, whose type the caller of the function picks
+			opaque?: true; // a returned `impl Trait`, whose traits have to be in scope
 	  }
 	| { k: "ref"; mut: boolean; to: Ty }
 	// `to` behind any number of references, none included, because the source does not show how many; never a reference
