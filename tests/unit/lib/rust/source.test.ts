@@ -123,10 +123,80 @@ describe("maskRust", () => {
 		expectClean(src);
 	});
 
-	it("leaves a braced macro that would run into the next statement", () => {
-		const src = 'fn f() { println!{"{}", a()} let x = 1; }';
-		expect(mask(src)).toBe(src);
+	it("reads a call inside a braced macro that stands as a statement", () => {
+		const src = 'fn f() {\n\tprintln! { "{}", a() }\n\tb();\n}';
+		expect(callsIn(src)).toContain(`a@${src.indexOf("a()")}`);
 		expectClean(src);
+		for (const other of [
+			"fn f() { vec! { a() } b(); }",
+			"fn f() { matches! { a(), 1 } b(); }",
+			"fn f() { #[cfg(x)] println!{a()} b(); }",
+			"fn f() { println!{a()} println!{b()} *p = 1; }",
+			"fn f() { vec!{a()}\r\n\t(b)(); }",
+		]) {
+			expect(callsIn(other)).toContain(`a@${other.indexOf("a()")}`);
+			expectClean(other);
+		}
+	});
+
+	it("still finds the statement after a braced macro where it was", () => {
+		for (const src of [
+			'fn f() {\n\tprintln! { "{}", a() }\n\tb();\n}',
+			'fn f() { println!{"{}", a()} b(); }',
+			'fn f() {\n\tprintln!{"{}", a()} // note\n\tb();\n}',
+			'fn f() {\n\tprintln!{"{}", a()}\n// note\n\tb();\n}',
+		]) {
+			expect(callsIn(src)).toEqual(
+				expect.arrayContaining([
+					`a@${src.indexOf("a()")}`,
+					`b@${src.indexOf("b()")}`,
+				]),
+			);
+			expectClean(src);
+		}
+		expect(mask('fn f() {\n\tprintln! { "{}", a() }\n\tb();\n}')).toContain(
+			")\n;b();",
+		);
+	});
+
+	it("puts no semicolon into an expression that goes on", () => {
+		for (const src of [
+			'fn f() { format!{"{}", a()} .len(); }',
+			'fn f() { format!{"{}", a()} ?; }',
+			'fn f() { let s = format!{"{}", a()} + "x"; }',
+			"fn f() { let s = vec!{a()} as Box<[u8]>; }",
+			"fn f() { let Some(x) = vec!{a()} .pop() else { return }; }",
+			'fn f() { let s = format!{"{}", a()} == "x"; }',
+		]) {
+			expect(callsIn(src)).toContain(`a@${src.indexOf("a()")}`);
+			expect(mask(src).split(";").length).toBe(src.split(";").length);
+			expectClean(src);
+		}
+	});
+
+	it("keeps the value of a braced macro that ends its block", () => {
+		const src = 'fn f() -> String { let x = 1; format!{"{}", a()} }';
+		expect(mask(src)).toBe(
+			'fn f() -> String { let x = 1; format\u01C3("{}", a()) }',
+		);
+		expectClean(src);
+	});
+
+	it("separates a braced macro that is a whole match arm with a comma", () => {
+		const src = "fn f() { match x { 1 => panic!{a()} _ => b(), } }";
+		expect(mask(src)).toContain("a()),_ => b()");
+		expectClean(src);
+	});
+
+	it("leaves a braced macro with no room for the semicolon", () => {
+		for (const src of [
+			'fn f() {\nprintln!{"{}", a()}\nb();\n}',
+			'fn f() { println!{"{}", a()}b(); }',
+			'fn f() {\nprintln!{"{}", a()}/* c*/b();\n}',
+		]) {
+			expect(mask(src)).toBe(src);
+			expectClean(src);
+		}
 	});
 
 	it("leaves strings untouched", () => {

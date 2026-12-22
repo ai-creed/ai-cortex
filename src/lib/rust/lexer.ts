@@ -27,7 +27,7 @@ function matchAt(
 	return pattern.exec(source);
 }
 
-function blockCommentEnd(source: string, at: number): number {
+export function blockCommentEnd(source: string, at: number): number {
 	let depth = 0;
 	let i = at;
 	do {

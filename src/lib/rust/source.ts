@@ -1,4 +1,9 @@
-import { isIdentifier, matchingBrackets, type Token } from "./lexer.js";
+import {
+	blockCommentEnd,
+	isIdentifier,
+	matchingBrackets,
+	type Token,
+} from "./lexer.js";
 
 export const LISTED_MACROS: ReadonlySet<string> = new Set([
 	"assert",
@@ -29,8 +34,28 @@ export const LISTED_MACROS: ReadonlySet<string> = new Set([
 // The grammar takes this letter as part of an identifier, so one character turns `name!` or `raw` into a plain name.
 const MARK = "\u01C3";
 
-// A call that replaces `name! { ... }` needs no `;` only where one of these, or the end of the file, follows.
+// Before one of these, or the end of the file, a call that replaces `name! { ... }` needs nothing after it.
 const AFTER_BRACED = new Set([";", ",", ".", "?", ")", "]", "}"]);
+
+// One of these continues an expression that a braced macro started. After a statement they start the next one.
+const OPERATORS = new Set([
+	"+",
+	"-",
+	"*",
+	"/",
+	"%",
+	"^",
+	"&",
+	"|",
+	"<",
+	">",
+	"=",
+	"!",
+	"..",
+	"..=",
+	"as",
+	"else",
+]);
 
 /** Index of the first token of the path that ends in the name at `at`, such as `::std::vec`. */
 function pathStart(tokens: Token[], at: number): number {
@@ -47,6 +72,41 @@ function pathStart(tokens: Token[], at: number): number {
 		start -= 2;
 	}
 	return tokens[start - 1]?.text === "$" ? start - 1 : start;
+}
+
+/** Token index of the `]` of each attribute. */
+function attributeEnds(
+	tokens: Token[],
+	pairs: Map<number, number>,
+): Set<number> {
+	const ends = new Set<number>();
+	for (const [open, close] of pairs) {
+		const hash = tokens[open - 1]?.text === "!" ? open - 2 : open - 1;
+		if (tokens[open].text === "[" && tokens[hash]?.text === "#")
+			ends.add(close);
+	}
+	return ends;
+}
+
+/** Offset of the first space or tab between `from` and `to` that is not part of a comment. */
+function blankBetween(
+	source: string,
+	from: number,
+	to: number,
+): number | undefined {
+	let i = from;
+	while (i < to) {
+		if (source[i] === " " || source[i] === "\t") return i;
+		if (source.startsWith("//", i)) {
+			const newline = source.indexOf("\n", i);
+			i = newline < 0 ? to : newline;
+		} else if (source.startsWith("/*", i)) {
+			i = blockCommentEnd(source, i);
+		} else {
+			i++;
+		}
+	}
+	return undefined;
 }
 
 /** The comma that ends the first argument of the call whose arguments run from `from` to `to`. */
@@ -88,6 +148,7 @@ export function maskRust(
 	const out = source.split("");
 	const vecStarts = new Set<number>();
 	const pairs = matchingBrackets(tokens);
+	const attributes = attributeEnds(tokens, pairs);
 	const blanked: { from: number; to: number }[] = [];
 	const blank = (from: number, to: number): void => {
 		for (let i = from; i < to; i++) {
@@ -124,13 +185,25 @@ export function maskRust(
 			return;
 		const open = tokens[i + 2];
 		const close = tokens[closeIndex];
-		const following = tokens[closeIndex + 1]?.text;
-		if (
-			open.text === "{" &&
-			following !== undefined &&
-			!AFTER_BRACED.has(following)
-		)
-			return;
+		const following = tokens[closeIndex + 1];
+		const start = pathStart(tokens, i);
+		if (open.text === "{" && following && !AFTER_BRACED.has(following.text)) {
+			const previous = tokens[start - 1]?.text;
+			const isStatement =
+				previous === undefined ||
+				previous === "{" ||
+				previous === "}" ||
+				previous === ";" ||
+				attributes.has(start - 1);
+			const continues = !isStatement && OPERATORS.has(following.text);
+			if (!continues) {
+				if (!isStatement && previous !== "=>") return;
+				// With the next code at column 0 or right against the brace, no character is free for the separator.
+				const at = blankBetween(source, close.end, following.start);
+				if (at === undefined) return;
+				out[at] = isStatement ? ";" : ",";
+			}
+		}
 
 		const isVec = token.text === "vec";
 		out[open.start] = isVec ? "[" : "(";
@@ -139,7 +212,7 @@ export function maskRust(
 			out[bang.start] = MARK;
 			return;
 		}
-		blank(tokens[pathStart(tokens, i)].start, open.start);
+		blank(tokens[start].start, open.start);
 		if (isVec) {
 			vecStarts.add(open.start);
 			return;
