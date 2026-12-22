@@ -257,9 +257,6 @@ routes![id];
 		["parse", "m.parse", undefined],
 		["id", "id", undefined],
 	]);
-	expect(await written(source, "value")).toEqual(
-		expect.arrayContaining(["parse", "go"]),
-	);
 	expect((await written(source, "value")).sort()).toEqual([
 		"go",
 		"id",
@@ -425,4 +422,156 @@ it("covers the whole of a raw name", async () => {
 		"r#type",
 		"r#type",
 	]);
+});
+
+it("gives a value row without to where a lookup in doubt finds a repo function", async () => {
+	const glob = `
+pub fn parse(b: &u8) -> u8 { *b }
+#[cfg(test)] mod tests {
+	use super::*;
+	proptest! { #[test] fn all(v in any::<Vec<u8>>()) { let x: Vec<u8> = v.iter().map(parse).collect(); } }
+}
+`;
+	expect(await rows(glob, "value")).toEqual([["parse", undefined, undefined]]);
+	const gated = `
+#[cfg(feature = "fast")] fn bench_fast(c: &mut u8) {}
+fn bench_slow(c: &mut u8) {}
+criterion_group!(benches, bench_slow, bench_fast);
+`;
+	expect(await rows(gated, "value")).toEqual([
+		["bench_slow", "bench_slow", undefined],
+		["bench_fast", undefined, undefined],
+	]);
+});
+
+it("reads generic arguments and a qualified type in an attribute string", async () => {
+	const source = `
+fn yes<const B: bool>() -> bool { B }
+struct I<T>(T);
+impl<T> I<T> { fn is_unset() {} }
+trait Tr { fn is_zero() {} }
+struct S {
+	#[serde(default = "yes::<true>")]
+	a: bool,
+	#[serde(skip_serializing_if = "I::<u8>::is_unset", with = "<u8 as Tr>::is_zero")]
+	b: u8,
+	#[serde(bound = "T: Serialize", rename = "yes is_unset")]
+	c: u8,
+}
+`;
+	expect(await rows(source, "value")).toEqual([
+		["yes", "yes", "S"],
+		["is_unset", "I.is_unset", "S"],
+		["is_zero", "Tr.is_zero", "S"],
+	]);
+	expect(await written(source, "value")).toEqual([
+		"yes",
+		"is_unset",
+		"is_zero",
+	]);
+});
+
+it("gives no value row to a path that names a module", async () => {
+	const source = `
+mod fmt { pub mod optional {} }
+struct F;
+impl F { fn optional(&self) {} }
+#[serde(with = "fmt::optional")]
+struct S;
+custom!(fmt::optional);
+`;
+	expect(await rows(source, "value")).toEqual([]);
+});
+
+it("does not read a keyword as a part of a path", async () => {
+	const source = `
+struct S;
+trait Tr { fn save() {} }
+impl Tr for S {}
+fn go() {}
+fn f() {
+	custom!({ return <S as Tr>::save });
+	custom!(if <S as Tr>::save == x {});
+	custom!(match ::go { _ => {} });
+}
+`;
+	expect(await rows(source, "value")).toEqual([
+		["save", "Tr.save", "f"],
+		["save", "Tr.save", "f"],
+	]);
+});
+
+it("finds the functions that a type names", async () => {
+	const source = `
+const fn size(x: fn()) -> usize { 1 }
+fn parse() {}
+struct U<const N: usize>;
+struct T { a: [u8; size(parse)] }
+type V = U<{ size(parse) }>;
+`;
+	expect(await rows(source, "value")).toEqual([
+		["parse", "parse", "T.a"],
+		["parse", "parse", "V"],
+	]);
+});
+
+it("reads rare token shapes in macros", async () => {
+	const source = `
+fn parse() {}
+fn go() {}
+struct S;
+impl S { fn go() {} }
+fn f(x: u8) {
+	custom!(Token![use], parse);
+	matches!(x, go if it(S::go));
+	custom!(parse.then::<u8>(1));
+}
+`;
+	expect(await rows(source, "value")).toEqual([
+		["parse", "parse", "f"],
+		["go", "S.go", "f"],
+		["parse", "parse", "f"],
+	]);
+});
+
+it("takes no value from a const parameter with the name of a function", async () => {
+	const source = `
+fn width() {}
+struct B<const N: usize>;
+impl<const width: usize> B<width> { fn n(&self) -> usize { width * 2 } }
+fn g<const width: usize>() { take(width); }
+`;
+	expect(await rows(source, "value")).toEqual([]);
+});
+
+const rep = (n: number, text: string) => text.repeat(n);
+
+// Each of these took 20 s or more, and takes a few seconds at most where each part is read once.
+it.each([
+	[
+		"strings in many attributes",
+		`fn go() {} struct S { ${rep(80_000, '#[serde(default = "go")] a: u8, ')} }`,
+	],
+	["a long path", `fn go() {} fn f() { m!(${rep(80_000, "a::")}go); }`],
+	[
+		"deeply nested types",
+		`struct A; struct S<T>(${rep(2_000, "Vec<")}T${rep(2_000, ">")});`,
+	],
+])(
+	"reads %s in a short time",
+	async (_, source) => {
+		const started = performance.now();
+		await analyze({ [LIB]: source });
+		expect(performance.now() - started).toBeLessThan(6_000);
+	},
+	120_000,
+);
+
+it("reads a metavariable named like a keyword as a part of a path", async () => {
+	const source = `
+struct S;
+impl S { fn go() {} }
+macro_rules! m { ($type:ident) => { take($type::go) }; }
+`;
+	expect(await rows(source, "value")).toEqual([["go", undefined, "m"]]);
 });

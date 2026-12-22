@@ -1,5 +1,5 @@
 import type { Crate } from "./cargo.js";
-import type { FileDecls } from "./declarations.js";
+import type { Decl, FileDecls } from "./declarations.js";
 import {
 	type ModuleGraph,
 	modulesAt,
@@ -12,6 +12,7 @@ import { localBlocks, resolveImports } from "./module-imports.js";
 import {
 	blockBrings,
 	type Brings,
+	declsNamed,
 	resolveSegments,
 	unique,
 } from "./module-lookup.js";
@@ -62,6 +63,16 @@ export function innermostBrings(
 	const [answer] = answers;
 	return answers.size === 1 ? answer : "maybe";
 }
+
+/** The repo declarations that a plain name may mean as a value, whatever doubt there is about which. */
+export const mayName = (
+	graph: ModuleGraph,
+	{ file, modPath, locals }: Scope,
+	name: string,
+): Decl[] =>
+	modulesAt(graph, file, modPath).flatMap((module) =>
+		declsNamed(graph, module, localBlocks(graph, module, locals), name),
+	);
 
 function resolutionOf(targets: Target[]): Resolution {
 	const list = unique(targets);

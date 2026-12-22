@@ -4,11 +4,10 @@ import { rangeFromNode } from "../adapters/_range.js";
 import type { RefEdge } from "../models.js";
 import { blocksAround } from "./blocks.js";
 import type { FileDecls, UseDecl } from "./declarations.js";
-import { genericsIn } from "./lists.js";
 import { type ModuleGraph, modulesAt } from "./module-graph.js";
 import { localBlocks } from "./module-imports.js";
 import { callers } from "./sweep.js";
-import { resolveAt } from "./token-paths.js";
+import { isGenericAt, resolveAt } from "./token-paths.js";
 
 type Row = { node: Node; kind: RefEdge["kind"]; to: string | undefined };
 
@@ -22,38 +21,35 @@ const DECLARING = new Set(
 const textOf = (file: FileDecls, node: Node): string =>
 	file.source.slice(node.startIndex, node.endIndex).replace(/^r#/u, "");
 
-const isField = (node: Node, field: string): boolean =>
-	node.parent?.childForFieldName(field)?.id === node.id;
+// `Node.parent` walks down from the root, so each rise asks for it once: deeply nested types were slow to read.
+const isField = (parent: Node, node: Node, field: string): boolean =>
+	parent.childForFieldName(field)?.id === node.id;
 
-/** Whether `name` is a generic parameter of an item around `node`. */
-function isParameter(file: FileDecls, node: Node, name: string): boolean {
-	for (let up = node.parent; up; up = up.parent) {
-		const list = up.childForFieldName("type_parameters");
-		if (
-			list &&
-			genericsIn(list, file.source).some(({ node: parameter }) => {
-				const own = parameter.childForFieldName("name") ?? parameter;
-				return textOf(file, own) === name;
-			})
-		)
-			return true;
-	}
-	return false;
-}
+// The field through which a type name is the head of a bound or a trait.
+const HEAD_FIELDS = new Map([
+	["scoped_type_identifier", "name"],
+	["generic_type", "type"],
+	["function_type", "trait"],
+	["higher_ranked_trait_bound", "type"],
+]);
 
 /** What the type name at `node` is written as: a trait that is implemented, a supertrait, or a type. */
-function kindOf(file: FileDecls, node: Node): RefEdge["kind"] {
+function kindOf(
+	file: FileDecls,
+	node: Node,
+	parent: Node | null,
+): RefEdge["kind"] {
 	// Up to the whole bound or trait that the name is the head of.
 	let at = node;
-	while (
-		(at.parent?.type === "scoped_type_identifier" && isField(at, "name")) ||
-		(at.parent?.type === "generic_type" && isField(at, "type")) ||
-		(at.parent?.type === "function_type" && isField(at, "trait")) ||
-		(at.parent?.type === "higher_ranked_trait_bound" && isField(at, "type"))
-	)
-		at = at.parent;
-	const around = at.parent;
-	if (around?.type === "impl_item" && isField(at, "trait")) return "implements";
+	let around = parent;
+	while (around) {
+		const field = HEAD_FIELDS.get(around.type);
+		if (!field || !isField(around, at, field)) break;
+		at = around;
+		around = at.parent;
+	}
+	if (around?.type === "impl_item" && isField(around, at, "trait"))
+		return "implements";
 	if (around?.type !== "trait_bounds") return "type";
 	const owner = around.parent;
 	if (owner?.type === "trait_item") return "extends";
@@ -72,13 +68,14 @@ function typeKey(
 	file: FileDecls,
 	graph: ModuleGraph,
 	node: Node,
+	parent: Node | null,
 ): string | undefined {
 	// The name of an associated type in `Iterator<Item = u8>` is looked up in the trait, not in the module.
-	if (node.parent?.type === "type_binding" && isField(node, "name"))
+	if (parent?.type === "type_binding" && isField(parent, node, "name"))
 		return undefined;
 	const path =
-		node.parent?.type === "scoped_type_identifier" && isField(node, "name")
-			? textOf(file, node.parent)
+		parent?.type === "scoped_type_identifier" && isField(parent, node, "name")
+			? textOf(file, parent)
 					.replace(/<.*>/su, "")
 					.split("::")
 					.map((part) => part.trim().replace(/^r#/u, ""))
@@ -94,18 +91,19 @@ function typeRows(file: FileDecls, graph: ModuleGraph): Row[] {
 	for (const node of file.tree.rootNode.descendantsOfType("type_identifier")) {
 		if (!node) continue;
 		const name = textOf(file, node);
-		const isScoped = node.parent?.type === "scoped_type_identifier";
+		const { parent } = node;
+		const isScoped = parent?.type === "scoped_type_identifier";
 		if (
 			!name ||
 			name === "Self" ||
-			(DECLARING.has(node.parent?.type ?? "") && isField(node, "name")) ||
-			(!isScoped && isParameter(file, node, name))
+			(parent && DECLARING.has(parent.type) && isField(parent, node, "name")) ||
+			(!isScoped && isGenericAt(file, node.startIndex, name))
 		)
 			continue;
 		rows.push({
 			node,
-			kind: kindOf(file, node),
-			to: typeKey(file, graph, node),
+			kind: kindOf(file, node, parent),
+			to: typeKey(file, graph, node, parent),
 		});
 	}
 	return rows;

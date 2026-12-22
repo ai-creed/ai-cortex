@@ -7,6 +7,14 @@ export type CallToken = {
 	afterDot: boolean;
 };
 
+// A repo function can have one of these as a raw name, and `match (a, b)` is still no call to it. A word that some
+// edition allows as a plain name, such as `gen`, stays out, except `dyn`, since `dyn (Trait)` is a type.
+export const KEYWORDS = new Set(
+	"as break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while".split(
+		" ",
+	),
+);
+
 const SPACE = /\s+/y;
 const STRING_OPEN = /(?:[bc]?r(#*)|[bc]?)"/y;
 const CHAR = /b?'(?:\\(?:u\{[^}\n]*\}|x[^'\n]{2}|[^\n])|[^\\'\n])'/uy;

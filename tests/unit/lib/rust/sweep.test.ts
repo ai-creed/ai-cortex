@@ -485,3 +485,22 @@ mod tests { use crate::m::fake as parse; }
 `;
 	expect(await unproved(source)).toEqual([["f", "::parse"]]);
 });
+
+it("keeps the written name, or takes the nearer one, where a module or use inside may give it", async () => {
+	const inMacro = `
+mod m { pub fn a1() {} pub fn b1() {} }
+use m::a1 as p;
+fn f() { custom!({ use m::b1 as p; p() }); }
+fn g() { custom!({ use m::{b1 as q}; q() }); }
+fn h() { custom!({ use other::p; p() }); }
+`;
+	expect(await unproved(inMacro)).toEqual([
+		["f", "::b1"],
+		["g", "::b1"],
+	]);
+	const inBody = `
+mod m { pub fn p() {} pub fn b1() {} }
+fn f() { use m::b1 as p; mod q { pub fn p() {} fn t() { custom!(p()) } } }
+`;
+	expect(await unproved(inBody)).toEqual([["f", "::p"]]);
+});

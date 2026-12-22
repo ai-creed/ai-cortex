@@ -655,6 +655,12 @@ export function passedByName(
 	const nameNode = path.childForFieldName("name") ?? path;
 	walk.visited.add(nameNode.startIndex);
 	if (isNoValue(node)) return;
+	// A const parameter is a variable, also where a function has its name.
+	const isConst =
+		path.type === "identifier" &&
+		lookupName(walk, frame, nameOf(walk, nameNode), "value", context)?.k ===
+			"generic";
+	if (isConst) return;
 	const { outcome } = pathCall(walk, path, [], frame, context);
 	let to: string | undefined;
 	if (outcome.kind === "linked") {

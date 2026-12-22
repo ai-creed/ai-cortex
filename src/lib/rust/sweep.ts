@@ -4,20 +4,13 @@ import type { Decl, FileDecls } from "./declarations.js";
 import {
 	callTokens,
 	isIdentifier,
+	KEYWORDS,
 	matchingBrackets,
 	type Token,
 } from "./lexer.js";
 import type { ModuleGraph, Resolution } from "./modules.js";
-import { pathAt, resolveAt } from "./token-paths.js";
+import { macroUses, modPathAt, pathAt, resolveAt } from "./token-paths.js";
 import type { TrackedCall } from "./tracker.js";
-
-// A repo function can have one of these as a raw name, and `match (a, b)` is still no call to it. A word that some
-// edition allows as a plain name, such as `gen`, stays out, except `dyn`, since `dyn (Trait)` is a type.
-export const KEYWORDS = new Set(
-	"as break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while".split(
-		" ",
-	),
-);
 
 // What stands in these is read by the compiler and its tools, never run.
 const BUILT_IN_ATTRIBUTES = new Set(
@@ -121,7 +114,7 @@ export function notCalls(tokens: Token[]): {
 }
 
 /** A renaming `use`, and the module or block in which it holds. */
-type Rename = { original: string; scope: Node };
+type Rename = { original: string; scope: Node; modPath: string };
 
 /** The renaming `use` lines of the file that give a repo function another name, by that name, in source order. */
 function renames(
@@ -145,9 +138,14 @@ function renames(
 		let scope = node;
 		while (scope.parent && !["block", "declaration_list"].includes(scope.type))
 			scope = scope.parent;
+		const rename = {
+			original,
+			scope,
+			modPath: modPathAt(file, node.startIndex),
+		};
 		const list = found.get(alias);
-		if (list) list.push({ original, scope });
-		else found.set(alias, [{ original, scope }]);
+		if (list) list.push(rename);
+		else found.set(alias, [rename]);
 	}
 	return found;
 }
@@ -156,14 +154,14 @@ function renames(
  * The function that a renaming `use` means at an offset. With several originals it is the one of the innermost module or
  * block around that has such a `use`, and the first when none is around, since one row is the limit.
  */
-function renamedAt(list: Rename[], offset: number): string {
+function renamedAt(list: Rename[], offset: number, modPath: string): string {
 	if (list.every((r) => r.original === list[0].original))
 		return list[0].original;
 	let best = list[0];
 	let size = Infinity;
 	for (const rename of list) {
 		const { startIndex, endIndex } = rename.scope;
-		if (holds(rename, offset) && endIndex - startIndex < size) {
+		if (holds(rename, offset, modPath) && endIndex - startIndex < size) {
 			best = rename;
 			size = endIndex - startIndex;
 		}
@@ -171,8 +169,11 @@ function renamedAt(list: Rename[], offset: number): string {
 	return best.original;
 }
 
-const holds = ({ scope }: Rename, offset: number): boolean =>
-	offset >= scope.startIndex && offset < scope.endIndex;
+/** Whether a rename is in scope at an offset. A module inside its block does not see it. */
+const holds = (rename: Rename, offset: number, modPath: string): boolean =>
+	offset >= rename.scope.startIndex &&
+	offset < rename.scope.endIndex &&
+	rename.modPath === modPath;
 
 /** The one name of the repo functions that a path names, if it names functions only. */
 function functionName(found: Resolution): string | undefined {
@@ -253,6 +254,7 @@ export function sweepCalls(
 	const rangeOf = rangesIn(file.source);
 	const callerAt = callers(file.decls);
 	const found: TrackedCall[] = [];
+	const usedInMacro = macroUses(file, tokens);
 	/** The function that a call without a receiver calls, where that is not what is written. */
 	const renamedName = (
 		at: number,
@@ -260,16 +262,20 @@ export function sweepCalls(
 		name: string,
 	): string | undefined => {
 		const path = pathAt(tokens, at);
+		const inside = path.length === 1 ? usedInMacro(at, name) : undefined;
+		if (inside !== undefined)
+			return inside !== name && repoNames.has(inside) ? inside : undefined;
 		const named = functionName(resolveAt(graph, file, start, path, "value"));
 		if (named !== undefined) return named === name ? undefined : named;
 		const list = renamed.get(name);
 		if (!list) return undefined;
+		const modPath = modPathAt(file, start);
 		// Where the path does not resolve, a written name that is a repo function stays, unless a `use` may mean it.
 		if (!repoNames.has(name) || ["self", "super", "crate"].includes(path[0]))
-			return renamedAt(list, start);
-		const held = list.filter((rename) => holds(rename, start));
+			return renamedAt(list, start, modPath);
+		const held = list.filter((rename) => holds(rename, start, modPath));
 		return path.length === 1 && held.length > 0
-			? renamedAt(held, start)
+			? renamedAt(held, start, modPath)
 			: undefined;
 	};
 	for (const call of callTokens(tokens)) {

@@ -203,6 +203,23 @@ function lookup(
 }
 
 /**
+ * The repo declarations that the blocks around and the module have under a value name, also where the lookup cannot tell
+ * whether one of them is meant.
+ */
+export function declsNamed(
+	graph: ModuleGraph,
+	module: Module,
+	blocks: readonly LocalBlock[],
+	name: string,
+): Decl[] {
+	const found = blocks.flatMap((block) =>
+		[...ranksOf(graph, module, block, name, "value")].flatMap((r) => r.found),
+	);
+	found.push(...lookup(graph, module, name, "value", module).found);
+	return found.flatMap((t) => (t.kind === "decl" ? [t.decl] : []));
+}
+
+/**
  * Whether an outside path certainly names something in the namespace. The source of `use dep::parse;` does not show
  * whether that is a function or a module, and what stands behind the name in the other namespace may be meant.
  */
@@ -647,6 +664,14 @@ export function resolveSegments(
 			inUse,
 		});
 	for (let i = start?.next ?? 1; i < segments.length; i++) {
+		// Behind the repo the rest is only appended, and at once: a long path would be copied once per segment.
+		const [only] = targets;
+		if (targets.length === 1 && only.kind === "outside") {
+			targets = [
+				{ kind: "outside", path: only.path.concat(segments.slice(i)) },
+			];
+			break;
+		}
 		const steps = targets.map((target) =>
 			step(
 				graph,

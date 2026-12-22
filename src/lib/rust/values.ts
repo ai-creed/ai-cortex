@@ -4,12 +4,20 @@ import { type Decl, type FileDecls, stringValue } from "./declarations.js";
 import {
 	afterGenerics,
 	isIdentifier,
+	KEYWORDS,
+	lexRust,
 	matchingBrackets,
 	type Token,
 } from "./lexer.js";
 import type { ModuleGraph } from "./modules.js";
-import { callers, KEYWORDS, notCalls, rangesIn } from "./sweep.js";
-import { pathAt, resolveAt } from "./token-paths.js";
+import { callers, notCalls, rangesIn } from "./sweep.js";
+import {
+	isGenericAt,
+	macroUses,
+	mayNameAt,
+	pathAt,
+	resolveAt,
+} from "./token-paths.js";
 
 export type RepoNames = {
 	any: ReadonlySet<string>; // of functions and methods
@@ -52,8 +60,23 @@ const BEFORE_NO_VALUE = new Set(
 	),
 );
 
-const PATH =
-	/^(?:::)?[_\p{XID_Start}]\p{XID_Continue}*(?:::[_\p{XID_Start}]\p{XID_Continue}*)*$/u;
+/** The index of the last name in the tokens of a string, if they are a path as a whole, generic arguments included. */
+function lastNameOf(tokens: Token[]): number | null {
+	const pairs = matchingBrackets(tokens);
+	let i = tokens[0]?.text === "::" ? 1 : 0;
+	if (tokens[0]?.text === "<") {
+		i = afterGenerics(tokens, 0, pairs);
+		if (tokens[i++]?.text !== "::") return null;
+	}
+	while (tokens[i] && isIdentifier(tokens[i])) {
+		const name = i++;
+		if (tokens[i]?.text === "::" && tokens[i + 1]?.text === "<")
+			i = afterGenerics(tokens, i + 1, pairs);
+		if (i >= tokens.length) return name;
+		if (tokens[i++].text !== "::") break;
+	}
+	return null;
+}
 
 /** Whether the name at `at` is declared there, is called, is a key or is only the start of a path. */
 function isNoValue(
@@ -70,7 +93,12 @@ function isNoValue(
 		next = afterGenerics(tokens, next + 1, pairs);
 	const text = tokens[next]?.text;
 	// A function has no fields, though it can have methods.
-	if (text === ".") return tokens[next + 2]?.text !== "(";
+	if (text === ".") {
+		let after = next + 2;
+		if (tokens[after]?.text === "::" && tokens[after + 1]?.text === "<")
+			after = afterGenerics(tokens, after + 1, pairs);
+		return tokens[after]?.text !== "(";
+	}
 	if (text === "!") return ["(", "[", "{"].includes(tokens[next + 1]?.text);
 	if (text === "=") return tokens[next + 1]?.text !== "=";
 	return text === "(" || text === "::" || text === ":";
@@ -82,7 +110,14 @@ function useLines(tokens: Token[]): Set<number> {
 	for (let i = 0; i < tokens.length; i++) {
 		// `impl Trait + use<'a>` is no import.
 		if (tokens[i].text !== "use" || tokens[i + 1]?.text === "<") continue;
-		for (; i < tokens.length && tokens[i].text !== ";"; i++) found.add(i);
+		// A bracket that closes what is around ends a line without `;`.
+		for (let depth = 0; i < tokens.length; i++) {
+			const { text } = tokens[i];
+			if (["(", "[", "{"].includes(text)) depth++;
+			else if ([")", "]", "}"].includes(text) && --depth < 0) break;
+			found.add(i);
+			if (text === ";") break;
+		}
 	}
 	return found;
 }
@@ -107,7 +142,7 @@ function wantGuard(
 		else if (!inGuard) {
 			// A name before `:` is that of a field, and binds nothing.
 			if (tokens[i + 1]?.text !== ":") bound.add(text);
-		} else if (!bound.has(text)) want(i);
+		} else if (!bound.has(text) || tokens[i - 1]?.text === "::") want(i);
 	}
 }
 
@@ -119,13 +154,33 @@ function unwalked(file: FileDecls): Span[] {
 		...root.descendantsOfType(["macro_invocation", "macro_definition"]),
 		...root.descendantsOfType("ERROR"),
 	];
-	return nodes.flatMap((node) => {
+	// Array lengths and const arguments are values too, inside a type.
+	const inTypes = root
+		.descendantsOfType(["array_type", "type_arguments"])
+		.flatMap((node) =>
+			node?.type === "array_type"
+				? [node.childForFieldName("length")]
+				: (node?.namedChildren ?? []).filter((c) => c?.type === "block"),
+		);
+	return [...nodes, ...inTypes].flatMap((node) => {
 		const part =
 			node?.type === "macro_invocation"
 				? node.namedChildren.find((c) => c?.type === "token_tree")
 				: node;
 		return part ? [{ from: part.startIndex, to: part.endIndex }] : [];
 	});
+}
+
+/** The index of the first of the tokens, in their order, that starts at `offset` or behind it. */
+function firstFrom(tokens: Token[], offset: number): number {
+	let low = 0;
+	let high = tokens.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (tokens[middle].start < offset) low = middle + 1;
+		else high = middle;
+	}
+	return low;
 }
 
 export type SweptFile = {
@@ -149,6 +204,7 @@ export function sweepValues(
 	const { skipped, attributes } = notCalls(tokens);
 	const pairs = matchingBrackets(tokens);
 	const uses = useLines(tokens);
+	const usedInMacro = macroUses(file, tokens);
 	const rangeOf = rangesIn(file.source);
 	const found: {
 		start: number;
@@ -157,46 +213,55 @@ export function sweepValues(
 		to: string | undefined;
 	}[] = [];
 
-	/** Takes the row of a path, if it can mean a repo function. */
-	const take = (start: number, end: number, segments: string[]): void => {
+	/**
+	 * Takes the row of a path, if it can mean a repo function. `inside`: what a `use` line inside a macro brings under
+	 * the name.
+	 */
+	const take = (
+		start: number,
+		end: number,
+		segments: string[],
+		inside?: string,
+	): void => {
 		const name = segments[segments.length - 1];
+		if (segments.length === 1 && isGenericAt(file, start, name)) return;
 		const resolved = resolveAt(graph, file, start, segments, "value");
+		let to: string | undefined;
 		if (resolved.kind === "decls") {
 			const { decls } = resolved;
 			if (!decls.some(isFunction)) return;
 			const [first] = decls;
-			const isOne = decls.every((d) => isFunction(d) && d.key === first.key);
-			found.push({ start, end, name, to: isOne ? first.key : undefined });
+			if (decls.every((d) => isFunction(d) && d.key === first.key))
+				to = first.key;
+		} else if (resolved.kind !== "unknown") {
+			return;
+		} else if (segments.length === 1) {
+			if (!mayNameAt(graph, file, start, name).some(isFunction)) return;
 		} else if (
-			resolved.kind === "unknown" &&
-			segments.length > 1 &&
-			any.has(name)
+			!any.has(name) ||
+			// A module of the name is what the path means, as in `serde(with = "..")`.
+			resolveAt(graph, file, start, segments, "type").kind === "module"
 		) {
-			found.push({ start, end, name, to: undefined });
+			return;
 		}
+		if (inside !== undefined && inside !== name) to = undefined;
+		found.push({ start, end, name, to });
 	};
 
 	const wanted = new Set<number>();
 	const want = (from: number, to: number): void => {
 		for (let i = from; i < to; i++) wanted.add(i);
 	};
-	const indexFrom = (offset: number): number => {
-		let low = 0;
-		let high = tokens.length;
-		while (low < high) {
-			const middle = (low + high) >> 1;
-			if (tokens[middle].start < offset) low = middle + 1;
-			else high = middle;
-		}
-		return low;
-	};
 	const spans = isUnwalked
 		? [{ from: 0, to: file.source.length }]
 		: unwalked(file);
-	for (const { from, to } of spans) want(indexFrom(from), indexFrom(to));
+	for (const { from, to } of spans)
+		want(firstFrom(tokens, from), firstFrom(tokens, to));
 	if (!isUnwalked)
 		for (const { from, to } of patterns)
-			wantGuard(tokens, indexFrom(from), indexFrom(to), (i) => wanted.add(i));
+			wantGuard(tokens, firstFrom(tokens, from), firstFrom(tokens, to), (i) =>
+				wanted.add(i),
+			);
 	for (const { from, to } of attributes) want(from, to);
 
 	for (const at of wanted) {
@@ -210,23 +275,33 @@ export function sweepValues(
 			isNoValue(tokens, at, pairs)
 		)
 			continue;
-		take(token.start, token.end, pathAt(tokens, at));
+		const path = pathAt(tokens, at);
+		const inside = path.length === 1 ? usedInMacro(at, path[0]) : undefined;
+		take(token.start, token.end, path, inside);
 	}
 
 	for (const { name, from, to } of attributes) {
 		if (PLAIN_STRINGS.has(name) || from >= to) continue;
 		const argumentsEnd = tokens[to - 1].end;
-		for (const string of strings) {
-			if (string.start < tokens[from].start || string.end > argumentsEnd)
-				continue;
+		for (
+			let i = firstFrom(strings, tokens[from].start);
+			i < strings.length && strings[i].end <= argumentsEnd;
+			i++
+		) {
+			const string = strings[i];
 			const value = stringValue(string.text);
-			if (value === null || !PATH.test(value)) continue;
-			const segments = value.split("::");
-			const last = segments[segments.length - 1];
+			if (value === null) continue;
+			const inner = lexRust(value);
+			const last = lastNameOf(inner);
+			if (last === null) continue;
 			// The quote and the `#`s of a raw string end it.
-			const contentEnd = string.text.lastIndexOf('"');
-			const end = string.start + contentEnd;
-			take(end - last.length, end, segments);
+			const content =
+				string.start + string.text.lastIndexOf('"') - value.length;
+			take(
+				content + inner[last].start,
+				content + inner[last].end,
+				pathAt(inner, last),
+			);
 		}
 	}
 
