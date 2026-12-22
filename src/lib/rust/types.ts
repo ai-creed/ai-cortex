@@ -1,0 +1,508 @@
+import type { Node } from "web-tree-sitter";
+import type { Decl } from "./declarations.js";
+import { type ModuleGraph, resolvePath, type Scope } from "./modules.js";
+import { PRIMITIVES, STD_CRATES } from "./prelude.js";
+import { STD_TYPES, words } from "./std-table.js";
+
+export type Ty =
+	| { k: "repo"; decl: Decl; args: Ty[] }
+	| { k: "std"; name: string; args: Ty[] } // "str", "Vec", "slice", "tuple", "Option", ...
+	| { k: "outside"; name: string } // a type of another crate
+	| {
+			k: "bound"; // dyn, impl or a bounded generic
+			traits: Decl[];
+			outside: (readonly string[])[]; // paths of its other bounds, `Send` included
+			sized: boolean; // false for dyn, for `T: ?Sized` and for `Self` in a trait, unless a bound brings `Sized`
+			dyn: boolean;
+			target: Ty | null; // from `Deref<Target = X>`
+	  }
+	| { k: "ref"; mut: boolean; to: Ty }
+	// `to` behind any number of references, none included, because the source does not show how many; never a reference
+	| { k: "maybeRef"; to: Ty }
+	| { k: "unknown" };
+
+export type SelfForm = "value" | "ref" | "mut" | "other"; // self, &self, &mut self, anything else such as `self: Rc<Self>`
+export type TraitMethods = ReadonlyMap<string, ReadonlyMap<string, SelfForm>>; // trait -> its methods with `self`, provided ones included
+export type OwnTraits = {
+	methods: ReadonlyMap<string, SelfForm>;
+	maybeMethods: ReadonlyMap<string, SelfForm>;
+	always: readonly string[];
+	whenInner: readonly string[];
+	maybe: readonly string[];
+};
+
+type Context = {
+	scope: Scope;
+	self: Ty;
+	generics: ReadonlyMap<string, Ty>;
+	graph: ModuleGraph;
+	aliases: ReadonlySet<Decl>; // the aliases that are being expanded
+};
+
+type Path = { segments: string[]; args: Node | null };
+
+const UNKNOWN: Ty = { k: "unknown" };
+const UNIT: Ty = { k: "std", name: "tuple", args: [] };
+const MAX_ALIASES = 16;
+
+/** Std traits with `Sized` as a supertrait. */
+const BRINGS_SIZED = words(
+	"Sized Clone Copy Default From Into TryFrom TryInto FromStr FromIterator Sum Product",
+);
+const BODY_ITEMS = words(
+	"struct_item enum_item union_item type_item trait_item mod_item",
+);
+const CONST_ARGUMENTS = words(
+	"block integer_literal negative_literal boolean_literal char_literal string_literal",
+);
+
+const childrenOf = (node: Node | null): Node[] =>
+	(node?.namedChildren ?? []).filter(
+		(child): child is Node => child !== null && !child.type.includes("comment"),
+	);
+
+const textOf = (context: Context, node: Node): string =>
+	context.graph.files
+		.get(context.scope.file)!
+		.source.slice(node.startIndex, node.endIndex)
+		.replace(/^r#/u, "");
+
+/** The segments of a path, with the generic arguments of the last one. */
+function pathOf(context: Context, node: Node): Path | null {
+	switch (node.type) {
+		case "generic_type":
+		case "generic_type_with_turbofish": {
+			const type = node.childForFieldName("type");
+			const path = type && pathOf(context, type);
+			return path && !path.args
+				? {
+						segments: path.segments,
+						args: node.childForFieldName("type_arguments"),
+					}
+				: null;
+		}
+		case "type_identifier":
+		case "identifier":
+		case "primitive_type":
+		case "self":
+		case "super":
+		case "crate":
+			return { segments: [textOf(context, node)], args: null };
+		case "scoped_type_identifier":
+		case "scoped_identifier": {
+			const head = node.childForFieldName("path");
+			const name = node.childForFieldName("name");
+			if (!name) return null;
+			const before = head
+				? pathOf(context, head)
+				: { segments: [""], args: null };
+			// `Foo<T>::Bar` and `<T as Tr>::Bar` name an associated type.
+			return before && !before.args
+				? {
+						segments: [...before.segments, textOf(context, name)],
+						args: null,
+					}
+				: null;
+		}
+		default:
+			return null;
+	}
+}
+
+/** Whether a block around `node` declares the name, which module paths do not see. */
+function inBody(context: Context, node: Node, name: string): boolean {
+	for (let up = node.parent; up; up = up.parent) {
+		if (up.type !== "block") continue;
+		const declares = childrenOf(up).some((child) => {
+			const declared =
+				BODY_ITEMS.has(child.type) && child.childForFieldName("name");
+			return declared && textOf(context, declared) === name;
+		});
+		if (declares) return true;
+	}
+	return false;
+}
+
+function declaresType(context: Context, name: string): boolean {
+	const { file, modPath, locals } = context.scope;
+	const here = modPath.join(".");
+	const qualified = [...modPath, name].join(".");
+	const { decls, uses } = context.graph.files.get(file)!;
+	return (
+		decls.some(
+			(d) =>
+				d.name === name &&
+				d.symbol.qualifiedName === qualified &&
+				["struct", "enum", "interface", "type"].includes(d.kind),
+		) ||
+		[...uses.filter((u) => u.modPath.join(".") === here), ...locals].some(
+			(u) =>
+				!u.glob &&
+				(u.alias ?? u.path.at(-1)) === name &&
+				// `use std::str;` brings the module, which is no type.
+				!(u.path.length === 2 && STD_CRATES.has(u.path[0]) && !u.alias),
+		)
+	);
+}
+
+/** The path of a type or trait, resolved; null when it starts with a name that module paths cannot answer for. */
+function resolve(context: Context, node: Node, segments: string[]) {
+	const [head] = segments;
+	if (head === "Self" || context.generics.has(head)) return null;
+	if (inBody(context, node, head)) return null;
+	return resolvePath(context.graph, context.scope, segments, "type");
+}
+
+const isAssociated = (decl: Decl): boolean =>
+	decl.node.parent?.type === "declaration_list" &&
+	["impl_item", "trait_item"].includes(decl.node.parent.parent?.type ?? "");
+
+function argumentsOf(context: Context, args: Node | null): Ty[] {
+	return childrenOf(args)
+		.filter((child) => !["lifetime", "type_binding"].includes(child.type))
+		.map((child) =>
+			CONST_ARGUMENTS.has(child.type) ? UNKNOWN : read(context, child),
+		);
+}
+
+/** The context for what is written where `decl` is. */
+const contextOf = (
+	context: Context,
+	decl: Decl,
+	generics: ReadonlyMap<string, Ty>,
+): Context => ({
+	graph: context.graph,
+	scope: { file: decl.file, modPath: decl.modPath, locals: [] },
+	self: UNKNOWN,
+	generics,
+	aliases: new Set([...context.aliases, decl]),
+});
+
+/** One type for each type or const parameter of `decl`: the one written, else the default. */
+function parametersOf(
+	context: Context,
+	decl: Decl,
+	written: Ty[],
+): { args: Ty[]; generics: Map<string, Ty> } {
+	const generics = new Map<string, Ty>();
+	const args: Ty[] = [];
+	const inside = contextOf(context, decl, generics);
+	for (const parameter of childrenOf(
+		decl.node.childForFieldName("type_parameters"),
+	)) {
+		if (parameter.type.includes("lifetime")) continue;
+		const name = parameter.childForFieldName("name");
+		const fallback = parameter.childForFieldName("default_type");
+		const arg =
+			written[args.length] ??
+			(fallback && !context.aliases.has(decl)
+				? read(inside, fallback)
+				: UNKNOWN);
+		args.push(arg);
+		if (name) generics.set(textOf(inside, name), arg);
+	}
+	return { args, generics };
+}
+
+function fromDecl(context: Context, decl: Decl, written: Ty[]): Ty {
+	if (isAssociated(decl)) return UNKNOWN;
+	if (decl.kind === "struct" || decl.kind === "enum") {
+		return {
+			k: "repo",
+			decl,
+			args: parametersOf(context, decl, written).args,
+		};
+	}
+	const body = decl.kind === "type" && decl.node.childForFieldName("type");
+	if (!body || context.aliases.has(decl) || context.aliases.size >= MAX_ALIASES)
+		return UNKNOWN;
+	const { generics } = parametersOf(context, decl, written);
+	return read(contextOf(context, decl, generics), body);
+}
+
+function fromOutside(path: readonly string[], args: () => Ty[]): Ty {
+	const [crate, ...rest] = path;
+	const std = (name: string, list: Ty[] = []): Ty => ({
+		k: "std",
+		name,
+		args: list,
+	});
+	if (path.length === 1 && PRIMITIVES.has(crate)) return std(crate);
+	if (!STD_CRATES.has(crate)) return { k: "outside", name: path.join("::") };
+	const inside = rest.join("::");
+	if (rest.length === 2 && rest[0] === "primitive" && PRIMITIVES.has(rest[1]))
+		return std(rest[1]);
+	if (inside === "io::Result")
+		return std("Result", [args()[0] ?? UNKNOWN, UNKNOWN]);
+	if (inside === "fmt::Result") return std("Result", [UNIT, UNKNOWN]);
+	const known = STD_TYPES.get(inside);
+	if (!known) return UNKNOWN;
+	const list = args();
+	while (list.length < known.arity) list.push(UNKNOWN);
+	return std(known.name, list);
+}
+
+function named(context: Context, node: Node): Ty {
+	const path = pathOf(context, node);
+	if (!path) return UNKNOWN;
+	const { segments, args } = path;
+	const [head] = segments;
+	const alone = segments.length === 1 && !args;
+	if (head === "Self") return alone ? context.self : UNKNOWN;
+	const generic = context.generics.get(head);
+	if (generic) return alone ? generic : UNKNOWN;
+	const found = resolve(context, node, segments);
+	if (!found) return UNKNOWN;
+	// A primitive's name stays the primitive beside a module of that name, such as after `use std::str;`, and where
+	// only an item macro or a glob could bring another type.
+	if (
+		alone &&
+		PRIMITIVES.has(head) &&
+		found.kind !== "decls" &&
+		!declaresType(context, head)
+	)
+		return { k: "std", name: head, args: [] };
+	if (found.kind === "outside")
+		return fromOutside(found.path, () => argumentsOf(context, args));
+	return found.kind === "decls" && found.decls.length === 1
+		? fromDecl(context, found.decls[0], argumentsOf(context, args))
+		: UNKNOWN;
+}
+
+/** Whether a repo trait has `Sized` among its supertraits, also as `where Self: Sized`. */
+function traitBringsSized(
+	context: Context,
+	trait: Decl,
+	seen = new Set<Decl>(),
+): boolean {
+	if (seen.has(trait)) return false;
+	seen.add(trait);
+	const inside = contextOf(context, trait, new Map());
+	const onSelf = childrenOf(trait.node)
+		.filter((child) => child.type === "where_clause")
+		.flatMap(childrenOf)
+		.filter((predicate) => {
+			const left = predicate.childForFieldName("left");
+			return left && textOf(inside, left) === "Self";
+		});
+	const bounds = [trait.node, ...onSelf].flatMap((node) =>
+		childrenOf(node.childForFieldName("bounds")),
+	);
+	return bounds.some((bound) => {
+		const path = pathOf(inside, bound);
+		const found = path && resolve(inside, bound, path.segments);
+		if (found?.kind === "outside") return isStdSized(found.path);
+		return (
+			found?.kind === "decls" &&
+			found.decls.some((d) => traitBringsSized(inside, d, seen))
+		);
+	});
+}
+
+const isStdSized = (path: readonly string[]): boolean =>
+	STD_CRATES.has(path[0]) && BRINGS_SIZED.has(path.at(-1)!);
+
+function derefTarget(
+	context: Context,
+	path: readonly string[],
+	args: Node | null,
+): Ty | null {
+	if (
+		!STD_CRATES.has(path[0]) ||
+		path[1] !== "ops" ||
+		!["Deref", "DerefMut"].includes(path.at(-1)!)
+	)
+		return null;
+	for (const binding of childrenOf(args)) {
+		if (binding.type !== "type_binding") continue;
+		const name = binding.childForFieldName("name");
+		const type = binding.childForFieldName("type");
+		if (name && type && textOf(context, name) === "Target")
+			return read(context, type);
+	}
+	return null;
+}
+
+function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
+	const traits: Decl[] = [];
+	const outside: (readonly string[])[] = [];
+	let target: Ty | null = null;
+	let relaxed = false;
+	const queue = [...bounds];
+	// Wrappers are replaced by what they hold while the queue is read, in source order.
+	for (const [i, bound] of queue.entries()) {
+		switch (bound.type) {
+			case "lifetime":
+			case "use_bounds":
+			case "line_comment":
+			case "block_comment":
+				continue;
+			case "removed_trait_bound":
+				relaxed = true;
+				continue;
+			case "bounded_type":
+				queue.splice(i + 1, 0, ...childrenOf(bound));
+				continue;
+			case "dynamic_type":
+			case "abstract_type":
+			case "higher_ranked_trait_bound":
+			case "function_type": {
+				const inner =
+					bound.childForFieldName("trait") ?? bound.childForFieldName("type");
+				if (!inner) return UNKNOWN;
+				queue.splice(i + 1, 0, inner);
+				continue;
+			}
+		}
+		const path = pathOf(context, bound);
+		const found = path && resolve(context, bound, path.segments);
+		// A bound that is not known may have any method.
+		if (found?.kind === "outside") {
+			outside.push(found.path);
+			target ??= derefTarget(context, found.path, path!.args);
+		} else if (
+			found?.kind === "decls" &&
+			found.decls.length === 1 &&
+			found.decls[0].kind === "interface"
+		) {
+			traits.push(found.decls[0]);
+		} else {
+			return UNKNOWN;
+		}
+	}
+	const sized =
+		!dyn &&
+		(!relaxed ||
+			outside.some(isStdSized) ||
+			traits.some((trait) => traitBringsSized(context, trait)));
+	return { k: "bound", traits, outside, dyn, sized, target };
+}
+
+function read(context: Context, node: Node): Ty {
+	const field = (name: string): Ty => {
+		const child = node.childForFieldName(name);
+		return child ? read(context, child) : UNKNOWN;
+	};
+	const std = (name: string, args: Ty[]): Ty => ({ k: "std", name, args });
+	switch (node.type) {
+		case "type_identifier":
+		case "primitive_type":
+		case "scoped_type_identifier":
+		case "generic_type":
+		case "generic_type_with_turbofish":
+			return named(context, node);
+		case "reference_type":
+			return {
+				k: "ref",
+				mut: childrenOf(node).some((c) => c.type === "mutable_specifier"),
+				to: field("type"),
+			};
+		case "pointer_type":
+			return std("pointer", [field("type")]);
+		case "array_type":
+			return std(node.childForFieldName("length") ? "array" : "slice", [
+				field("element"),
+			]);
+		case "unit_type":
+			return UNIT;
+		case "tuple_type": {
+			const items = childrenOf(node);
+			// Without a comma the parentheses only group.
+			return items.length === 1 && !node.children.some((c) => c?.type === ",")
+				? read(context, items[0])
+				: std(
+						"tuple",
+						items.map((item) => read(context, item)),
+					);
+		}
+		case "function_type": {
+			// `unsafe fn` and `extern fn` are other types with the same parameters.
+			if (
+				node.childForFieldName("trait") ||
+				childrenOf(node).some((c) => c.type === "function_modifiers")
+			)
+				return UNKNOWN;
+			const parameters = childrenOf(node.childForFieldName("parameters")).map(
+				(p) => read(context, p.childForFieldName("type") ?? p),
+			);
+			return std("fn", [
+				...parameters,
+				node.childForFieldName("return_type") ? field("return_type") : UNIT,
+			]);
+		}
+		case "dynamic_type":
+			return bounded(context, [node], true);
+		case "abstract_type":
+			return bounded(context, [node], false);
+		case "bounded_type": {
+			let first: Node | undefined = node;
+			while (first?.type === "bounded_type") first = childrenOf(first)[0];
+			return first?.type === "dynamic_type" || first?.type === "abstract_type"
+				? bounded(context, [node], first.type === "dynamic_type")
+				: UNKNOWN;
+		}
+		default:
+			return UNKNOWN;
+	}
+}
+
+/** Whether `Self` in a repo trait is sized. */
+export function bringsSized(trait: Decl, graph: ModuleGraph): boolean {
+	const context: Context = {
+		scope: { file: trait.file, modPath: trait.modPath, locals: [] },
+		self: UNKNOWN,
+		generics: new Map(),
+		graph,
+		aliases: new Set(),
+	};
+	return traitBringsSized(context, trait);
+}
+
+/** The type that `node` writes. `generics`: what each generic parameter around it stands for. */
+export function typeOf(
+	node: Node | null,
+	scope: Scope,
+	self: Ty,
+	generics: ReadonlyMap<string, Ty>,
+	graph: ModuleGraph,
+): Ty {
+	const context = { scope, self, generics, graph, aliases: new Set<Decl>() };
+	return node ? read(context, node) : UNKNOWN;
+}
+
+/** The type of a generic parameter from its bounds, or of `dyn` and `impl` with these bounds. */
+export function boundOf(
+	bounds: Node[],
+	dyn: boolean,
+	scope: Scope,
+	self: Ty,
+	generics: ReadonlyMap<string, Ty>,
+	graph: ModuleGraph,
+): Ty {
+	const context = { scope, self, generics, graph, aliases: new Set<Decl>() };
+	return bounded(context, bounds, dyn);
+}
+
+export function printTy(t: Ty): string {
+	switch (t.k) {
+		case "repo":
+		case "std": {
+			const name = t.k === "repo" ? t.decl.name : t.name;
+			return t.args.length ? `${name}<${t.args.map(printTy).join()}>` : name;
+		}
+		case "bound": {
+			const names = t.traits.length
+				? t.traits.map((d) => d.name)
+				: t.outside.map((path) => path.at(-1));
+			return `dyn ${names.join("+")}`;
+		}
+		case "ref":
+			return `&${t.mut ? "mut " : ""}${printTy(t.to)}`;
+		case "maybeRef":
+			return `~${printTy(t.to)}`;
+		case "outside":
+			return "outside";
+		case "unknown":
+			return "?";
+	}
+}
