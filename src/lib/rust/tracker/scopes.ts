@@ -354,8 +354,8 @@ export function hideByMacro(
 ): void {
 	const tree = childrenOf(node).find((c) => c.type === "token_tree");
 	const called = node.childForFieldName("macro");
-	const macro = called && segmentsOf(walk, called)?.at(-1);
-	if (!tree || (macro && isLogging(walk.graph, macro))) return;
+	const path = called && segmentsOf(walk, called);
+	if (!tree || (path && isLogging(walk.graph, path))) return;
 	for (const name of boundIn(textOf(walk, tree))) {
 		// A constant or a unit struct in a pattern binds nothing.
 		if (/^_*[A-Z]/u.test(name)) continue;

@@ -100,7 +100,6 @@ export type ModuleGraph = {
 	inherent: Map<string, Decl[]> | null;
 	expanding: Set<Decl>; // the type aliases that a lookup is inside of
 	traitMembers: Set<string> | null;
-	macroNames: Set<string> | null; // of every `macro_rules!`, also those of bodies
 };
 
 /** What else may bring a name, besides what was found. */

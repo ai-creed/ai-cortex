@@ -500,7 +500,6 @@ export function buildTree(
 		inherent: null,
 		expanding: new Set(),
 		traitMembers: null,
-		macroNames: null,
 	};
 	const builder = new Builder(graph);
 	for (const crate of crates) {

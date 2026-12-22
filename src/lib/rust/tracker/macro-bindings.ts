@@ -1,3 +1,4 @@
+import { attributesOf } from "../declarations.js";
 import { isIdentifier, lexRust } from "../lexer.js";
 import type { ModuleGraph } from "../module-graph.js";
 import { words } from "../std-table.js";
@@ -21,17 +22,51 @@ const LOGGING = words(
 	"trace debug info warn error log event span trace_span debug_span info_span warn_span error_span",
 );
 
-/** Whether `name!` is one of `log` or `tracing`, which bind nothing, though `?x` and `%x` are syntax of their own. */
-export function isLogging(graph: ModuleGraph, name: string): boolean {
+const LOGGING_CRATES = words("log tracing");
+
+/** The names of the macros of the repo, and those that a `use` line gives to something of another name. */
+function repoNames(graph: ModuleGraph): {
+	own: Set<string>;
+	taken: Set<string>;
+} {
+	const own = new Set<string>();
+	const taken = new Set<string>();
+	for (const { source, uses, localUses, decls } of graph.files.values()) {
+		for (const [, name] of source.matchAll(
+			/\bmacro_rules\s*!\s*(?:r#)?(\w+)/gu,
+		))
+			own.add(name);
+		for (const { alias, path } of [...uses, ...localUses])
+			if (alias && alias !== path.at(-1)) taken.add(alias);
+		for (const { kind, name, node } of decls)
+			if (
+				kind === "function" &&
+				attributesOf(node).some((a) =>
+					source.startsWith("proc_macro", a.startIndex),
+				)
+			)
+				own.add(name);
+	}
+	return { own, taken };
+}
+
+const names = new WeakMap<ModuleGraph, ReturnType<typeof repoNames>>();
+
+/**
+ * Whether the macro at `path` is one of `log` or `tracing`, which bind nothing, though `?x` and `%x` are syntax of
+ * their own.
+ */
+export function isLogging(graph: ModuleGraph, path: string[]): boolean {
+	const name = path.at(-1)!;
 	if (!LOGGING.has(name)) return false;
-	graph.macroNames ??= new Set(
-		[...graph.files.values()].flatMap(({ source }) =>
-			[...source.matchAll(/\bmacro_rules\s*!\s*(?:r#)?(\w+)/gu)].map(
-				([, own]) => own,
-			),
-		),
-	);
-	return !graph.macroNames.has(name);
+	let known = names.get(graph);
+	if (!known) {
+		known = repoNames(graph);
+		names.set(graph, known);
+	}
+	// A path into the crate names its macro whatever a `use` line calls something else.
+	const written = path.length > 1 && LOGGING_CRATES.has(path[0]);
+	return !known.own.has(name) && (written || !known.taken.has(name));
 }
 
 const isWord = (text = ""): boolean => /^(?:r#)?[_\p{XID_Start}]/u.test(text);
@@ -70,7 +105,8 @@ function canBeOperand(texts: string[], i: number): boolean {
 
 	const canFollow =
 		BEFORE_OPERAND.has(before) ||
-		(before === "in" && isEarlier("for")) ||
+		// `content in input` binds the first name only.
+		(before === "in" && (isEarlier("for") || isWord(left))) ||
 		(before === LIFETIME && left === "break") ||
 		(OPERATORS.has(before) &&
 			(endsOperand(left) || OPERATORS.has(left)) &&

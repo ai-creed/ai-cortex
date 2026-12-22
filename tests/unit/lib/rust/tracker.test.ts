@@ -1829,6 +1829,7 @@ it.each([
 	["a name after as", "kw!(y as s); s.hit();", MISS],
 	["a name after in", "kw!(in s); s.hit();", MISS],
 	["a name after in of a for", "log!(for x in s {}); s.hit();", HIT],
+	["a name after a name and in", "kw!(content in s); s.hit();", HIT],
 	["a name in angle brackets", "kw!(<s>); s.hit();", MISS],
 	["a name in a list in angle brackets", "kw!(<a, s>); s.hit();", MISS],
 	["a name between comparisons", "log!(a < s, s > b); s.hit();", HIT],
@@ -1873,6 +1874,36 @@ it.each([
 		MISS,
 	],
 	["another macro", "", "kw!(?s); s.hit();", MISS],
+	[
+		"an alias of a macro of the repo",
+		"macro_rules! bindit { ($a:ident) => { let $a = Decoy; }; }\nuse bindit as info;",
+		"info!(s); s.hit();",
+		MISS,
+	],
+	[
+		"an alias in a body",
+		"macro_rules! bindit { ($a:ident) => { let $a = Decoy; }; }",
+		"use bindit as info; info!(s); s.hit();",
+		MISS,
+	],
+	[
+		"an alias of a macro of another crate",
+		"use dep::bindit as info;",
+		"info!(s); s.hit();",
+		MISS,
+	],
+	[
+		"a proc macro of the repo",
+		"#[proc_macro]\npub fn warn(input: TokenStream) -> TokenStream { input }",
+		"warn!(s); s.hit();",
+		MISS,
+	],
+	[
+		"the path of the crate beside an alias",
+		"macro_rules! bindit { ($a:ident) => { let $a = Decoy; }; }\nuse bindit as info;",
+		"tracing::info!(s); s.hit();",
+		HIT,
+	],
 ])(
 	"keeps a variable that a logging macro reads: %s",
 	async (_n, items, body, want) => {
