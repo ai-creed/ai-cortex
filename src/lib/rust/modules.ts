@@ -3,6 +3,7 @@ import type { FileDecls, UseDecl } from "./declarations.js";
 import {
 	type ModuleGraph,
 	modulesAt,
+	placeOf,
 	type Resolution,
 	type Scope,
 	type Target,
@@ -12,6 +13,7 @@ import { mayBring, resolveSegments, unique } from "./module-lookup.js";
 import { buildTree } from "./module-tree.js";
 
 export { importEdges, setContainers } from "./module-edges.js";
+export { placeOf } from "./module-graph.js";
 export type {
 	ModuleGraph,
 	Resolution,
@@ -63,6 +65,21 @@ function resolutionOf(targets: Target[]): Resolution {
 }
 
 export function resolvePath(
+	graph: ModuleGraph,
+	scope: Scope,
+	segments: readonly string[],
+	ns: "type" | "value",
+): Resolution {
+	const key = `${ns}\0${segments.join("\0")}\0\0${placeOf(scope)}`;
+	let found = graph.paths.get(key);
+	if (!found) {
+		found = readPath(graph, scope, segments, ns);
+		graph.paths.set(key, found);
+	}
+	return found;
+}
+
+function readPath(
 	graph: ModuleGraph,
 	scope: Scope,
 	segments: readonly string[],

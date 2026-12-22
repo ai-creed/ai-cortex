@@ -11,6 +11,7 @@ import {
 } from "./declarations.js";
 import { isIdentifier, lexRust } from "./lexer.js";
 import {
+	addTo,
 	type CrateContext,
 	type Entry,
 	type Import,
@@ -219,12 +220,6 @@ const MACRO: Record<Namespace, boolean> = {
 	macro: true,
 };
 
-function addTo<T>(map: Map<string, T[]>, name: string, value: T): void {
-	const list = map.get(name);
-	if (list) list.push(value);
-	else map.set(name, [value]);
-}
-
 type Position = {
 	file: string;
 	modPath: readonly string[];
@@ -293,6 +288,8 @@ class Builder {
 			conditions: at.conditions,
 			items: new Map(),
 			imports: [],
+			named: new Map(),
+			globs: [],
 			unlisted: block?.unlisted ?? null,
 		};
 		this.crate.root ??= module;
@@ -328,8 +325,11 @@ class Builder {
 				});
 		}
 		for (const use of file.uses) {
-			if (use.modPath.join(".") === key)
-				module.imports.push(importOf(use, conditionsOf(use.node, file.source)));
+			if (use.modPath.join(".") !== key) continue;
+			const imp = importOf(use, conditionsOf(use.node, file.source));
+			module.imports.push(imp);
+			if (imp.name) addTo(module.named, imp.name, imp);
+			if (use.glob) module.globs.push(imp);
 		}
 		this.inlineModules(module, at, block?.namespaces ?? [], add);
 		for (const mod of file.mods) {
@@ -495,6 +495,7 @@ export function buildTree(
 		modEdges: [],
 		frozen: false,
 		lookups: new Map(),
+		paths: new Map(),
 		inherent: null,
 		expanding: new Set(),
 		traitMembers: null,

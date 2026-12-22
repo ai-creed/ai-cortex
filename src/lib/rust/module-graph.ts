@@ -53,6 +53,8 @@ export type Module = {
 	conditions: ReadonlySet<string>;
 	items: Map<string, Entry[]>;
 	imports: Import[];
+	named: Map<string, Import[]>; // the imports by what they bind
+	globs: Import[]; // the imports that end in `*`
 	// null when every name defined here is listed; otherwise the words that an unlisted one may be taken from
 	unlisted: ReadonlySet<string> | null;
 };
@@ -74,6 +76,7 @@ export type ModuleGraph = {
 	modEdges: ImportEdge[];
 	frozen: boolean;
 	lookups: Map<string, Lookup>;
+	paths: Map<string, Resolution>; // answers of resolvePath
 	inherent: Map<string, Decl[]> | null;
 	expanding: Set<Decl>; // the type aliases that a lookup is inside of
 	traitMembers: Set<string> | null;
@@ -95,6 +98,10 @@ export const UNKNOWN: Target = { kind: "unknown" };
 export const scopeKey = (file: string, modPath: readonly string[]): string =>
 	`${file}\0${modPath.join(".")}`;
 
+/** What tells one scope from another. The `use` lines of a body are all of the same file. */
+export const placeOf = ({ file, modPath, locals }: Scope): string =>
+	`${scopeKey(file, modPath)}\0${locals.map((use) => use.node.startIndex)}`;
+
 export const memberKey = (
 	file: string,
 	modPath: readonly string[],
@@ -106,6 +113,12 @@ export const modulesAt = (
 	file: string,
 	modPath: readonly string[],
 ): Module[] => graph.byScope.get(scopeKey(file, modPath)) ?? [];
+
+export function addTo<K, V>(lists: Map<K, V[]>, key: K, value: V): void {
+	const list = lists.get(key);
+	if (list) list.push(value);
+	else lists.set(key, [value]);
+}
 
 export const textIn = (source: string, node: Node): string =>
 	source.slice(node.startIndex, node.endIndex);

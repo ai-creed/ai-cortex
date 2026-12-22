@@ -7,7 +7,13 @@ import { words } from "../std-table.js";
 import { type Ty, typeOf } from "../types.js";
 import { call, expect, structLiteral } from "./calls.js";
 import { bindPattern } from "./patterns.js";
-import { constructorOf, fieldAccess, implNames, made } from "./repo-decls.js";
+import {
+	constructorOf,
+	fieldAccess,
+	implNames,
+	made,
+	scopeAt,
+} from "./repo-decls.js";
 import {
 	bindGated,
 	childrenOf,
@@ -227,7 +233,7 @@ function selfConstant(walk: Walk, segments: string[], context: Context): Ty {
 	const { decl: self } = context.self;
 	const found = resolvePath(
 		walk.graph,
-		{ file: self.file, modPath: self.modPath, locals: [] },
+		scopeAt(self),
 		[self.name, segments[1]],
 		"value",
 	);
@@ -555,7 +561,7 @@ function letStatement(
 	const declared = annotation
 		? written(walk, annotation, frame, context)
 		: UNKNOWN;
-	expect(walk, valueNode, declared);
+	expect(walk, valueNode, () => declared);
 	const value = valueNode
 		? expression(walk, valueNode, frame, context)
 		: UNKNOWN;

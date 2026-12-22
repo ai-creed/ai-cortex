@@ -25,6 +25,7 @@ import {
 	declaredResult,
 	fieldOf,
 	made,
+	keptFor,
 	resultOfAll,
 	signatureNames,
 } from "./repo-decls.js";
@@ -77,39 +78,46 @@ const DIVERGING = words(
 // The calls that hand on to their argument the type that is expected of them.
 const HANDS_ON = words("Box::new Rc::new Arc::new Some");
 
-/** Tells the closures in `node` what type is written where they stand. */
-export function expect(walk: Walk, node: Node | null, type: Ty): void {
-	if (!node || type.k === "unknown") return;
-	const each = (list: Node | null, places: Ty[]) =>
+/** Tells the closures in `node` what type is written where they stand. `read` gives that type; few calls need it. */
+export function expect(walk: Walk, node: Node | null, read: () => Ty): void {
+	const each = (list: Node | null, places: () => Ty[]) =>
 		expectEach(walk, entriesOf(list, walk.file.source), places);
-	switch (node.type) {
-		case "closure_expression":
-			walk.expected.set(node.startIndex, type);
+	switch (node?.type) {
+		case "closure_expression": {
+			const type = read();
+			if (type.k !== "unknown") walk.expected.set(node.startIndex, type);
 			return;
+		}
 		case "reference_expression":
-			expect(walk, node.childForFieldName("value"), peel(type));
+			expect(walk, node.childForFieldName("value"), () => peel(read()));
 			return;
 		case "tuple_expression":
-			if (type.k === "std") each(node, type.args);
+			each(node, () => {
+				const type = read();
+				return type.k === "std" ? type.args : [];
+			});
 			return;
 		case "array_expression":
 			for (const child of childrenOf(node))
-				expect(walk, child, argOf(peel(type)));
+				expect(walk, child, () => argOf(peel(read())));
 			return;
 		case "call_expression": {
 			const callee = node.childForFieldName("function");
 			if (callee && HANDS_ON.has(textOf(walk, callee)))
-				each(node.childForFieldName("arguments"), [
-					type.k === "std" && type.name === "Option" ? argOf(type) : type,
-				]);
+				each(node.childForFieldName("arguments"), () => {
+					const type = read();
+					return [
+						type.k === "std" && type.name === "Option" ? argOf(type) : type,
+					];
+				});
 		}
 	}
 }
 
 /** `expect` for the entries of a list. `places`: what is written for each place in it. */
-function expectEach(walk: Walk, entries: Entry[], places: Ty[]): void {
-	byEntry(entries, places).forEach((types, i) =>
-		expect(walk, entries[i].node, join(types)),
+function expectEach(walk: Walk, entries: Entry[], places: () => Ty[]): void {
+	entries.forEach(({ node }, i) =>
+		expect(walk, node, () => join(byEntry(entries, places())[i])),
 	);
 }
 
@@ -131,13 +139,14 @@ export function structLiteral(
 			expect(
 				walk,
 				value,
-				fieldOf(
-					walk,
-					constructor.decl,
-					nameOf(walk, name),
-					[],
-					scopeOf(walk, frame, context),
-				)?.type ?? UNKNOWN,
+				() =>
+					fieldOf(
+						walk,
+						constructor.decl,
+						nameOf(walk, name),
+						[],
+						scopeOf(walk, frame, context),
+					)?.type ?? UNKNOWN,
 			);
 		walk.expression(walk, value, frame, context);
 	}
@@ -351,13 +360,20 @@ function parameterTypes(
 	return byPlace(parameters, types).map(join);
 }
 
+const methodTakes = new WeakMap<Decl, Ty[]>();
+const pathTakes = new WeakMap<Decl, Ty[]>();
+
 function parametersOfAll(
 	walk: Walk,
 	decls: Decl[],
 	owner: Ty | null,
 	method: boolean,
 ): Ty[] {
-	const all = decls.map((d) => parameterTypes(walk, d, owner, method));
+	const all = decls.map((decl) =>
+		keptFor(walk, decl, method ? methodTakes : pathTakes, () =>
+			parameterTypes(walk, decl, owner, method),
+		),
+	);
 	const length = Math.max(0, ...all.map((list) => list.length));
 	return Array.from({ length }, (_, i) =>
 		join(all.map((list) => list[i] ?? UNKNOWN)),
@@ -613,9 +629,7 @@ function methodCall(
 	const certain = !args.some((arg) => arg.gated);
 	if (found.outcome.kind === "linked") {
 		const { candidates } = found.outcome;
-		expectEach(
-			walk,
-			args,
+		expectEach(walk, args, () =>
 			parametersOfAll(walk, candidates, found.owner, true),
 		);
 	}
@@ -674,7 +688,7 @@ export function call(
 		return methodCall(walk, node, callee, turbofish, first, frame, context);
 
 	const args = argumentsOf(walk, node, context);
-	const walkArgs = (takes: Ty[]): Ty[] => {
+	const walkArgs = (takes: () => Ty[]): Ty[] => {
 		expectEach(walk, args, takes);
 		const types = args.map((arg) =>
 			settled(walk.expression(walk, arg.node, frame, context)),
@@ -687,7 +701,7 @@ export function call(
 	) {
 		const signature =
 			first.k === "std" && first.name === "fn" ? first.args : [];
-		walkArgs(signature.slice(0, -1));
+		walkArgs(() => signature.slice(0, -1));
 		return signature.at(-1) ?? UNKNOWN;
 	}
 
@@ -695,7 +709,7 @@ export function call(
 	const name = textOf(walk, nameNode);
 	// A listed macro, whose `!` the masking took into the name.
 	if (name.endsWith("!")) {
-		const types = walkArgs([]);
+		const types = walkArgs(() => []);
 		walk.visited.add(nameNode.startIndex);
 		const macro = name.slice(0, -1).trim();
 		if (NEVER_MACROS.has(macro)) return NEVER;
@@ -705,7 +719,7 @@ export function call(
 	}
 	const explicit = typeArguments(walk, turbofish, frame, context);
 	const target = pathCall(walk, callee, explicit, frame, context);
-	const types = walkArgs(target.takes());
+	const types = walkArgs(target.takes);
 	record(walk, nameNode, node, target.kind, target.outcome, context);
 	return target.type(types);
 }

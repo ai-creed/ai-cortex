@@ -1,5 +1,5 @@
 import type { Node } from "web-tree-sitter";
-import type { Decl } from "./declarations.js";
+import type { Decl, FileDecls, UseDecl } from "./declarations.js";
 import { entriesOf, genericsIn, rangesOf } from "./lists.js";
 import { type ModuleGraph, modulesAt } from "./module-graph.js";
 import { resolvePath, type Scope } from "./modules.js";
@@ -138,25 +138,38 @@ function inBody(context: Context, node: Node, name: string): boolean {
 	return false;
 }
 
+/** The name that a `use` line may give to a type. `use std::str;` brings the module, which is no type. */
+const typeNameOf = (use: UseDecl): string | undefined =>
+	use.glob ||
+	(use.path.length === 2 && STD_CRATES.has(use.path[0]) && !use.alias)
+		? undefined
+		: (use.alias ?? use.path.at(-1));
+
+const typeNames = new WeakMap<FileDecls, Set<string>>();
+
+/** The names of the types that the modules of a file declare or import, behind the path of the module. */
+function typeNamesIn(file: FileDecls): Set<string> {
+	let names = typeNames.get(file);
+	if (!names) {
+		names = new Set();
+		for (const { kind, symbol } of file.decls)
+			if (["struct", "enum", "interface", "type"].includes(kind))
+				names.add(symbol.qualifiedName);
+		for (const use of file.uses) {
+			const name = typeNameOf(use);
+			if (name) names.add([...use.modPath, name].join("."));
+		}
+		typeNames.set(file, names);
+	}
+	return names;
+}
+
 function declaresType(context: Context, name: string): boolean {
 	const { file, modPath, locals } = context.scope;
-	const here = modPath.join(".");
-	const qualified = [...modPath, name].join(".");
-	const { decls, uses } = context.graph.files.get(file)!;
 	return (
-		decls.some(
-			(d) =>
-				d.name === name &&
-				d.symbol.qualifiedName === qualified &&
-				["struct", "enum", "interface", "type"].includes(d.kind),
-		) ||
-		[...uses.filter((u) => u.modPath.join(".") === here), ...locals].some(
-			(u) =>
-				!u.glob &&
-				(u.alias ?? u.path.at(-1)) === name &&
-				// `use std::str;` brings the module, which is no type.
-				!(u.path.length === 2 && STD_CRATES.has(u.path[0]) && !u.alias),
-		)
+		typeNamesIn(context.graph.files.get(file)!).has(
+			[...modPath, name].join("."),
+		) || locals.some((use) => typeNameOf(use) === name)
 	);
 }
 

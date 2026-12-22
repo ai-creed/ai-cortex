@@ -2,7 +2,9 @@ import type { Decl } from "../declarations.js";
 import { DEP_TRAITS } from "../dep-traits.js";
 import {
 	canSee,
+	type ModuleGraph,
 	outsideImports,
+	placeOf,
 	type Scope,
 	type TraitName,
 	traitScope,
@@ -25,6 +27,7 @@ import {
 	type LooseImpl,
 	type Method,
 	type MethodIndex,
+	outsideImpls,
 	PARAMETER,
 	UNKNOWN,
 } from "./method-index.js";
@@ -104,9 +107,6 @@ export function fit(pattern: Ty, actual: Ty): Fit {
 	}
 }
 
-const scopeOf = (scope: Scope): string =>
-	`${scope.file}\0${scope.modPath.join(".")}\0${scope.locals.map((u) => u.node.startIndex)}`;
-
 /** Whether two names stand for the same trait of the repo or of std. */
 function isSameTrait(a: TraitName, b: TraitName): boolean {
 	if ("decl" in a) return "decl" in b && a.decl.key === b.decl.key;
@@ -125,7 +125,7 @@ export function inScope(
 	const { index, scope, around } = query;
 	// rustc has the trait of the `impl` or trait around in scope there.
 	if (around?.some((other) => isSameTrait(other, trait))) return "in";
-	const key = `${scopeOf(scope)}\0${"decl" in trait ? trait.decl.key : trait.path.join("::")}`;
+	const key = `${placeOf(scope)}\0${"decl" in trait ? trait.decl.key : trait.path.join("::")}`;
 	let answer = index.scopes.get(key);
 	if (!answer) {
 		answer = traitScope(index.graph, scope, trait);
@@ -141,32 +141,38 @@ export const stdTrait = (name: string): TraitName => ({
 export const under = (query: Query, conditions: readonly string[]): boolean =>
 	conditions.every((c) => query.conditions.has(c));
 
-/** Whether an import may bring a trait of a dependency that has the method. */
-function mayImport(query: Query): boolean {
-	const { index, scope, name } = query;
-	const key = scopeOf(scope);
-	let imports = index.imports.get(key);
-	if (!imports) {
-		imports = outsideImports(index.graph, scope);
-		index.imports.set(key, imports);
-	}
-	return imports.some((brought) => {
-		if (!brought) return true;
+/** The methods that the traits of dependencies which are imported in a scope may have; null when any may be there. */
+function importedMethods(
+	graph: ModuleGraph,
+	scope: Scope,
+): ReadonlySet<string> | null {
+	const names = new Set<string>();
+	for (const brought of outsideImports(graph, scope)) {
+		if (!brought) return null;
 		const [crate] = brought.path;
-		if (STD_CRATES.has(crate)) return false;
+		if (STD_CRATES.has(crate)) continue;
 		const table = DEP_TRAITS.get(crate);
-		if (
-			!table ||
-			!dependencyFits({ graph: index.graph, scope }, crate, table.version)
-		)
-			return true;
-		return (
-			(brought.glob
-				? table.foreign.size > 0
-				: table.foreign.has(brought.path.at(-1)!)) ||
-			[...table.traits.values()].some((methods) => methods.has(name))
-		);
-	});
+		if (!table || !dependencyFits({ graph, scope }, crate, table.version))
+			return null;
+		const isForeign = brought.glob
+			? table.foreign.size > 0
+			: table.foreign.has(brought.path.at(-1)!);
+		if (isForeign) return null;
+		for (const methods of table.traits.values())
+			for (const name of methods.keys()) names.add(name);
+	}
+	return names;
+}
+
+/** Whether an import may bring a trait of a dependency that has the method. */
+function mayImport({ index, scope, name }: Query): boolean {
+	const key = placeOf(scope);
+	let methods = index.imports.get(key);
+	if (methods === undefined) {
+		methods = importedMethods(index.graph, scope);
+		index.imports.set(key, methods);
+	}
+	return methods === null || methods.has(name);
 }
 
 /** Whether a type has a std trait. */
@@ -183,11 +189,7 @@ function hasStd(index: MethodIndex, type: Ty, trait: string): Fit {
 				trait,
 			);
 		if (own.maybe.includes(trait)) return "maybe";
-		return index.traitImpls.some(
-			(i) => i.trait.k === "std" && i.trait.name === trait,
-		)
-			? "maybe"
-			: "no";
+		return index.stdTraits.has(trait) ? "maybe" : "no";
 	}
 	if (type.k !== "repo") return "maybe";
 	const derives = index.derives.get(type.decl) ?? [];
@@ -197,9 +199,9 @@ function hasStd(index: MethodIndex, type: Ty, trait: string): Fit {
 		)
 	)
 		return "yes";
-	const fits = index.traitImpls
-		.filter((i) => i.trait.k !== "repo" && i.traitName === trait)
-		.map((i) => fit(i.target, type));
+	const fits = outsideImpls(index, trait, type.decl).map((impl) =>
+		fit(impl.target, type),
+	);
 	if (fits.includes("yes")) return "yes";
 	return fits.includes("maybe") ? "maybe" : "no";
 }
@@ -462,8 +464,7 @@ function substitute(type: Ty, bound: ReadonlyMap<string, Ty>): Ty {
 /** The type that a repo type dereferences to; null when it does not. */
 function derefTarget(query: Query, type: Ty & { k: "repo" }): Ty | null {
 	let target: Ty | null = null;
-	for (const impl of query.index.traitImpls) {
-		if (impl.traitName !== "Deref" || impl.trait.k === "repo") continue;
+	for (const impl of outsideImpls(query.index, "Deref", type.decl)) {
 		if (
 			impl.target.k === "unknown" &&
 			impl.words?.has(type.decl.name) === false

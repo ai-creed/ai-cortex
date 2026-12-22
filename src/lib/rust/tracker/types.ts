@@ -82,6 +82,7 @@ export const mergeAll = (types: Ty[]): Ty =>
 
 /** The type that all of `types` agree on. */
 export function join(types: Ty[]): Ty {
+	if (types.length === 1) return types[0];
 	const live = types.filter((t) => t !== NEVER);
 	if (live.length === 0) return types.length > 0 ? NEVER : UNKNOWN;
 	const [first] = live;

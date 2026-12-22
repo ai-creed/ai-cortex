@@ -6,14 +6,10 @@ import {
 	type ImplDecl,
 } from "../declarations.js";
 import { entriesOf, genericsIn, isReceiver } from "../lists.js";
-import { memberKey } from "../module-graph.js";
+import { addTo, memberKey } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { conditionsOf } from "../module-tree.js";
-import {
-	type ModuleGraph,
-	type outsideImports,
-	resolvePath,
-} from "../modules.js";
+import { type ModuleGraph, resolvePath } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
 import { STD_TRAITS } from "../std-names.js";
 import { words } from "../std-table.js";
@@ -49,6 +45,11 @@ type TraitImpl = {
 	derefTarget: Ty | null; // `type Target`, of a `Deref`
 };
 
+type OutsideImpls = {
+	byType: Map<Decl, TraitImpl[]>;
+	rest: TraitImpl[]; // for anything but a single type of the repo
+};
+
 /** An `impl` that the declarations do not hold: in a body, or for a type that they cannot name. */
 export type LooseImpl = {
 	words: ReadonlySet<string>; // of the type
@@ -62,6 +63,9 @@ export type MethodIndex = {
 	traitImpls: TraitImpl[];
 	// The impls that write a method of the name, or whose trait declares one.
 	byMethod: Map<string, TraitImpl[]>;
+	// The impls of the traits that are not of the repo, by the name of the trait.
+	outside: Map<string, OutsideImpls>;
+	stdTraits: Set<string>; // those that the repo implements
 	loose: LooseImpl[];
 	traits: Map<Decl, Map<string, Form>>;
 	derives: Map<
@@ -69,8 +73,9 @@ export type MethodIndex = {
 		{ name: string; conditions: readonly string[]; generic: boolean }[]
 	>;
 	methodNames: Set<string>;
-	scopes: Map<string, string>; // answers of traitScope and outsideImports
-	imports: Map<string, ReturnType<typeof outsideImports>>;
+	scopes: Map<string, string>; // answers of traitScope
+	// The methods of the traits of dependencies that a scope imports; null when any name may be among them.
+	imports: Map<string, ReadonlySet<string> | null>;
 };
 
 export const UNKNOWN: Ty = { k: "unknown" };
@@ -164,6 +169,8 @@ export function buildMethodIndex(
 		inherent: new Map(),
 		traitImpls: [],
 		byMethod: new Map(),
+		outside: new Map(),
+		stdTraits: new Set(),
 		loose: [],
 		traits: new Map(),
 		derives: new Map(),
@@ -183,13 +190,31 @@ export function buildMethodIndex(
 		for (const name of new Set([
 			...impl.written.keys(),
 			...(declared?.keys() ?? []),
-		])) {
-			const list = index.byMethod.get(name);
-			if (list) list.push(impl);
-			else index.byMethod.set(name, [impl]);
+		]))
+			addTo(index.byMethod, name, impl);
+		if (impl.trait.k === "repo") continue;
+		if (impl.trait.k === "std") index.stdTraits.add(impl.trait.name);
+		let outside = index.outside.get(impl.traitName);
+		if (!outside) {
+			outside = { byType: new Map(), rest: [] };
+			index.outside.set(impl.traitName, outside);
 		}
+		if (impl.target.k === "repo") addTo(outside.byType, impl.target.decl, impl);
+		else outside.rest.push(impl);
 	}
 	return index;
+}
+
+/** The impls of a trait from outside the repo that may cover a type of the repo. */
+export function outsideImpls(
+	index: MethodIndex,
+	trait: string,
+	type: Decl,
+): TraitImpl[] {
+	const impls = index.outside.get(trait);
+	if (!impls) return [];
+	const own = impls.byType.get(type);
+	return own ? [...own, ...impls.rest] : impls.rest;
 }
 
 export const implsWith = (index: MethodIndex, name: string): TraitImpl[] =>
@@ -267,17 +292,10 @@ function addFile(
 			continue;
 		}
 		const byName = new Map<string, Method[]>();
-		for (const method of methods) {
-			const list = byName.get(method.decl.name);
-			if (list) list.push(method);
-			else byName.set(method.decl.name, [method]);
-		}
+		for (const method of methods) addTo(byName, method.decl.name, method);
 		const entry = { target, bounded: hasBounds(impl), methods: byName };
-		for (const type of implTypes(graph, file, impl)) {
-			const list = index.inherent.get(type);
-			if (list) list.push(entry);
-			else index.inherent.set(type, [entry]);
-		}
+		for (const type of implTypes(graph, file, impl))
+			addTo(index.inherent, type, entry);
 	}
 	addRest(index, file, known);
 	addTypes(index, file);

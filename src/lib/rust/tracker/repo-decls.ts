@@ -146,15 +146,7 @@ export function fieldOf(
 		);
 		const generics = new Map(names.map((n, i) => [n, args[i] ?? UNKNOWN]));
 		for (const { type } of fields)
-			types.push(
-				typeOf(
-					type,
-					{ file: decl.file, modPath: decl.modPath, locals: [] },
-					self,
-					generics,
-					walk.graph,
-				),
-			);
+			types.push(typeOf(type, scopeAt(decl), self, generics, walk.graph));
 	}
 	return types.length > 0 ? { type: join(types), sure } : null;
 }
@@ -198,19 +190,44 @@ function implOf(walk: Walk, decl: Decl): ImplDecl | undefined {
 	return byMember.get(decl.node.startIndex);
 }
 
+/** The scope of what is written in `decl`. */
+export const scopeAt = (decl: Decl): Scope => ({
+	file: decl.file,
+	modPath: decl.modPath,
+	locals: [],
+});
+
+const patterns = new WeakMap<ImplDecl, { names: string[]; pattern: Ty }>();
+
+/** The generic names of an `impl`, and its type with them left open. */
+function patternOf(
+	walk: Walk,
+	impl: ImplDecl,
+	scope: Scope,
+): { names: string[]; pattern: Ty } {
+	let known = patterns.get(impl);
+	if (!known) {
+		const file = walk.graph.files.get(scope.file)!;
+		const names = parameterNames(file, impl.generics);
+		const markers = new Map(names.map((n) => [n, parameterType(n)]));
+		const pattern = typeOf(impl.type, scope, UNKNOWN, markers, walk.graph);
+		known = { names, pattern };
+		patterns.set(impl, known);
+	}
+	return known;
+}
+
 /** What `Self` and the generic names stand for in the `impl` around `decl`, given the type it was found on. */
 export function implNames(
 	walk: Walk,
 	decl: Decl,
 	owner: Ty | null,
 ): { scope: Scope; self: Ty; generics: Map<string, Ty> } {
-	const file = walk.graph.files.get(decl.file)!;
 	const impl = implOf(walk, decl);
-	const scope = { file: decl.file, modPath: decl.modPath, locals: [] };
+	const scope = scopeAt(decl);
 	if (!impl) return { scope, self: UNKNOWN, generics: new Map() };
-	const names = parameterNames(file, impl.generics);
-	const markers = new Map(names.map((n) => [n, parameterType(n)]));
-	const pattern = typeOf(impl.type, scope, UNKNOWN, markers, walk.graph);
+	const { names, pattern } = patternOf(walk, impl, scope);
+	if (names.length === 0) return { scope, self: pattern, generics: new Map() };
 	const bound = owner ? bindings(pattern, peel(owner)) : new Map();
 	const generics = new Map(names.map((n) => [n, bound.get(n) ?? UNKNOWN]));
 	const self = typeOf(impl.type, scope, UNKNOWN, generics, walk.graph);
@@ -234,6 +251,25 @@ export function signatureNames(
 		names.generics.set(name, type ?? UNKNOWN);
 	});
 	return names;
+}
+
+/**
+ * `make()`, kept for a function whose signature reads the same in every call without a turbofish: one that is in no
+ * generic `impl`.
+ */
+export function keptFor<T>(
+	walk: Walk,
+	decl: Decl,
+	store: WeakMap<Decl, T>,
+	make: () => T,
+): T {
+	const known = store.get(decl);
+	if (known) return known;
+	const value = make();
+	const impl = implOf(walk, decl);
+	if (!impl || patternOf(walk, impl, scopeAt(decl)).names.length === 0)
+		store.set(decl, value);
+	return value;
 }
 
 const isAsync = (node: Node): boolean =>
@@ -269,12 +305,20 @@ function returnType(
 	);
 }
 
+const results = new WeakMap<Decl, Ty>();
+
 export const resultOfAll = (
 	walk: Walk,
 	decls: Decl[],
 	owner: Ty | null,
 	explicit: Ty[],
-): Ty => join(decls.map((d) => returnType(walk, d, owner, explicit)));
+): Ty =>
+	join(
+		decls.map((decl) => {
+			const read = () => returnType(walk, decl, owner, explicit);
+			return explicit.length > 0 ? read() : keptFor(walk, decl, results, read);
+		}),
+	);
 
 export function constructorOf(
 	walk: Walk,

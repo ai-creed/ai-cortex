@@ -155,8 +155,8 @@ function lookup(
 		for (const entry of at.items.get(name) ?? []) {
 			if (entry[ns]) take([entry.target], entry.visibility, entry.conditions);
 		}
-		for (const imp of at.imports) {
-			if (imp === exclude || imp.name !== name) continue;
+		for (const imp of at.named.get(name) ?? []) {
+			if (imp === exclude) continue;
 			const targets = imp[ns];
 			if (targets === null) taken = true;
 			else if (isUnresolved(imp))
@@ -169,13 +169,8 @@ function lookup(
 			result.macros = new Set([...(result.macros ?? []), ...at.unlisted]);
 			generated = true;
 		}
-		for (const imp of at.imports) {
-			if (
-				!imp.use.glob ||
-				imp === exclude ||
-				!visible(from, imp.use.visibility, at)
-			)
-				continue;
+		for (const imp of at.globs) {
+			if (imp === exclude || !visible(from, imp.use.visibility, at)) continue;
 			if (imp.type?.length === 0) result.unresolved = true;
 			for (const source of imp.type ?? []) {
 				if (source.kind === "module") {
@@ -341,8 +336,8 @@ export function resolveFirst(
 
 	if (ns === "type") {
 		// `extern crate` at the root of a crate names it for all of its modules.
-		const renamed = module.crate.root.imports
-			.filter((imp) => imp !== exclude && imp.externCrate && imp.name === name)
+		const renamed = (module.crate.root.named.get(name) ?? [])
+			.filter((imp) => imp !== exclude && imp.externCrate)
 			.flatMap((imp) => imp.type ?? []);
 		const crates = renamed.length > 0 ? renamed : declared ? [declared] : [];
 		if (crates.length > 0)
