@@ -12,6 +12,7 @@ export type Crate = {
 		string,
 		{ package: string; versions: readonly string[] }
 	>; // other usable crate names; versions: all in Cargo.lock, [] without one
+	unclear: ReadonlySet<string>; // declared names that may be in the repo but have no usable root
 };
 
 type Table = Record<string, unknown>;
@@ -25,7 +26,11 @@ type Repo = {
 
 type Workspace = { dir: string; table: Table };
 
-type Meaning = { name: string } & ({ root: string } | { package: string });
+type Meaning = { name: string } & (
+	| { root: string }
+	| { package: string }
+	| { unclear: true }
+);
 
 type Dependencies = { normal: Meaning[]; dev: Meaning[]; build: Meaning[] };
 
@@ -289,7 +294,10 @@ function dependenciesOf(
 	for (const { group, entries } of dependencyTables(repo.parsed.get(dir)!)) {
 		for (const [key, value] of Object.entries(entries)) {
 			const declared = specification(key, value, dir, root);
-			if (!declared) continue;
+			if (!declared) {
+				found[group].push({ name: crateName(key), unclear: true });
+				continue;
+			}
 			const { spec, base } = declared;
 			const rename =
 				text(spec.package) === undefined ? undefined : crateName(key);
@@ -303,19 +311,25 @@ function dependenciesOf(
 				repo.manifests.has(join(target, "Cargo.toml"))
 			) {
 				const manifest = repo.parsed.get(target);
-				if (!manifest || packageTable(manifest).name !== packageName) continue;
-				const library = libraryOf(repo, target);
-				if (library?.linkable) {
-					found[group].push({
-						name: rename ?? library.name,
-						root: library.root,
-					});
-				}
+				const library =
+					manifest && packageTable(manifest).name === packageName
+						? libraryOf(repo, target)
+						: undefined;
+				found[group].push(
+					library?.linkable
+						? { name: rename ?? library.name, root: library.root }
+						: {
+								name: rename ?? library?.name ?? crateName(key),
+								unclear: true,
+							},
+				);
 			} else if (relative !== undefined || !patched.has(packageName)) {
 				found[group].push({
 					name: rename ?? crateName(key),
 					package: packageName,
 				});
+			} else {
+				found[group].push({ name: rename ?? crateName(key), unclear: true });
 			}
 		}
 	}
@@ -326,7 +340,7 @@ function dependenciesOf(
 function usableNames(
 	meanings: Meaning[],
 	versions: ReadonlyMap<string, string[]>,
-): Pick<Crate, "names" | "outside"> {
+): Pick<Crate, "names" | "outside" | "unclear"> {
 	const byName = new Map<string, Meaning | null>();
 	for (const meaning of meanings) {
 		const known = byName.get(meaning.name);
@@ -335,14 +349,18 @@ function usableNames(
 			(known !== null &&
 				("root" in known
 					? "root" in meaning && meaning.root === known.root
-					: "package" in meaning && meaning.package === known.package));
+					: "package" in known &&
+						"package" in meaning &&
+						meaning.package === known.package));
 		byName.set(meaning.name, same ? meaning : null);
 	}
 	const names = new Map<string, string>();
 	const outside = new Map<string, { package: string; versions: string[] }>();
+	const unclear = new Set<string>();
 	for (const [name, meaning] of byName) {
-		if (meaning === null) continue;
-		if ("root" in meaning) {
+		if (meaning === null || "unclear" in meaning) {
+			unclear.add(name);
+		} else if ("root" in meaning) {
 			names.set(name, meaning.root);
 		} else {
 			outside.set(name, {
@@ -351,7 +369,7 @@ function usableNames(
 			});
 		}
 	}
-	return { names, outside };
+	return { names, outside, unclear };
 }
 
 /** Target name -> path, for the files Cargo finds by itself. */
@@ -495,9 +513,21 @@ export function readCrates(
 		const { normal, dev, build } = dependenciesOf(repo, dir, root);
 		const versions = lockedVersions(repo, root?.dir ?? dir);
 		const library = libraryOf(repo, dir);
-		const own = library?.linkable
+		const lib = manifest.lib;
+		const own: Meaning[] = library?.linkable
 			? [{ name: library.name, root: library.root }]
-			: [];
+			: library || isTable(lib)
+				? [
+						{
+							name:
+								library?.name ??
+								crateName(
+									text(table(lib).name) ?? text(packageTable(manifest).name)!,
+								),
+							unclear: true,
+						},
+					]
+				: [];
 		const forLibrary = usableNames([...normal, ...dev], versions);
 		const forOthers = usableNames([...normal, ...dev, ...own], versions);
 		const forBuild = usableNames(build, versions);

@@ -639,3 +639,65 @@ describe("targets as Cargo infers them", () => {
 		expect(crateAt(all, "b/src/lib.rs").edition).toBe("2015");
 	});
 });
+
+it.each([
+	[
+		"a manifest that does not parse",
+		'gone = { path = "../gone" }',
+		{ "gone/Cargo.toml": "not toml [" },
+	],
+	[
+		"another package name",
+		'gone = { path = "../gone" }',
+		{ "gone/Cargo.toml": pkg("other") },
+	],
+	[
+		"a library without a root file",
+		'gone = { path = "../gone" }',
+		{ "gone/Cargo.toml": pkg("gone") },
+	],
+	[
+		"a library that cannot be linked",
+		'gone = { path = "../gone" }',
+		{
+			"gone/Cargo.toml": pkg(
+				"gone",
+				'[lib]\ncrate-type = ["cdylib"]\npath = "../app/src/lib.rs"\n',
+			),
+		},
+	],
+	["workspace = true outside a workspace", "gone.workspace = true", {}],
+	[
+		"a patched package",
+		'gone = "1"\n[patch.crates-io]\ngone = { path = "../gone" }',
+		{ "gone/Cargo.toml": pkg("gone") },
+	],
+	[
+		"two meanings",
+		'gone = "1"\n[dev-dependencies]\ngone = { package = "else", version = "1" }',
+		{},
+	],
+])(
+	"marks a declared name without a usable root as unclear: %s",
+	(_n, deps, more) => {
+		const all = crates(
+			{
+				"app/Cargo.toml": pkg("app", `[dependencies]\n${deps}\n`),
+				...(more as Record<string, string>),
+			},
+			["app/src/lib.rs"],
+		);
+		const lib = crateAt(all, "app/src/lib.rs");
+		expect([...lib.unclear]).toEqual(["gone"]);
+		expect(lib.names.has("gone") || lib.outside.has("gone")).toBe(false);
+	},
+);
+
+it("marks the own name as unclear for a binary when the library cannot be linked", () => {
+	const all = crates(
+		{ "Cargo.toml": pkg("my-app", '[lib]\ncrate-type = ["cdylib"]\n') },
+		["src/lib.rs", "src/main.rs"],
+	);
+	expect([...crateAt(all, "src/main.rs").unclear]).toEqual(["my_app"]);
+	expect([...crateAt(all, "src/lib.rs").unclear]).toEqual([]);
+});

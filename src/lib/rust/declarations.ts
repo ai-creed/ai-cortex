@@ -21,7 +21,8 @@ export type FileDecls = {
 	tree: Tree;
 	decls: Decl[];
 	mods: ModDecl[]; // `mod name;` only; an inline module is a namespace in `decls`
-	uses: UseDecl[];
+	uses: UseDecl[]; // module-level `use` lines and `extern crate`
+	localUses: UseDecl[]; // `use` lines inside blocks, such as function bodies
 	impls: ImplDecl[];
 };
 
@@ -29,6 +30,7 @@ export type ModDecl = {
 	modPath: readonly string[];
 	name: string;
 	pathAttribute: string | null;
+	node: Node;
 };
 
 export type UseDecl = {
@@ -37,6 +39,7 @@ export type UseDecl = {
 	alias: string | null;
 	glob: boolean;
 	exported: boolean;
+	visibility: Decl["visibility"];
 	node: Node;
 };
 
@@ -46,6 +49,7 @@ export type ImplDecl = {
 	trait: Node | null;
 	generics: Node | null;
 	methods: Decl[];
+	members: Decl[]; // the methods, associated consts and associated types
 };
 
 type Visibility = { visibility: Decl["visibility"]; exported: boolean };
@@ -65,6 +69,41 @@ const TYPE_KINDS = new Set<SymbolKind>(["struct", "enum", "interface", "type"]);
 const PRIVATE: Visibility = { visibility: ["self"], exported: false };
 const PUBLIC: Visibility = { visibility: "pub", exported: true };
 
+/** The text of a string literal without its quotes, or null when it is none. */
+export function stringValue(literal: string): string | null {
+	return /^r?(#*)"(.*)"\1$/su.exec(literal)?.[2] ?? null;
+}
+
+/** The attributes written in front of `node`. */
+export function attributesOf(node: Node): Node[] {
+	const found: Node[] = [];
+	let previous = node.previousNamedSibling;
+	while (
+		previous &&
+		["attribute_item", "line_comment", "block_comment"].includes(previous.type)
+	) {
+		const attribute = previous.namedChildren[0];
+		if (previous.type === "attribute_item" && attribute) found.push(attribute);
+		previous = previous.previousNamedSibling;
+	}
+	return found;
+}
+
+export function readVisibility(node: Node, source: string): Visibility {
+	const modifier = node.namedChildren.find(
+		(child) => child?.type === "visibility_modifier",
+	);
+	if (!modifier) return PRIVATE;
+	const words = lexRust(
+		source.slice(modifier.startIndex, modifier.endIndex),
+	).map((token) => token.text.replace(/^r#/u, ""));
+	if (words[0] === "crate") return { visibility: ["crate"], exported: true };
+	const path = words
+		.slice(1)
+		.filter((word) => !["(", ")", "in", "::"].includes(word));
+	return { visibility: path.length > 0 ? path : "pub", exported: true };
+}
+
 export function collectDeclarations(
 	file: string,
 	source: string,
@@ -77,6 +116,7 @@ export function collectDeclarations(
 		decls: [],
 		mods: [],
 		uses: [],
+		localUses: [],
 		impls: [],
 	};
 	const declaredTypes = new Set<string>();
@@ -91,51 +131,17 @@ export function collectDeclarations(
 			.filter(Boolean)
 			.join(".");
 
-	function visibilityOf(node: Node): Visibility {
-		const modifier = node.namedChildren.find(
-			(child) => child?.type === "visibility_modifier",
-		);
-		if (!modifier) return PRIVATE;
-		const words = lexRust(textOf(modifier)).map((token) =>
-			token.text.replace(/^r#/u, ""),
-		);
-		if (words[0] === "crate") return { visibility: ["crate"], exported: true };
-		const path = words
-			.slice(1)
-			.filter((word) => !["(", ")", "in", "::"].includes(word));
-		return {
-			visibility: path.length > 0 ? path : "pub",
-			exported: true,
-		};
-	}
-
-	function attributes(node: Node): Node[] {
-		const found: Node[] = [];
-		let previous = node.previousNamedSibling;
-		while (
-			previous &&
-			["attribute_item", "line_comment", "block_comment"].includes(
-				previous.type,
-			)
-		) {
-			const attribute = previous.namedChildren[0];
-			if (previous.type === "attribute_item" && attribute)
-				found.push(attribute);
-			previous = previous.previousNamedSibling;
-		}
-		return found;
-	}
+	const visibilityOf = (node: Node): Visibility => readVisibility(node, source);
 
 	const attributeNamed = (node: Node, name: string): Node | undefined =>
-		attributes(node).find((attribute) => {
+		attributesOf(node).find((attribute) => {
 			const head = attribute.namedChildren[0];
 			return head && textOf(head) === name;
 		});
 
 	function pathAttribute(node: Node): string | null {
 		const value = attributeNamed(node, "path")?.childForFieldName("value");
-		if (!value) return null;
-		return /^r?(#*)"(.*)"\1$/su.exec(textOf(value))?.[2] ?? null;
+		return value ? stringValue(textOf(value)) : null;
 	}
 
 	function emit(
@@ -307,6 +313,7 @@ export function collectDeclarations(
 					modPath: context.modPath,
 					name: nameOf(nameNode),
 					pathAttribute: pathAttribute(node),
+					node,
 				});
 			return;
 		}
@@ -396,24 +403,26 @@ export function collectDeclarations(
 			trait,
 			generics,
 			methods: members.filter((decl) => decl.kind === "method"),
+			members,
 		});
 	}
 
-	function use(node: Node, context: Context): void {
+	function use(node: Node, context: Context, into = out.uses): void {
 		const argument = node.childForFieldName("argument");
 		if (!argument) return;
-		const exported = visibilityOf(node).exported;
+		const { visibility, exported } = visibilityOf(node);
 		const add = (
 			path: readonly string[],
 			alias: string | null,
 			glob: boolean,
 		): void => {
-			out.uses.push({
+			into.push({
 				modPath: context.modPath,
 				path,
 				alias,
 				glob,
 				exported,
+				visibility,
 				node,
 			});
 		};
@@ -481,14 +490,30 @@ export function collectDeclarations(
 			path: textOf(name) === "self" ? ["crate"] : ["", nameOf(name)],
 			alias: alias ? nameOf(alias) : null,
 			glob: false,
-			exported: visibilityOf(node).exported,
+			...visibilityOf(node),
 			node,
 		});
+	}
+
+	/** The `use` lines that no item walk reaches, because they stand in a block. */
+	function blockUses(): void {
+		for (const node of tree.rootNode.descendantsOfType("use_declaration")) {
+			if (!node) continue;
+			const modPath: string[] = [];
+			let inBlock = false;
+			for (let up = node.parent; up; up = up.parent) {
+				if (up.type === "block") inBlock = true;
+				const name = up.type === "mod_item" && up.childForFieldName("name");
+				if (name) modPath.unshift(nameOf(name));
+			}
+			if (inBlock) use(node, { modPath }, out.localUses);
+		}
 	}
 
 	const root = tree.rootNode;
 	if (root.type === "ERROR") recovered(root, { modPath: [] });
 	else items(root, { modPath: [] });
+	blockUses();
 
 	// A type may be declared after its `impl`.
 	for (const { decl, type } of implMembers) {

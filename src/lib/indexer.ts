@@ -8,6 +8,8 @@ import {
 	writeCache,
 } from "./cache-store.js";
 import {
+	analyzeRustRepo,
+	CARGO_FILES,
 	extractCallGraph,
 	extractCallGraphRaw,
 	resolveCallSites,
@@ -25,11 +27,13 @@ import { SCHEMA_VERSION, IndexError, RepoIdentityError } from "./models.js";
 import type {
 	CallEdge,
 	ImportEdge,
+	ModuleCall,
 	ReexportRow,
 	RefEdge,
 	RepoCache,
 	RepoIdentity,
 	SymbolNode,
+	TraitImplRow,
 } from "./models.js";
 import { resolveRepoIdentity } from "./repo-identity.js";
 import { resolveRefs } from "./symbol-resolver.js";
@@ -81,6 +85,9 @@ export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 			symbols,
 			refs,
 			reexports,
+			imports: rustImports,
+			traitImpls,
+			moduleCalls,
 		} = await extractCallGraph(identity.worktreePath, filePaths, contentMap);
 
 		return {
@@ -96,12 +103,13 @@ export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 			entryFiles,
 			files,
 			docs,
-			imports,
+			imports: imports.concat(rustImports),
 			calls,
 			functions: functionNodes,
 			symbols,
 			refs,
 			reexports,
+			...rustOnlyRows(traitImpls, moduleCalls),
 		};
 	} catch (err) {
 		if (err instanceof RepoIdentityError) throw err;
@@ -163,11 +171,29 @@ export async function buildIncrementalIndex(
 	);
 	const allFilePaths = files.map((f) => f.path);
 
+	// Rust rows come from one analysis of the whole repo, so they are replaced together or not at all.
+	const rustTouched = [...touchedSet].some(isRustInput);
+	const rust = rustTouched
+		? analyzeRustRepo(identity.worktreePath, allFilePaths)
+		: {
+				symbols: (existingCache.symbols ?? []).filter((s) => isRust(s.file)),
+				calls: (existingCache.calls ?? []).filter((e) =>
+					isRust(fileOfKey(e.from)),
+				),
+				refs: (existingCache.refs ?? []).filter((r) => isRust(r.file)),
+				imports: existingCache.imports.filter((e) => isRust(e.from)),
+				traitImpls: existingCache.traitImpls ?? [],
+				moduleCalls: existingCache.moduleCalls ?? [],
+			};
+
 	// --- imports[] ---
-	const keptImports = existingCache.imports.filter(
+	const existingImports = existingCache.imports.filter((e) => !isRust(e.from));
+	const keptImports = existingImports.filter(
 		(e) => !changedSet.has(e.from) && !removedSet.has(e.from),
 	);
-	const changedAdapterFiles = diff.changed.filter(isAdapterExt);
+	const changedAdapterFiles = diff.changed.filter(
+		(f) => isAdapterExt(f) && !isRust(f),
+	);
 	const newImports = await extractImports(
 		identity.worktreePath,
 		changedAdapterFiles,
@@ -192,14 +218,21 @@ export async function buildIncrementalIndex(
 		: existingCache.docs;
 
 	// --- calls, functions, symbols, refs, reexports ---
-	const existingCalls = existingCache.calls ?? [];
-	const existingSymbols = existingCache.symbols ?? [];
-	const existingRefs = existingCache.refs ?? [];
+	// The other languages are resolved without the Rust rows, as in a full index.
+	const existingCalls = (existingCache.calls ?? []).filter(
+		(e) => !isRust(fileOfKey(e.from)),
+	);
+	const existingSymbols = (existingCache.symbols ?? []).filter(
+		(s) => !isRust(s.file),
+	);
+	const existingRefs = (existingCache.refs ?? []).filter(
+		(r) => !isRust(r.file),
+	);
 	const existingReexports = existingCache.reexports ?? [];
 
 	// Keep rows for files outside the affected set.
 	const affected = computeAffectedFiles(
-		existingCache.imports,
+		existingImports,
 		touchedSet,
 		existingReexports,
 	);
@@ -271,14 +304,29 @@ export async function buildIncrementalIndex(
 		entryFiles,
 		files,
 		docs,
-		imports,
-		calls,
-		functions: functionNodes,
-		symbols,
-		refs,
+		imports: imports.concat(rust.imports),
+		calls: calls.concat(rust.calls),
+		functions: functionNodes.concat(functionsFromSymbols(rust.symbols)),
+		symbols: symbols.concat(rust.symbols),
+		refs: refs.concat(rust.refs),
 		reexports,
+		...rustOnlyRows(rust.traitImpls, rust.moduleCalls),
 	};
 }
+
+/** Rows that only Rust has; a cache without any leaves the fields out, as a cache read back from disk does. */
+const rustOnlyRows = (
+	traitImpls: TraitImplRow[],
+	moduleCalls: ModuleCall[],
+): Pick<RepoCache, "traitImpls" | "moduleCalls"> => ({
+	...(traitImpls.length > 0 ? { traitImpls } : {}),
+	...(moduleCalls.length > 0 ? { moduleCalls } : {}),
+});
+
+const isRust = (file: string): boolean => file.endsWith(".rs");
+
+const isRustInput = (file: string): boolean =>
+	isRust(file) || CARGO_FILES.has(path.basename(file));
 
 function fileOfKey(key: string): string {
 	return key.slice(0, key.indexOf("::"));

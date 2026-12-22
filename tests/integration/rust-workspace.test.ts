@@ -1,0 +1,264 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { diffChangedFiles } from "../../src/lib/diff-files.js";
+import { buildIncrementalIndex, buildIndex } from "../../src/lib/indexer.js";
+import type { RepoCache } from "../../src/lib/models.js";
+import { resolveRepoIdentity } from "../../src/lib/repo-identity.js";
+import { suggestRepo } from "../../src/lib/suggest.js";
+import { initRepo, makeTempRoot } from "../helpers/git-repos.js";
+import { indexFixture } from "../helpers/index-fixture.js";
+
+const FIXTURE = new URL("../fixtures/rust-workspace", import.meta.url);
+
+let root: string;
+let dir: string;
+let cache: RepoCache;
+
+beforeAll(async () => {
+	root = makeTempRoot("rws-");
+	({ dir, cache } = await indexFixture("rust-workspace", root));
+});
+afterAll(() => {
+	if (root) fs.rmSync(root, { recursive: true, force: true });
+});
+
+const edges = (): string[] =>
+	cache.imports
+		.map((e) => `${e.from} -> ${e.to}`.replaceAll("crates/", ""))
+		.sort();
+
+it("writes exactly the expected import edges", () => {
+	expect(edges()).toEqual(
+		[
+			"app/src/main.rs -> core/src/lib.rs",
+			"app/src/main.rs -> util/src/lib.rs",
+			"app/tests/one.rs -> app/tests/common/mod.rs",
+			"app/tests/two.rs -> app/tests/common/mod.rs",
+			...[
+				"busy.rs",
+				"kinds.rs",
+				"macros.rs",
+				"odd/place.rs",
+				"outcomes.rs",
+				"refresh/mod.rs",
+				"shared.rs",
+				"store/mod.rs",
+				"walk.rs",
+			].map((f) => `core/src/lib.rs -> core/src/${f}`),
+			"core/src/macros.rs -> core/src/store/mod.rs",
+			"core/src/outcomes.rs -> core/src/kinds.rs",
+			"core/src/outcomes.rs -> core/src/store/mod.rs",
+			"core/src/refresh/caller.rs -> core/src/refresh/hub.rs",
+			"core/src/refresh/maker.rs -> core/src/refresh/hub.rs",
+			"core/src/refresh/maker.rs -> core/src/refresh/sides.rs",
+			...["caller", "hub", "maker", "sides"].map(
+				(f) => `core/src/refresh/mod.rs -> core/src/refresh/${f}.rs`,
+			),
+			"core/src/store/disk.rs -> core/src/store/mod.rs",
+			"core/src/store/mod.rs -> core/src/store/disk.rs",
+		].sort(),
+	);
+});
+
+it("suggest_files finds a Rust function by name", async () => {
+	const { results } = await suggestRepo(dir, "fix moved_fn");
+	const hit = results.find((r) => r.path === "crates/core/src/odd/place.rs");
+	expect(hit?.reason).toContain("fn:moved_fn");
+});
+
+it("never runs a Rust tool and writes nothing into the repo", async () => {
+	const bin = path.join(root, "bin");
+	const marker = path.join(root, "ran");
+	fs.mkdirSync(bin);
+	for (const tool of ["cargo", "rustc", "rust-analyzer"]) {
+		fs.writeFileSync(
+			path.join(bin, tool),
+			`#!/bin/sh\necho ${tool} >> "${marker}"\nexit 1\n`,
+			{ mode: 0o755 },
+		);
+	}
+	vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+	try {
+		const status = () =>
+			execFileSync("git", ["-C", dir, "status", "--porcelain", "--ignored"], {
+				encoding: "utf8",
+			});
+		const before = status();
+		await buildIndex(resolveRepoIdentity(dir));
+		expect(fs.existsSync(marker)).toBe(false);
+		expect(status()).toBe(before);
+	} finally {
+		vi.unstubAllEnvs();
+	}
+});
+
+const ROW_LISTS = [
+	"files",
+	"imports",
+	"calls",
+	"functions",
+	"symbols",
+	"refs",
+	"reexports",
+	"traitImpls",
+	"moduleCalls",
+] as const;
+
+function sortedRows(c: RepoCache): Record<string, string[]> {
+	return Object.fromEntries(
+		ROW_LISTS.map((list) => [
+			list,
+			(c[list] ?? []).map((row) => JSON.stringify(row)).sort(),
+		]),
+	);
+}
+
+let copies = 0;
+
+/** A committed copy of the fixture, with a spare crate folder that has no manifest yet. */
+function freshCopy(extra: Record<string, string> = {}): string {
+	const copy = path.join(root, `c${copies++}`);
+	fs.cpSync(FIXTURE, copy, { recursive: true });
+	return initRepo(copy, {
+		"crates/extra/src/lib.rs": "pub mod more;\npub fn extra() {}\n",
+		"crates/extra/src/more.rs": "use crate::extra;\n",
+		...extra,
+	});
+}
+
+function write(repo: string, file: string, body: string): void {
+	fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+	fs.writeFileSync(path.join(repo, file), body);
+}
+
+function edit(repo: string, file: string, from: string, to: string): void {
+	const before = fs.readFileSync(path.join(repo, file), "utf8");
+	expect(before).toContain(from);
+	write(repo, file, before.replace(from, to));
+}
+
+/** Indexes, applies `change`, and returns the old rows, the incremental ones and those of a full build. */
+async function refresh(
+	change: (repo: string) => void,
+	extra: Record<string, string> = {},
+) {
+	const repo = freshCopy(extra);
+	const identity = resolveRepoIdentity(repo);
+	const before = await buildIndex(identity);
+	change(repo);
+	const diff = await diffChangedFiles(identity, before, {
+		forceHashCompare: true,
+	});
+	const next = await buildIncrementalIndex(identity, before, diff, true);
+	const full = await buildIndex(identity);
+	return { before, next, full };
+}
+
+const rustRows = (c: RepoCache) => ({
+	imports: c.imports.filter((e) => e.from.endsWith(".rs")),
+	symbols: c.symbols.filter((s) => s.file.endsWith(".rs")),
+});
+
+it.each<[string, (repo: string) => void, boolean]>([
+	[
+		".rs changed",
+		(repo) =>
+			edit(
+				repo,
+				"crates/core/src/refresh/caller.rs",
+				"use super::hub::Hub;",
+				"use super::sides::Left as Hub;",
+			),
+		true,
+	],
+	[
+		".rs added",
+		(repo) =>
+			write(repo, "crates/core/src/bin/tool.rs", "use core_lib::walk;\n"),
+		true,
+	],
+	[
+		".rs removed",
+		(repo) => fs.rmSync(path.join(repo, "crates/core/src/odd/place.rs")),
+		true,
+	],
+	[
+		"Cargo.toml changed",
+		(repo) =>
+			edit(
+				repo,
+				"crates/app/Cargo.toml",
+				'tools = { path = "../util", package = "util" }',
+				'util = { path = "../util" }',
+			),
+		true,
+	],
+	[
+		"Cargo.toml added",
+		(repo) =>
+			write(
+				repo,
+				"crates/extra/Cargo.toml",
+				'[package]\nname = "extra"\nversion = "0.1.0"\nedition = "2021"\n',
+			),
+		true,
+	],
+	[
+		"Cargo.toml removed",
+		(repo) => fs.rmSync(path.join(repo, "crates/util/Cargo.toml")),
+		true,
+	],
+	[
+		"Cargo.lock changed",
+		(repo) =>
+			edit(
+				repo,
+				"Cargo.lock",
+				"version = 4\n",
+				'version = 4\n\n[[package]]\nname = "anyhow"\nversion = "1.0.200"\n',
+			),
+		false,
+	],
+])(
+	"an incremental build equals a full one after each kind of change: %s",
+	async (_n, change, moves) => {
+		const { before, next, full } = await refresh(change);
+		expect(sortedRows(next)).toEqual(sortedRows(full));
+		if (moves) expect(rustRows(next)).not.toEqual(rustRows(before));
+	},
+);
+
+describe("refresh without Rust changes", () => {
+	it("keeps every Rust row and links no other language to Rust", async () => {
+		const { before, next, full } = await refresh((repo) =>
+			write(
+				repo,
+				"web/loose.ts",
+				"export function run() { moved_fn(); deep(); }\n",
+			),
+		);
+		expect(sortedRows(next)).toEqual(sortedRows(full));
+		expect(rustRows(next)).toEqual(rustRows(before));
+		expect(next.calls.filter((c) => c.from.startsWith("web/loose.ts"))).toEqual(
+			[
+				expect.objectContaining({ to: "::moved_fn" }),
+				expect.objectContaining({ to: "::deep" }),
+			],
+		);
+	});
+
+	it("leaves no Rust row when the last .rs file goes", async () => {
+		const { next, full } = await refresh((repo) => {
+			for (const file of fs.readdirSync(repo, {
+				recursive: true,
+				encoding: "utf8",
+			}))
+				if (file.endsWith(".rs")) fs.rmSync(path.join(repo, file));
+		});
+		expect(sortedRows(next)).toEqual(sortedRows(full));
+		expect(rustRows(next)).toEqual({ imports: [], symbols: [] });
+		expect(next.functions.some((f) => f.file.endsWith(".rs"))).toBe(false);
+	});
+});

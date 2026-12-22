@@ -324,10 +324,13 @@ export async function extractCallGraphRaw(
 	};
 }
 
-const CARGO_FILES = new Set(["Cargo.toml", "Cargo.lock"]);
+export const CARGO_FILES: ReadonlySet<string> = new Set([
+	"Cargo.toml",
+	"Cargo.lock",
+]);
 
-/** Rust resolves names across the whole repo, so its files are analyzed together. */
-function analyzeRustRepo(
+/** Rust resolves names across the whole repo, so its files are analyzed together. Needs the adapters loaded. */
+export function analyzeRustRepo(
 	worktreePath: string,
 	filePaths: string[],
 	contentMap?: Map<string, string>,

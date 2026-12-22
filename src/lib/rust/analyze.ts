@@ -1,7 +1,9 @@
 import type { Parser, Tree } from "web-tree-sitter";
 import type { RepoAnalysis } from "../lang-adapter.js";
+import { readCrates } from "./cargo.js";
 import { collectDeclarations, type FileDecls } from "./declarations.js";
 import { lexRust, repoMacroNames, type Token } from "./lexer.js";
+import { buildModules, importEdges, setContainers } from "./modules.js";
 import { maskRust } from "./source.js";
 
 /** `contents` holds the `.rs`, `Cargo.toml` and `Cargo.lock` files of one repo, by repo-relative path. */
@@ -36,11 +38,16 @@ export function analyzeRust(
 				continue;
 			}
 		}
+		const graph = buildModules(
+			readCrates(contents, new Set(contents.keys())),
+			new Map(files.map((f) => [f.file, f])),
+		);
+		setContainers(graph);
 		return {
 			symbols: files.flatMap((f) => f.decls.map((decl) => decl.symbol)),
 			calls: [],
 			refs: [],
-			imports: [],
+			imports: importEdges(graph),
 			traitImpls: [],
 			moduleCalls: [],
 		};

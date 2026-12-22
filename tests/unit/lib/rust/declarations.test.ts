@@ -371,7 +371,7 @@ describe("Rust declarations", () => {
 		const { mods } = declarations(
 			'mod a;\n#[path = "odd/q.rs"]\n/// doc\nmod b;\nmod c { mod r#type; }\nfn f() { mod d; }',
 		);
-		expect(mods).toEqual([
+		expect(mods).toMatchObject([
 			{ modPath: [], name: "a", pathAttribute: null },
 			{ modPath: [], name: "b", pathAttribute: "odd/q.rs" },
 			{ modPath: ["c"], name: "type", pathAttribute: null },

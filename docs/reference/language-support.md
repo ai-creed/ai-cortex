@@ -12,6 +12,7 @@ ai-cortex can index any git repository at the file level, but parser-backed stru
 | Python | `.py` | imports, functions, class methods, partial call graph |
 | C | `.c` | functions, call graph |
 | C++ | `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h++`, `.h` | functions, call graph |
+| Rust | `.rs` | imports, functions, methods and types; no call graph yet |
 | Other languages | any indexed file | file discovery only |
 
 File discovery can still return unsupported-language files by path and content signals. Call graph and blast-radius analysis depend on parser-backed language adapters.
@@ -127,7 +128,6 @@ They do not produce parser-backed functions, imports, or call graph edges.
 Examples:
 
 - Go indexes as files, but no Go call graph is produced.
-- Rust indexes as files, but no Rust call graph is produced.
 
 ## Blast Radius Confidence
 

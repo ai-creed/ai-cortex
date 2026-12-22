@@ -1,0 +1,730 @@
+import { createRequire } from "node:module";
+import { Language, Parser } from "web-tree-sitter";
+import { beforeAll, describe, expect, it } from "vitest";
+import { readCrates } from "../../../../src/lib/rust/cargo.js";
+import {
+	collectDeclarations,
+	type Decl,
+	type FileDecls,
+	type UseDecl,
+} from "../../../../src/lib/rust/declarations.js";
+import {
+	buildModules,
+	canSee,
+	importEdges,
+	outsideImports,
+	PRELUDE_TRAITS,
+	type Resolution,
+	resolvePath,
+	type Scope,
+	setContainers,
+	traitScope,
+} from "../../../../src/lib/rust/modules.js";
+
+let parser: Parser;
+beforeAll(async () => {
+	await Parser.init();
+	const require = createRequire(import.meta.url);
+	parser = new Parser();
+	parser.setLanguage(
+		await Language.load(
+			require.resolve("tree-sitter-rust/tree-sitter-rust.wasm"),
+		),
+	);
+});
+
+type Files = Record<string, string>;
+
+const pkg = (name: string, rest = ""): string =>
+	`[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n${rest}`;
+
+function build(input: Files) {
+	const hasManifest = Object.keys(input).some((f) => f.endsWith("Cargo.toml"));
+	const contents = new Map(
+		Object.entries(
+			hasManifest ? input : { "Cargo.toml": pkg("fixture"), ...input },
+		),
+	);
+	const files = new Map<string, FileDecls>();
+	for (const [file, source] of contents) {
+		if (file.endsWith(".rs"))
+			files.set(file, collectDeclarations(file, source, parser.parse(source)!));
+	}
+	const graph = buildModules(
+		readCrates(contents, new Set(contents.keys())),
+		files,
+	);
+	return { graph, files };
+}
+
+const scopeOf = (
+	file: string,
+	modPath = "",
+	locals: readonly UseDecl[] = [],
+): Scope => ({
+	file,
+	modPath: modPath ? modPath.split(".") : [],
+	locals,
+});
+
+function print(resolution: Resolution): string {
+	if (resolution.kind === "module") return resolution.file;
+	if (resolution.kind !== "decls") return resolution.kind;
+	const keys = new Set(resolution.decls.map((decl) => decl.key));
+	return keys.size === 1 ? [...keys][0] : "ambiguous";
+}
+
+/** What `path` means in module `modPath` of `file`. */
+function at(
+	input: Files,
+	file: string,
+	path: string,
+	modPath = "",
+	ns: "type" | "value" = "value",
+): string {
+	const { graph } = build(input);
+	return print(
+		resolvePath(graph, scopeOf(file, modPath), path.split("::"), ns),
+	);
+}
+
+/** The full path of an outside resolution, or what `print` gives. */
+function full(input: Files, file: string, path: string, modPath = ""): string {
+	const { graph } = build(input);
+	const found = resolvePath(
+		graph,
+		scopeOf(file, modPath),
+		path.split("::"),
+		"type",
+	);
+	return found.kind === "outside" ? found.path.join("::") : print(found);
+}
+
+it.each([
+	["plain", "src/a.rs", "mod a;"],
+	["mod.rs", "src/a/mod.rs", "mod a;"],
+	["path", "src/odd/x.rs", '#[path = "odd/x.rs"] mod a;'],
+])("follows mod declarations: %s", (_n, file, decl) => {
+	expect(
+		at({ "src/lib.rs": decl, [file]: "pub fn f() {}" }, "src/lib.rs", "a::f"),
+	).toBe(`${file}::f`);
+});
+
+it("resolves each kind of path", () => {
+	const files: Files = {
+		"Cargo.toml": pkg("app", '[dependencies]\ncore_lib = { path = "core" }\n'),
+		"core/Cargo.toml": pkg("core_lib"),
+		"core/src/lib.rs": "pub fn f() {}",
+		"src/lib.rs": "mod a; pub fn top() {} pub fn imported() {}",
+		"src/a/mod.rs": "pub mod b; pub fn side() {}",
+		"src/a/b.rs": `use crate::imported; use crate::imported as y; use crate::a::{self, side};
+			pub fn here() {}`,
+	};
+	const from = (path: string) => at(files, "src/a/b.rs", path);
+	expect(from("crate::top")).toBe("src/lib.rs::top");
+	expect(from("self::here")).toBe("src/a/b.rs::here");
+	expect(from("super::side")).toBe("src/a/mod.rs::side");
+	expect(from("super::super::top")).toBe("src/lib.rs::top");
+	expect(from("core_lib::f")).toBe("core/src/lib.rs::f");
+	expect(from("imported")).toBe("src/lib.rs::imported");
+	expect(from("y")).toBe("src/lib.rs::imported");
+	expect(from("a::side")).toBe("src/a/mod.rs::side");
+	expect(from("side")).toBe("src/a/mod.rs::side");
+	expect(from("::core_lib::f")).toBe("core/src/lib.rs::f");
+	expect(from("std::mem::drop")).toBe("outside");
+	expect(from("serde::x")).toBe("outside");
+	expect(from("drop")).toBe("outside");
+	expect(from("super::super::super::top")).toBe("unknown");
+	expect(from("Self::here")).toBe("unknown");
+	expect(from("T::make")).toBe("unknown");
+	expect(from("mystery")).toBe("unknown");
+	expect(from("crate::nope")).toBe("unknown");
+	const fromModRs = (path: string) => at(files, "src/a/mod.rs", path);
+	expect(fromModRs("super::top")).toBe("src/lib.rs::top");
+	expect(fromModRs("self::side")).toBe("src/a/mod.rs::side");
+	expect(fromModRs("b::here")).toBe("src/a/b.rs::here");
+});
+
+it("reads nested use lists", () => {
+	const files: Files = {
+		"src/lib.rs": `pub mod a {
+				pub mod b { pub fn c() {} }
+				pub trait D {}
+			}
+			mod user { use crate::a::{b::{self, c}, D as _}; }`,
+	};
+	expect(at(files, "src/lib.rs", "c", "user")).toBe("src/lib.rs::a.b.c");
+	expect(at(files, "src/lib.rs", "b::c", "user")).toBe("src/lib.rs::a.b.c");
+	expect(at(files, "src/lib.rs", "D", "user", "type")).toBe("unknown");
+	const { graph, files: parsed } = build(files);
+	const decl = parsed.get("src/lib.rs")!.decls.find((d) => d.name === "D")!;
+	expect(traitScope(graph, scopeOf("src/lib.rs", "user"), { decl })).toBe("in");
+});
+
+it("resolves super from an inline module", () => {
+	const files: Files = {
+		"src/lib.rs": "mod a;",
+		"src/a.rs": "pub fn f() {} mod m { fn t() { super::f() } }",
+	};
+	expect(at(files, "src/a.rs", "super::f", "m")).toBe("src/a.rs::f");
+	expect(at(files, "src/a.rs", "self::f", "m")).toBe("unknown");
+});
+
+it("follows re-export chains and nested globs", () => {
+	const files: Files = {
+		"src/lib.rs": `mod store;
+			mod chain { pub use self::middle::deep; pub mod middle { pub use crate::store::deep; } }
+			pub use chain::deep as surfaced;
+			mod prelude { pub use crate::inner::*; }
+			mod inner { pub fn f() {} }
+			use prelude::*;`,
+		"src/store.rs": "pub fn deep() {}",
+	};
+	expect(at(files, "src/lib.rs", "surfaced")).toBe("src/store.rs::deep");
+	expect(at(files, "src/lib.rs", "f")).toBe("src/lib.rs::inner.f");
+	expect(at(files, "src/lib.rs", "crate::prelude::f")).toBe(
+		"src/lib.rs::inner.f",
+	);
+});
+
+it("stops on a cycle", () => {
+	const files: Files = {
+		"src/lib.rs": "mod a; mod b;",
+		"src/a.rs": "pub use crate::b::*; pub use crate::b::gone as other;",
+		"src/b.rs": "pub use crate::a::*; pub use crate::a::other as gone;",
+	};
+	expect(at(files, "src/lib.rs", "a::nope")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "a::other")).toBe("unknown");
+});
+
+it("follows a long chain of globs that branch", () => {
+	const files: Files = { "src/lib.rs": "pub mod end { pub fn f() {} }" };
+	let source = "";
+	for (let n = 0; n < 40; n++) {
+		const next = n === 39 ? "end" : `l${n + 1}`;
+		const other = n === 39 ? "end" : `r${n + 1}`;
+		for (const side of ["l", "r"])
+			source += `pub mod ${side}${n} { pub use crate::${next}::*; pub use crate::${other}::*; }\n`;
+	}
+	files["src/lib.rs"] += source;
+	expect(at(files, "src/lib.rs", "l0::f")).toBe("src/lib.rs::end.f");
+});
+
+it("lets an item win over a glob", () => {
+	const files: Files = {
+		"src/lib.rs": `mod other { pub fn f() {} pub fn g() {} }
+			use other::*; use crate::more::f as g; mod more { pub fn f() {} }
+			fn f() {}`,
+	};
+	expect(at(files, "src/lib.rs", "f")).toBe("src/lib.rs::f");
+	expect(at(files, "src/lib.rs", "g")).toBe("src/lib.rs::more.f");
+});
+
+it("keeps two globs apart only when their targets differ", () => {
+	const files: Files = {
+		"src/lib.rs": `mod a { pub fn f() {} pub use crate::c::g; }
+			mod b { pub fn f() {} pub use crate::c::g; }
+			mod c { pub fn g() {} }
+			use a::*; use b::*;`,
+	};
+	expect(at(files, "src/lib.rs", "f")).toBe("ambiguous");
+	expect(at(files, "src/lib.rs", "g")).toBe("src/lib.rs::c.g");
+});
+
+it("brings through a glob only what the importing module may see", () => {
+	const files: Files = {
+		"src/lib.rs": `mod a { fn hidden() {} pub(crate) fn shown() {} pub(super) fn up() {}
+				use crate::c::g; pub mod inner { use super::*; } }
+			mod c { pub fn g() {} }
+			use a::*;`,
+	};
+	expect(at(files, "src/lib.rs", "shown")).toBe("src/lib.rs::a.shown");
+	expect(at(files, "src/lib.rs", "up")).toBe("src/lib.rs::a.up");
+	expect(at(files, "src/lib.rs", "hidden")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "g")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "hidden", "a.inner")).toBe(
+		"src/lib.rs::a.hidden",
+	);
+	expect(at(files, "src/lib.rs", "g", "a.inner")).toBe("src/lib.rs::c.g");
+});
+
+it("re-exports a whole module and crate-wide names", () => {
+	const files: Files = {
+		"src/lib.rs": `mod inner { pub fn f() {} }
+			pub use inner as outer;
+			pub(crate) use inner::f as wide;
+			mod user {}`,
+	};
+	expect(at(files, "src/lib.rs", "outer::f")).toBe("src/lib.rs::inner.f");
+	expect(at(files, "src/lib.rs", "crate::wide", "user")).toBe(
+		"src/lib.rs::inner.f",
+	);
+});
+
+it("follows extern crate, also as a crate-wide name", () => {
+	const files: Files = {
+		"Cargo.toml": pkg("app", '[dependencies]\ndep = { path = "dep" }\n'),
+		"dep/Cargo.toml": pkg("dep"),
+		"dep/src/lib.rs": "pub fn f() {}",
+		"src/lib.rs":
+			"extern crate dep as other; extern crate self as me; mod m; pub fn top() {}",
+		"src/m.rs": "",
+	};
+	expect(at(files, "src/m.rs", "other::f")).toBe("dep/src/lib.rs::f");
+	expect(at(files, "src/m.rs", "::dep::f")).toBe("dep/src/lib.rs::f");
+	expect(at(files, "src/lib.rs", "me::top")).toBe("src/lib.rs::top");
+});
+
+it("reads edition 2015 use paths from the crate root", () => {
+	const files: Files = {
+		"Cargo.toml": '[package]\nname = "old"\nversion = "0.1.0"\n',
+		"src/lib.rs": "pub mod a { pub fn f() {} } pub mod b { use a::f; }",
+	};
+	expect(at(files, "src/lib.rs", "f", "b")).toBe("src/lib.rs::a.f");
+	expect(at(files, "src/lib.rs", "::a::f", "b")).toBe("src/lib.rs::a.f");
+});
+
+it("lets a local module hide a std name", () => {
+	const files: Files = {
+		"src/lib.rs": "mod core { pub fn f() {} } mod std {}",
+	};
+	expect(at(files, "src/lib.rs", "core::f")).toBe("src/lib.rs::core.f");
+	expect(at(files, "src/lib.rs", "std::mem::drop")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "::core::mem::drop")).toBe("outside");
+});
+
+it.each([
+	["a plain file", "src/a.rs", "src/a/inner/x.rs"],
+	["a mod.rs", "src/a/mod.rs", "src/a/inner/x.rs"],
+])("follows #[path] inside an inline module of %s", (_n, file, target) => {
+	const files: Files = {
+		"src/lib.rs": "mod a;",
+		[file]: 'pub mod inner { #[path = "x.rs"] pub mod y; }',
+		[target]: "pub fn f() {}",
+	};
+	expect(at(files, "src/lib.rs", "a::inner::y::f")).toBe(`${target}::f`);
+});
+
+it.each([
+	[
+		"#[path] of a plain file",
+		"src/a.rs",
+		'#[path = "x.rs"] pub mod y;',
+		"src/x.rs",
+	],
+	["mod of a plain file", "src/a.rs", "pub mod y;", "src/a/y.rs"],
+	["mod of a mod.rs", "src/a/mod.rs", "pub mod y;", "src/a/y.rs"],
+	[
+		"#[path] on an inline module",
+		"src/a.rs",
+		'#[path = "d"] pub mod m { pub mod y; }',
+		"src/d/y.rs",
+	],
+])("finds the file of a nested module: %s", (_n, file, decl, target) => {
+	const path = decl.includes("mod m") ? "a::m::y::f" : "a::y::f";
+	expect(
+		at(
+			{ "src/lib.rs": "mod a;", [file]: decl, [target]: "pub fn f() {}" },
+			"src/lib.rs",
+			path,
+		),
+	).toBe(`${target}::f`);
+});
+
+it("reads both modules that cfg chooses between", () => {
+	const files: Files = {
+		"src/lib.rs": `#[cfg(windows)] #[path = "w.rs"] mod imp;
+			#[cfg(unix)] #[path = "u.rs"] mod imp;
+			#[cfg_attr(windows, path = "v.rs")] mod other;`,
+		"src/w.rs": "pub fn f() {} pub fn only() {}",
+		"src/u.rs": "pub fn f() {}",
+		"src/v.rs": "pub fn g() {} pub fn v() {}",
+		"src/other.rs": "pub fn g() {}",
+	};
+	expect(at(files, "src/lib.rs", "imp::f")).toBe("ambiguous");
+	expect(at(files, "src/lib.rs", "imp::only")).toBe("src/w.rs::only");
+	expect(at(files, "src/lib.rs", "other::g")).toBe("ambiguous");
+	expect(at(files, "src/lib.rs", "other::v")).toBe("src/v.rs::v");
+});
+
+it("adds what a glob brings to an import under cfg", () => {
+	const files: Files = {
+		"src/lib.rs": `mod a { pub fn f() {} } mod b { pub fn f() {} }
+			#[cfg(test)] use a::f; use b::*;
+			#[cfg(test)] mod tests { use crate::a::f; use crate::b::*; }`,
+	};
+	expect(at(files, "src/lib.rs", "f")).toBe("ambiguous");
+	expect(at(files, "src/lib.rs", "f", "tests")).toBe("src/lib.rs::a.f");
+});
+
+it("reads a file that a crate reaches twice and a file that declares itself", () => {
+	const files: Files = {
+		"src/lib.rs":
+			'mod a; #[path = "a.rs"] mod b; #[path = "lib.rs"] mod again;',
+		"src/a.rs": "pub fn f() {}",
+	};
+	expect(at(files, "src/a.rs", "self::f")).toBe("src/a.rs::f");
+	expect(at(files, "src/lib.rs", "b::f")).toBe("src/a.rs::f");
+});
+
+it("resolves enum variants and associated functions", () => {
+	const files: Files = {
+		"src/lib.rs": `mod store; mod user {
+				use crate::store::Shape::*; use crate::store::Store as S; use crate::store::{self, Alias};
+			}`,
+		"src/store.rs": `pub enum Shape { Dot, Line(u8) }
+			pub struct Store; pub type Alias = Store;
+			pub struct Named { a: u8 }
+			impl Store { pub fn open() -> Self { Store } fn secret() {} pub const MAX: u8 = 1; }
+			pub trait Port { fn send(); }`,
+	};
+	const from = (path: string) => at(files, "src/lib.rs", path, "user");
+	expect(from("Dot")).toBe("src/store.rs::Shape.Dot");
+	expect(from("crate::store::Shape::Dot")).toBe("src/store.rs::Shape.Dot");
+	expect(from("S::open")).toBe("src/store.rs::Store.open");
+	expect(from("Alias::open")).toBe("src/store.rs::Store.open");
+	expect(from("store::Store::open")).toBe("src/store.rs::Store.open");
+	expect(from("store::Store::MAX")).toBe("src/store.rs::Store.MAX");
+	expect(from("store::Store::secret")).toBe("unknown");
+	expect(from("store::Store::nope")).toBe("unknown");
+	expect(from("store::Port::send")).toBe("src/store.rs::Port.send");
+	expect(from("store::Store")).toBe("src/store.rs::Store");
+	expect(from("store::Named")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "store::Named", "user", "type")).toBe(
+		"src/store.rs::Named",
+	);
+});
+
+it("stops on aliases that stand for each other", () => {
+	const files: Files = {
+		"src/lib.rs":
+			"type A = B::C; type B = A::D; type E = E; type F = F::G; impl A { fn f() {} }",
+	};
+	expect(at(files, "src/lib.rs", "A::f")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "E::f")).toBe("unknown");
+	expect(at(files, "src/lib.rs", "F::f")).toBe("unknown");
+});
+
+it("brings only the variants through a glob of an enum", () => {
+	const files: Files = {
+		"src/lib.rs": `mod a { pub enum Shape { Dot } impl Shape { pub fn helper() {} } }
+			use a::Shape::*;
+			fn t() { use crate::a::Shape::*; }`,
+	};
+	expect(at(files, "src/lib.rs", "Dot")).toBe("src/lib.rs::a.Shape.Dot");
+	expect(at(files, "src/lib.rs", "helper")).toBe("unknown");
+	const { graph, files: parsed } = build(files);
+	const scope = scopeOf("src/lib.rs", "", parsed.get("src/lib.rs")!.localUses);
+	expect(print(resolvePath(graph, scope, ["helper"], "value"))).toBe("unknown");
+});
+
+it("keeps the type and the value namespace apart", () => {
+	const files: Files = {
+		"src/lib.rs": `mod a { pub struct thing {} } mod b { pub fn thing() {} }
+			use a::*; use b::*; macro_rules! mac { () => {} }`,
+	};
+	expect(at(files, "src/lib.rs", "thing")).toBe("src/lib.rs::b.thing");
+	expect(at(files, "src/lib.rs", "thing", "", "type")).toBe(
+		"src/lib.rs::a.thing",
+	);
+	expect(at(files, "src/lib.rs", "mac")).toBe("unknown");
+});
+
+it("reads the imports of a function body before the module's", () => {
+	const source = `mod a { pub fn f() {} } mod b { pub fn f() {} pub fn g() {} }
+		use a::f;
+		fn t() { use b::f; use b::*; f(); g(); }`;
+	const { graph, files } = build({ "src/lib.rs": source });
+	const locals = files.get("src/lib.rs")!.localUses;
+	const from = (name: string) =>
+		print(
+			resolvePath(graph, scopeOf("src/lib.rs", "", locals), [name], "value"),
+		);
+	expect(from("f")).toBe("src/lib.rs::b.f");
+	expect(from("g")).toBe("src/lib.rs::b.g");
+});
+
+it.each([
+	["a glob that does not resolve", "use crate::nope::*;"],
+	["an import that does not resolve", "use crate::nope as serde;"],
+	["a macro that may define items", "make_items!();"],
+])("says unknown, not outside, after %s", (_n, source) => {
+	expect(at({ "src/lib.rs": source }, "src/lib.rs", "serde::x")).toBe(
+		"unknown",
+	);
+});
+
+it("gives the full path of what leaves the repo", () => {
+	const files: Files = {
+		"Cargo.toml": pkg(
+			"app",
+			'[dependencies]\nrenamed = { package = "real-name", version = "1" }\n',
+		),
+		"src/lib.rs":
+			"mod a { pub use std::fmt; pub use dep::prelude::*; } use a::fmt as f; use renamed::Thing;",
+	};
+	expect(full(files, "src/lib.rs", "f::Display")).toBe("std::fmt::Display");
+	expect(full(files, "src/lib.rs", "a::Bar")).toBe("dep::prelude::Bar");
+	expect(full(files, "src/lib.rs", "Thing")).toBe("real_name::Thing");
+	expect(full(files, "src/lib.rs", "Vec")).toBe("std::vec::Vec");
+});
+
+it("says unknown for a declared crate that has no usable root", () => {
+	const files: Files = {
+		"Cargo.toml": pkg("app", '[dependencies]\ngone = { path = "gone" }\n'),
+		"gone/Cargo.toml": pkg("gone"),
+		"src/lib.rs": "",
+	};
+	expect(at(files, "src/lib.rs", "gone::f")).toBe("unknown");
+});
+
+const LOUD_FILES = (scope: string, edition: string): Files => ({
+	"Cargo.toml": pkg("app", '[dependencies]\ndep = "1"\n').replace(
+		"2021",
+		edition,
+	),
+	"src/lib.rs": `mod ext; ${scope}`,
+	"src/ext.rs": "pub trait Loud {}",
+});
+
+it.each([
+	["declared there", "trait Here {}", "Here", "in"],
+	["imported", "use crate::ext::Loud;", "crate::ext::Loud", "in"],
+	["imported as _", "use crate::ext::Loud as _;", "crate::ext::Loud", "in"],
+	["repo glob", "use crate::ext::*;", "crate::ext::Loud", "in"],
+	[
+		"parent's import, scope in mod tests",
+		"use crate::ext::Loud; mod tests { use super::*; }",
+		"crate::ext::Loud",
+		"in",
+	],
+	["not imported", "", "crate::ext::Loud", "out"],
+	[
+		"a glob from another crate cannot bring a repo trait",
+		"use dep::prelude::*;",
+		"crate::ext::Loud",
+		"out",
+	],
+	[
+		"an import that does not resolve",
+		"use crate::nope::Loud;",
+		"crate::ext::Loud",
+		"unknown",
+	],
+	["prelude", "", "std::clone::Clone", "in"],
+	["not in the prelude", "", "std::ops::DerefMut", "out"],
+	["later prelude, edition 2018", "", "std::convert::TryInto", "out", "2018"],
+	["later prelude, edition 2021", "", "std::future::IntoFuture", "out"],
+	["prelude of edition 2024", "", "std::future::IntoFuture", "in", "2024"],
+	["std import", "use core::ops::DerefMut;", "std::ops::DerefMut", "in"],
+	[
+		"the other trait with that name",
+		"use std::fmt::Write;",
+		"std::io::Write",
+		"out",
+	],
+	["std glob", "use std::io::prelude::*;", "std::io::Write", "unknown"],
+	[
+		"std trait after an outside glob",
+		"use dep::prelude::*;",
+		"std::io::Read",
+		"unknown",
+	],
+	["dependency's trait", "use dep::Bar;", "dep::Bar", "in"],
+	["same name, other path", "use dep::prelude::Bar;", "dep::Bar", "unknown"],
+])(
+	"knows whether a trait is in scope: %s",
+	(_n, scope, trait, want, edition = "2021") => {
+		const { graph, files } = build(LOUD_FILES(scope, edition));
+		const path = trait.split("::");
+		const decl = [...files.values()]
+			.flatMap((f) => f.decls)
+			.find((d) => d.kind === "interface" && d.name === path.at(-1));
+		const inTests = scope.includes("mod tests") ? "tests" : "";
+		expect(
+			traitScope(
+				graph,
+				scopeOf("src/lib.rs", inTests),
+				decl && path[0] !== "std" && path[0] !== "dep" ? { decl } : { path },
+			),
+		).toBe(want);
+	},
+);
+
+it.each([
+	["an import under cfg", "#[cfg(windows)] use crate::ext::Loud;", "unknown"],
+	[
+		"a glob that a local item shadows",
+		"use crate::ext::*; struct Loud;",
+		"out",
+	],
+])("is careful with a trait: %s", (_n, scope, want) => {
+	const { graph, files } = build(LOUD_FILES(scope, "2021"));
+	const decl = files.get("src/ext.rs")!.decls[0];
+	expect(traitScope(graph, scopeOf("src/lib.rs"), { decl })).toBe(want);
+});
+
+it("leaves ToString out of the prelude of a no_std crate", () => {
+	const { graph } = build({ "src/lib.rs": "#![no_std]\n" });
+	const trait = (path: string) =>
+		traitScope(graph, scopeOf("src/lib.rs"), { path: path.split("::") });
+	expect(trait("std::string::ToString")).toBe("out");
+	expect(trait("std::clone::Clone")).toBe("in");
+});
+
+it("lists the prelude traits by edition", () => {
+	const since = (edition: string) =>
+		[...PRELUDE_TRAITS].filter(([, e]) => e === edition).map(([n]) => n);
+	expect(since("2015")).toHaveLength(29);
+	expect(since("2021")).toEqual(["TryInto", "TryFrom", "FromIterator"]);
+	expect(since("2024")).toEqual(["Future", "IntoFuture"]);
+});
+
+it.each([
+	["pub", "pub", "crate", true],
+	["private, same module", "", "crate::a::b", true],
+	["private, inside it", "", "crate::a::b::c", true],
+	["private, parent", "", "crate::a", false],
+	["pub(super), parent", "pub(super)", "crate::a", true],
+	["pub(super), sibling of the parent", "pub(super)", "crate::x", false],
+	["pub(crate)", "pub(crate)", "crate::x", true],
+	["pub(crate), other crate", "pub(crate)", "src/main.rs", false],
+	["pub(in crate::a)", "pub(in crate::a)", "crate::a::y", true],
+])("knows who can see an item: %s", (_n, visibility, from, want) => {
+	const { graph, files } = build({
+		"src/lib.rs": `mod a { pub mod b { ${visibility} fn f() {} pub mod c {} } pub mod y {} } mod x {}`,
+		"src/main.rs": "",
+	});
+	const item = files.get("src/lib.rs")!.decls.find((d) => d.name === "f")!;
+	const scope = from.endsWith(".rs")
+		? scopeOf(from)
+		: scopeOf("src/lib.rs", from.split("::").slice(1).join("."));
+	expect(canSee(graph, scope, item)).toBe(want);
+});
+
+it("lists the imports that leave the repo", () => {
+	const { graph } = build({
+		"src/lib.rs": `mod all; use anyhow::Context; use crate::all::*; use crate::nope::X;
+			mod tests { use super::*; }`,
+		"src/all.rs": "pub use dep::prelude::*; pub use std::fmt::Write;",
+	});
+	expect(outsideImports(graph, scopeOf("src/lib.rs", "tests"))).toEqual([
+		{ path: ["anyhow", "Context"], glob: false },
+		{ path: ["dep", "prelude"], glob: true },
+		{ path: ["std", "fmt", "Write"], glob: false },
+		null,
+	]);
+});
+
+const edges = (input: Files): string[] =>
+	importEdges(build(input).graph)
+		.map((edge) => `${edge.from} -> ${edge.to}`)
+		.sort();
+
+it("points an import at the named module", () => {
+	expect(
+		edges({
+			"src/lib.rs": `pub mod store; mod user;
+				pub mod prelude { pub use crate::store::Store; }
+				use crate::prelude::Store;`,
+			"src/store/mod.rs": "pub struct Store;",
+			"src/user.rs": "use crate::prelude::Store;",
+		}),
+	).toEqual([
+		"src/lib.rs -> src/store/mod.rs",
+		"src/lib.rs -> src/user.rs",
+		"src/user.rs -> src/lib.rs",
+	]);
+});
+
+it("gives an edge for an import inside a function", () => {
+	expect(
+		edges({
+			"src/lib.rs": "mod a; mod b;",
+			"src/a.rs": "fn t() { use crate::b::f; }",
+			"src/b.rs": "pub fn f() {}",
+		}),
+	).toContain("src/a.rs -> src/b.rs");
+});
+
+const TWO_CRATES: Files = {
+	"a/Cargo.toml": pkg("a"),
+	"b/Cargo.toml": pkg("b"),
+	"a/src/lib.rs":
+		'#[path = "../../shared.rs"] mod shared; pub fn f() {} pub fn only() {}',
+	"b/src/lib.rs": '#[path = "../../shared.rs"] mod shared; pub fn f() {}',
+	"shared.rs": "",
+};
+
+it("treats two targets from two crates as ambiguous", () => {
+	expect(at(TWO_CRATES, "shared.rs", "crate::f")).toBe("ambiguous");
+});
+
+it("ignores a crate where the path fails", () => {
+	expect(at(TWO_CRATES, "shared.rs", "crate::only")).toBe("a/src/lib.rs::only");
+});
+
+it("knows only std, core and alloc from a file no crate reaches", () => {
+	const files: Files = {
+		"src/lib.rs": "",
+		"src/orphan.rs": "fn f() {} mod sub;",
+	};
+	const from = (path: string) => at(files, "src/orphan.rs", path);
+	expect(from("std::mem::drop")).toBe("outside");
+	expect(from("foo::bar")).toBe("unknown");
+	expect(from("crate::f")).toBe("unknown");
+	expect(from("sub::g")).toBe("unknown");
+	expect(from("f")).toBe("src/orphan.rs::f");
+});
+
+it("names the container of a method whose impl names its type another way", () => {
+	const { graph, files } = build({
+		"src/lib.rs": `pub struct W; pub mod other;
+			mod m { impl super::W { fn a(&self) {} } }
+			impl crate::W { fn b(&self) {} const C: u8 = 0; type_alias!(); }
+			mod n { use crate::W; impl W { fn d(&self) {} } }
+			impl other::Far { fn e(&self) {} }
+			impl<T> Clone for T { fn g(&self) {} }`,
+		"src/other.rs": "pub struct Far;",
+	});
+	setContainers(graph);
+	const containers = Object.fromEntries(
+		files
+			.get("src/lib.rs")!
+			.decls.filter((d: Decl) => d.kind === "method" || d.kind === "variable")
+			.map((d) => [d.name, d.symbol.containerQualifiedName]),
+	);
+	expect(containers).toEqual({
+		a: "W",
+		b: "W",
+		C: "W",
+		d: "W",
+		e: undefined,
+		g: undefined,
+	});
+});
+
+describe("performance", () => {
+	it("builds and queries a repo of 200 files quickly", () => {
+		const files: Files = { "src/lib.rs": "" };
+		for (let n = 0; n < 200; n++) {
+			files["src/lib.rs"] += `pub mod m${n}; pub use m${n}::*;\n`;
+			files[`src/m${n}.rs`] =
+				`use crate::*; use std::fmt; pub fn f${n}() {} pub struct S${n}; impl S${n} { pub fn go() {} }`;
+		}
+		const { graph } = build(files);
+		const started = performance.now();
+		for (let n = 0; n < 200; n++)
+			expect(
+				print(
+					resolvePath(
+						graph,
+						scopeOf(`src/m${n}.rs`),
+						[`S${(n + 1) % 200}`, "go"],
+						"value",
+					),
+				),
+			).toBe(`src/m${(n + 1) % 200}.rs::S${(n + 1) % 200}.go`);
+		expect(performance.now() - started).toBeLessThan(3000);
+	});
+});
