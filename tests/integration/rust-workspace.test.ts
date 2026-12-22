@@ -3,9 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { resolveCacheWithFreshness } from "../../src/lib/cache-coordinator.js";
 import { readCacheForWorktree, writeCache } from "../../src/lib/cache-store.js";
 import { diffChangedFiles } from "../../src/lib/diff-files.js";
-import { buildIncrementalIndex, buildIndex } from "../../src/lib/indexer.js";
+import {
+	buildIncrementalIndex,
+	buildIndex,
+	indexRepo,
+} from "../../src/lib/indexer.js";
 import type { RepoCache } from "../../src/lib/models.js";
 import { resolveRepoIdentity } from "../../src/lib/repo-identity.js";
 import { suggestRepo } from "../../src/lib/suggest.js";
@@ -378,6 +383,100 @@ describe("refresh without Rust changes", () => {
 		expect(sortedRows(next)).toEqual(sortedRows(full));
 		expect(Object.values(rustRows(next)).flat()).toEqual([]);
 	});
+});
+
+/** The refresh that ai-cortex runs on its own, which also decides which files changed. */
+describe("a file that is changed back", () => {
+	const git = (repo: string, ...args: string[]): void => {
+		execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" });
+	};
+
+	const resolved = async (repo: string): Promise<RepoCache> => {
+		const identity = resolveRepoIdentity(repo);
+		await resolveCacheWithFreshness(identity, {});
+		return (await readCacheForWorktree(
+			identity.repoKey,
+			identity.worktreeKey,
+		))!;
+	};
+
+	const sameAsFull = async (repo: string, cache: RepoCache): Promise<void> => {
+		const full = await buildIndex(resolveRepoIdentity(repo));
+		expect(sortedRows(cache)).toEqual(sortedRows(full));
+	};
+
+	const TS = "web/calls.ts";
+	const CALLS =
+		"export function run() { a(); }\nexport function a() {}\nexport function b() {}\n";
+
+	type Change = [name: string, file: string, change: (repo: string) => void];
+	const changes: Change[] = [
+		[
+			"a .rs file",
+			`${R}/maker.rs`,
+			(repo) =>
+				edit(
+					repo,
+					`${R}/maker.rs`,
+					"pub fn make(&self) -> Left {\n        Left",
+					"pub fn make(&self) -> Right {\n        Right",
+				),
+		],
+		[
+			"a Cargo.toml",
+			"crates/app/Cargo.toml",
+			(repo) =>
+				edit(
+					repo,
+					"crates/app/Cargo.toml",
+					'tools = { path = "../util", package = "util" }',
+					'util = { path = "../util" }',
+				),
+		],
+		[
+			"a TypeScript file",
+			TS,
+			(repo) => edit(repo, TS, "{ a(); }", "{ b(); }"),
+		],
+	];
+
+	const ways: [string, (repo: string, file: string) => void][] = [
+		["git checkout", (repo, file) => git(repo, "checkout", "--", file)],
+		["git stash", (repo, file) => git(repo, "stash", "push", "--", file)],
+	];
+
+	it.each(
+		changes.flatMap(([name, file, change]) =>
+			ways.map(([way, back]) => [name, way, file, change, back] as const),
+		),
+	)(
+		"is seen with an untracked file around: %s, %s",
+		async (_n, _w, file, change, back) => {
+			const repo = freshCopy({ [TS]: CALLS });
+			write(repo, "scratch.txt", "untracked\n");
+			await resolved(repo);
+			change(repo);
+			const edited = await resolved(repo);
+			back(repo, file);
+			const after = await resolved(repo);
+			expect(sortedRows(after)).not.toEqual(sortedRows(edited));
+			await sameAsFull(repo, after);
+		},
+	);
+
+	it.each(changes)(
+		"is seen after a full index of the changed tree: %s",
+		async (_n, file, change) => {
+			const repo = freshCopy({ [TS]: CALLS });
+			change(repo);
+			const edited = await indexRepo(repo);
+			expect(edited.dirtyAtIndex).toBe(true);
+			git(repo, "checkout", "--", file);
+			const after = await resolved(repo);
+			expect(sortedRows(after)).not.toEqual(sortedRows(edited));
+			await sameAsFull(repo, after);
+		},
+	);
 });
 
 const S = "crates/core/src/store/mod.rs";

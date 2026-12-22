@@ -214,6 +214,10 @@ One row per named export-from specifier; `export * from` produces no row.
 
 `fingerprint` (the git HEAD), `indexedAt`, and `dirtyAtIndex` are unchanged.
 
+`dirtyAtIndex` says that the worktree had uncommitted or untracked files when the store was written. A full index records
+it too, not only an incremental refresh. While it is set, a refresh compares the content of every file, so a file that was
+changed back is noticed.
+
 ### Version gates
 
 ai-cortex's own readers require an exact `meta.schemaVersion` match and reject

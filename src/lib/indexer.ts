@@ -4,6 +4,7 @@ import path from "node:path";
 import {
 	buildRepoFingerprint,
 	computeContentFingerprint,
+	isWorktreeDirty,
 	readCacheForWorktree,
 	writeCache,
 } from "./cache-store.js";
@@ -60,8 +61,20 @@ function readFileContents(
 	return map;
 }
 
+/** A tree whose state cannot be read counts as dirty, which only makes the next refresh compare every file. */
+async function mayBeDirty(worktreePath: string): Promise<boolean> {
+	try {
+		return await isWorktreeDirty(worktreePath);
+	} catch {
+		return true;
+	}
+}
+
 export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 	try {
+		// Both are read before the files, so that what changes while they are read is seen by the next refresh.
+		const fingerprint = await buildRepoFingerprint(identity.worktreePath);
+		const dirtyAtIndex = await mayBeDirty(identity.worktreePath);
 		const filePaths = await listIndexableFiles(identity.worktreePath);
 		const contentMap = readFileContents(identity.worktreePath, filePaths);
 		const packageMeta = await readPackageMeta(identity.worktreePath);
@@ -73,7 +86,6 @@ export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 			filePaths,
 			contentMap,
 		);
-		const fingerprint = await buildRepoFingerprint(identity.worktreePath);
 		const files = filePaths.map((p) => ({
 			path: p,
 			kind: "file" as const,
@@ -97,6 +109,7 @@ export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 			worktreePath: identity.worktreePath,
 			indexedAt: new Date().toISOString(),
 			fingerprint,
+			dirtyAtIndex,
 			indexSeq: 0,
 			contentFingerprint: computeContentFingerprint(files),
 			packageMeta,
