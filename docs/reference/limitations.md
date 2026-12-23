@@ -77,7 +77,7 @@ Among the calls that are left out are:
 - A place that uses a function by name without calling it, such as `.map(parse)`, a JSX element or a Python decorator.
 - Some calls of a constructor: `super()` in a subclass and, in C++, a declaration (`K k(1);`), braces (`K{1}`), a base class initializer and `make_unique<K>()`. `new K()` and `K()` are listed.
 
-In a named function, calls such as `store.save()` and `open().save()` are listed, as unproved callers where the target is not known.
+Apart from these cases, calls such as `store.save()` and `open().save()` in a named function are listed, as unproved callers where the target is not known.
 
 In Rust:
 
