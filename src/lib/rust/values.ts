@@ -11,6 +11,7 @@ import {
 	type Token,
 } from "./lexer.js";
 import type { ModuleGraph, Resolution } from "./modules.js";
+import { behindMacros } from "./renames.js";
 import { heldBy } from "./source.js";
 import { callers, notCalls, originalsIn, rangesIn } from "./sweep.js";
 import {
@@ -269,7 +270,13 @@ export function sweepValues(
 				mayBeFunction(start, path)
 			);
 		});
-		if (!isMeant && !isGlobbed) return;
+		// The written name alone may as well be that of a variable.
+		const isRenamed =
+			!brought &&
+			behindMacros(graph, segments, "value").some(
+				(own) => own !== name && reachable.has(own),
+			);
+		if (!isMeant && !isGlobbed && !isRenamed) return;
 		const to = used?.isDoubtful ? undefined : keyOf(resolved);
 		const names =
 			to === undefined

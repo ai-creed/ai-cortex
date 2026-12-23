@@ -28,6 +28,7 @@ import {
 	resolvePath,
 	type Scope,
 } from "../modules.js";
+import { behindMacros } from "../renames.js";
 import { type Names, type Ty, typeOf } from "../types.js";
 import { repoNamesOf } from "../values.js";
 import type { Context, Frame, Generics, Walk } from "./state.js";
@@ -315,11 +316,33 @@ export function isConstant(
 	}
 }
 
+/** Whether a call or a struct literal can make or run something of the repo that has the name. */
+function isOfRepo(walk: Walk, name: string, isCall: boolean): boolean {
+	const { any, made } = repoNamesOf(walk.graph);
+	return made.has(name) || (isCall && any.has(name));
+}
+
 /**
  * The names that a call or a struct literal through an alias may mean: one for each original where `cfg` picks between
  * renames, as far as the repo has them.
  */
 export function originalNames(
+	walk: Walk,
+	segments: readonly string[],
+	ns: "value" | "type",
+	found: Resolution | null,
+	frame: Frame,
+	context: Context,
+): string[] {
+	const names = seenNames(walk, segments, ns, found, frame, context);
+	const isOurs = (own: string): boolean => isOfRepo(walk, own, ns === "value");
+	const others = behindMacros(walk.graph, segments, ns).filter(isOurs);
+	if (others.length === 0) return names;
+	return [...new Set([...names.filter(isOurs), ...others])];
+}
+
+/** Those that the module tree and the `use` lines around show. */
+function seenNames(
 	walk: Walk,
 	segments: readonly string[],
 	ns: "value" | "type",
@@ -345,9 +368,8 @@ export function originalNames(
 		return meant.size > 0 ? [...meant] : [name];
 	}
 	const { paths, isSure } = aliasesOf(walk, name, isCall, frame, context);
-	const { any, made } = repoNamesOf(walk.graph);
-	const isOurs = (own: string): boolean =>
-		made.has(own) || (isCall && any.has(own));
+	const { made } = repoNamesOf(walk.graph);
+	const isOurs = (own: string): boolean => isOfRepo(walk, own, isCall);
 	const resolved = paths.map((path) => ({
 		path,
 		own: path.at(-1)!,

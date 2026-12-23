@@ -117,7 +117,11 @@ const LONGEST_PATH = 64;
 type LineName = { name: string; path: string[]; onlyType: boolean };
 
 /** The names that the `use` line at the token `at` brings, each with its path, in the order in which they stand. */
-function linePaths(tokens: Token[], at: number, end: number): LineName[] {
+export function linePaths(
+	tokens: Token[],
+	at: number,
+	end: number,
+): LineName[] {
 	const found: LineName[] = [];
 	const groups: string[][] = [];
 	let path: string[] = [];

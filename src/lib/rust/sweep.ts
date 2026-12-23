@@ -9,6 +9,7 @@ import {
 	type Token,
 } from "./lexer.js";
 import type { ModuleGraph, Resolution } from "./modules.js";
+import { behindMacros } from "./renames.js";
 import {
 	type Brought,
 	macroUses,
@@ -251,9 +252,24 @@ export function originalsIn(
 	};
 
 	const around = (start: number, path: readonly string[]): string[] => {
-		const name = path.at(-1)!;
 		const found = resolve(start, path);
 		if (isOneName(found)) return functionNames(found);
+		const others =
+			found.kind === "outside"
+				? []
+				: behindMacros(graph, path, "value").filter((name) =>
+						repoNames.has(name),
+					);
+		return [...seenAround(start, path, found), ...others];
+	};
+
+	/** What the module tree and the `use` lines of the file show. */
+	const seenAround = (
+		start: number,
+		path: readonly string[],
+		found: Resolution,
+	): string[] => {
+		const name = path.at(-1)!;
 		const list = renamed.get(name) ?? [];
 		const modPath = modPathAt(file, start);
 		const held =

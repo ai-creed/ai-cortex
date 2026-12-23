@@ -122,7 +122,7 @@ export const mayCall = (
 const written = new WeakMap<ModuleGraph, ReadonlySet<string>>();
 
 /** The names behind the word `mod` anywhere in the repo, also in a macro. `$` or `#`: a macro makes one up. */
-function writtenModules(graph: ModuleGraph): ReadonlySet<string> {
+export function writtenModules(graph: ModuleGraph): ReadonlySet<string> {
 	let found = written.get(graph);
 	if (!found) {
 		found = new Set(
