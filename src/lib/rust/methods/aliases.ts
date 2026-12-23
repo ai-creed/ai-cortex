@@ -1,6 +1,8 @@
 import type { Node } from "web-tree-sitter";
 import type { SymbolKind } from "../../models.js";
-import type { FileDecls } from "../declarations.js";
+import type { Decl, FileDecls } from "../declarations.js";
+import { LOGGING } from "../macro-bindings.js";
+import { Tokens } from "../macro-tokens.js";
 import {
 	addTo,
 	modulesAt,
@@ -12,6 +14,7 @@ import {
 import { isConditional } from "../module-lookup.js";
 import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
+import { LISTED_MACROS } from "../source.js";
 import { mayBeAlias, words } from "../std-table.js";
 import { PLAIN_MACROS } from "./open.js";
 
@@ -24,25 +27,48 @@ export type Aliases = {
 };
 
 const OWN_KINDS = new Set<SymbolKind>(["struct", "enum", "interface"]);
-// `type` or `use` as an argument of its own.
-const KEYWORD_GIVEN = /\b(?:type|use)\s*[,;)\]}=]/u;
+const DEFINING = words("enum struct trait union");
+const PATH_STARTS = words(":: { crate self super");
 
-// In both, "$" is a name that the macro is given.
+/** What the text of a macro, or of a call of one, names. "$" is a name that the macro is given. */
+type Named = {
+	all: ReadonlySet<string>;
+	types: ReadonlySet<string>; // that it defines
+	aliases: ReadonlySet<string>; // what stands behind `type`, and behind `as` in a `use` line
+	called: ReadonlySet<string>; // macros
+};
 
-/** The types that the text of a macro defines. */
-const typesIn = (text: string): string[] =>
-	[...text.matchAll(/\b(?:enum|struct|trait|union)\s+(?:r#)?(\$|\w+)/gu)].map(
-		([, name]) => name,
-	);
-
-/** What stands behind `type`, and behind `as` in a `use` line. */
-function aliasesIn(text: string): string[] {
-	const lines = [...text.matchAll(/\buse\b([^;]*)/gu)].map(([line]) => line);
-	return [
-		...text.matchAll(/\btype\s+(?:r#)?(\$|\w+)/gu),
-		...lines.join(";").matchAll(/\bas\s+(?:r#)?(\$|\w+)/gu),
-		...(KEYWORD_GIVEN.test(text) ? text.matchAll(/(\$|\w+)/gu) : []),
-	].map(([, name]) => name);
+function namedIn(text: string): Named {
+	const tokens = Tokens.of(text);
+	const nameAt = (i: number): string | undefined =>
+		tokens.text(i) === "$" ? "$" : tokens.name(i);
+	const all = new Set<string>();
+	const types = new Set<string>();
+	const aliases = new Set<string>();
+	const called = new Set<string>();
+	let isImport = false;
+	let isApart = false; // `type` or `use` is an argument of its own, and any name may belong to it
+	for (let i = 0; i < tokens.list.length; i++) {
+		const word = tokens.text(i);
+		const name = nameAt(i);
+		if (name) all.add(name);
+		if (word === ";") isImport = false;
+		const behind = tokens.isVariable(i) ? i + 2 : i + 1;
+		if (name && tokens.text(behind) === "!" && tokens.closers.has(behind + 1))
+			called.add(name);
+		if (tokens.text(i - 1) === "$") continue;
+		const next = nameAt(i + 1);
+		if (DEFINING.has(word) && next) types.add(next);
+		else if (word === "type") {
+			if (next) aliases.add(next);
+			else isApart = true;
+		} else if (word === "use") {
+			if (next || PATH_STARTS.has(tokens.text(i + 1))) isImport = true;
+			// `use<T>` tells what a function captures.
+			else if (tokens.text(i + 1) !== "<") isApart = true;
+		} else if (word === "as" && isImport && next) aliases.add(next);
+	}
+	return { all, types, aliases: isApart ? all : aliases, called };
 }
 
 function isItem({ parent }: Node): boolean {
@@ -68,7 +94,7 @@ function generatedIn(
 ): Pick<Aliases, "generated" | "types"> {
 	const bodies = new Set<string>();
 	const callers = new Map<string, string[]>();
-	const calls: { name: string; text: string; atModule: boolean }[] = [];
+	const calls: { name: string; named: Named; atModule: boolean }[] = [];
 	const naming: string[] = [];
 	const defining: string[] = [];
 	const generated = new Set<string>();
@@ -80,43 +106,46 @@ function generatedIn(
 		]);
 		for (const node of nodes) {
 			if (!node) continue;
-			const text = textIn(source, node);
-			const defined = typesIn(text);
-			for (const name of defined) types.add(name);
-			const named = aliasesIn(text);
-			for (const name of named) generated.add(name);
+			const named = namedIn(textIn(source, node));
+			for (const name of named.types) types.add(name);
+			for (const name of named.aliases) generated.add(name);
 			const isCall = node.type === "macro_invocation";
 			const path = node.childForFieldName(isCall ? "macro" : "name");
 			const name = segmentsIn(path, source)?.at(-1);
 			if (!name) continue;
 			if (isCall) {
-				calls.push({ name, text, atModule: isItem(node) });
+				calls.push({ name, named, atModule: isItem(node) });
 				continue;
 			}
 			bodies.add(name);
-			if (named.includes("$")) naming.push(name);
-			if (defined.includes("$")) defining.push(name);
-			for (const called of new Set(text.match(/\w+(?=\s*!)/gu)))
+			if (named.aliases.has("$")) naming.push(name);
+			if (named.types.has("$")) defining.push(name);
+			for (const called of named.called) {
 				addTo(callers, called, name);
+				// The rules may hand on names of their own.
+				calls.push({ name: called, named, atModule: true });
+			}
 		}
 	}
 	for (const { decls } of files)
 		for (const d of decls) if (OWN_KINDS.has(d.kind)) types.add(d.name);
 	const isUnread = (name: string): boolean =>
-		!bodies.has(name) && !PLAIN_MACROS.has(name);
+		!bodies.has(name) &&
+		!PLAIN_MACROS.has(name) &&
+		!LISTED_MACROS.has(name) &&
+		!LOGGING.has(name);
 	const mayName = withCallers(naming, callers);
 	const mayDefine = withCallers(defining, callers);
 	const unread = withCallers([...callers.keys()].filter(isUnread), callers);
-	for (const { name, text } of calls)
+	for (const { name, named } of calls)
 		if (mayDefine.has(name) && !mayName.has(name))
-			for (const [word] of text.matchAll(/\w+/gu)) types.add(word);
-	for (const { name, text, atModule } of calls) {
+			for (const word of named.all) types.add(word);
+	for (const { name, named, atModule } of calls) {
 		const isRead = !unread.has(name) && !(atModule && isUnread(name));
 		if (isRead && !mayName.has(name)) continue;
 		// What a macro of another crate makes of a name does not show, but most calls only mention the types they hold.
-		const own = mayName.has(name) ? new Set(typesIn(text)) : types;
-		for (const [word] of text.matchAll(/\w+/gu))
-			if (!own.has(word)) generated.add(word);
+		const own = mayName.has(name) ? named.types : types;
+		for (const word of named.all) if (!own.has(word)) generated.add(word);
 	}
 	return { generated, types };
 }
@@ -131,10 +160,15 @@ const hasHidden = ({ modules }: ModuleGraph): boolean =>
 			[...items.values()].flat().some((entry) => entry.target === UNKNOWN),
 	);
 
+/** Whether a declaration gives a type another name, which an associated type does only behind the name of its owner. */
+const isAlias = ({ kind, node }: Decl): boolean =>
+	kind === "type" &&
+	!/^(?:impl|trait)_item$/u.test(node.parent?.parent?.type ?? "");
+
 export function aliasesOf(graph: ModuleGraph): Aliases {
 	const all = [...graph.files.values()];
 	const written = all.flatMap(({ decls, uses, localUses }) => [
-		...decls.filter((d) => d.kind === "type").map((d) => d.name),
+		...decls.filter(isAlias).map((d) => d.name),
 		...[...uses, ...localUses].flatMap(({ alias }) =>
 			alias && alias !== "_" ? alias : [],
 		),

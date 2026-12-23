@@ -60,6 +60,7 @@ describe("an impl whose type is not read", () => {
 		expect(await probe(both, `x: ${type}`, "x.hit();")).toEqual(["::hit"]);
 	});
 
+	const STRUCT = "macro_rules! mk { ($n:ident) => { pub struct $n; } }";
 	const ALIAS = "macro_rules! alias { ($n:ident) => { pub type $n = i32; } }";
 	// A macro of the module may define what a glob brings.
 	const GLOB =
@@ -86,6 +87,47 @@ describe("an impl whose type is not read", () => {
 			"macro_rules! m { ($k:ident, $n:ident) => { pub $k $n = i32; } } m!(type, Q);",
 		],
 		[
+			"an alias whose keyword stands right before it",
+			"macro_rules! m { ($k:ident $n:ident) => { pub $k $n = i32; } } m!(type Q);",
+		],
+		[
+			"an alias whose keyword stands behind it",
+			"macro_rules! m { ($n:ident : $k:tt) => { pub $k $n = i32; } } m!(Q : type);",
+		],
+		[
+			"an alias whose keyword is given with another sign",
+			"macro_rules! m { ($k:tt: $n:ident) => { pub $k $n = i32; } } m!(type: Q);",
+		],
+		[
+			"an import in a list of another name",
+			"macro_rules! m { ($n:ident) => { pub use std::{primitive::i32 as $n, fmt}; } } m!(Q);",
+		],
+		[
+			"an alias of a macro that it is given",
+			`${ALIAS} macro_rules! m { ($m:ident, $n:ident) => { $m!($n); } } m!(alias, Q);`,
+		],
+		[
+			"an alias of a macro with a space before its sign",
+			`${ALIAS} macro_rules! m { ($n:ident) => { alias ! ($n); } } m!(Q);`,
+		],
+		[
+			"an alias of a macro that another one calls",
+			`${ALIAS} macro_rules! m { () => { alias!(Q); } } m!();`,
+		],
+		[
+			"an alias of a macro behind two others",
+			`${ALIAS} macro_rules! m { () => { alias!(Q); } } macro_rules! n { () => { m!(); } } n!();`,
+		],
+		[
+			"an alias of a macro of another crate that one here calls",
+			"macro_rules! m { () => { dep::alias!(Q); } } m!();",
+		],
+		["a raw name", "macro_rules! m { () => { pub type r#Q = i32; } } m!();"],
+		[
+			"an alias of a macro of another crate",
+			"dep::alias!(/* the type */ Q = i32);",
+		],
+		[
 			"an alias of a macro that hands on to another crate",
 			"macro_rules! m { ($n:ident) => { dep::alias!($n); } } m!(Q);",
 		],
@@ -106,12 +148,66 @@ describe("an impl whose type is not read", () => {
 		],
 		["an alias of another name", `${ALIAS} ${GLOB} alias!(P);`],
 		["an import of std", "use std::net::IpAddr as Q; dep::all!();"],
+		[
+			"a comment that ends in a keyword",
+			`${STRUCT} mk!(Q /* of this type; */);`,
+		],
+		[
+			"a comment in its rule",
+			"macro_rules! mk { ($n:ident) => { /* a type, */ pub struct $n; } } mk!(Q);",
+		],
+		[
+			"a comment on what it is given",
+			"dep::pin! { /// of this type, or another\n pub struct Q { a: i32 } }",
+		],
+		[
+			"a string that names a keyword",
+			'dep::pin! { #[serde(tag = "type")] #[doc = "a type;"] pub struct Q { a: i32 } }',
+		],
+		[
+			"a comment that reads like an import",
+			"dep::pin! { /* use this as Q; */ pub struct Q { a: i32 } }",
+		],
+		[
+			"a raw name",
+			"dep::pin! { pub struct Q { a: i32 } pub fn f(r#type: i32) -> Q { Q { a: r#type } } }",
+		],
+		[
+			"the types that a function captures",
+			"dep::pin! { pub struct Q { a: i32 } pub fn f<'a>() -> impl Sized + use<'a> { } }",
+		],
+		[
+			"a comparison",
+			"macro_rules! mk { ($n:ident) => { pub struct $n; pub fn f(a: u8) -> bool { a != 1 } } } mk!(Q);",
+		],
+		[
+			"an associated type of its name",
+			"dep::pin! { pub struct Q { a: i32 } } pub trait Rt { type Q; } impl Rt for u8 { type Q = u8; }",
+		],
 	])("cannot cover the receiver by a macro: %s", async (_n, items) => {
 		const other = `pub mod m { use super::ByValue; ${items} ${byValue("Q")} }\n`;
 		expect(await probe(other + byRef("i32"), "x: i32", "x.hit();")).toEqual([
 			key("i32"),
 		]);
 	});
+
+	it.each([
+		["$type", "macro_rules! mk { ($type:ident) => { pub struct $type; } }"],
+		["$use", "macro_rules! mk { ($use:ident) => { pub struct $use; } }"],
+		[
+			"$type in its own impl",
+			"macro_rules! mk { ($type:ident) => { pub struct $type; impl $type { pub fn id(x: $type) {} } } }",
+		],
+	])(
+		"takes the name of a variable for no keyword: %s",
+		async (_n, definition) => {
+			const items = `${definition} mk!(Q); impl Q { pub fn make() {} }
+pub struct B<R>(R); impl<R: Clone> B<R> { pub fn make(r: R) {} }`;
+			expect(await probe(items, "", "B::make(1u8);", "make")).toEqual([
+				"src/lib.rs::B.make",
+			]);
+		},
+	);
 
 	it.each([
 		["a type of C", "std::ffi::c_int", "i32"],
