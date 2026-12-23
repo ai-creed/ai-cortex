@@ -129,6 +129,10 @@ A new adapter handles `.rs` using the WASM grammar shipped in
 - One file can belong to several crates, which is common for shared test
   helpers. Crates where a path does not resolve are ignored. If two crates give
   two different targets, the result is ambiguous and therefore unproved.
+- One file can also be many modules of one crate, through `#[path]`. The first 64
+  are read. Past them the `imports` edge is still recorded, and what a path means
+  that leaves the file through its parent module is not known, so such a call is
+  unproved.
 - A `.rs` file no crate reaches still gets symbols and same-file resolution.
 
 ### 3. Type tracking
@@ -202,6 +206,13 @@ name to the closing parenthesis. Inside a symbol it gets rows in `calls` and
 `refs`. At module scope it gets rows in `module_calls` and `refs`: `custom!(parse())`
 with a repo `parse` gives `module_calls.to_key = '::parse'`, a `refs` row with
 `to_key` NULL, and no `calls` row.
+
+A macro may also bind a name that it is given, and the name then means something
+else in the rest of the block. For a `macro_rules!` of the repo its rules tell.
+If one of them may bind a metavariable, or hands its tokens to a macro that is not
+known, a later use of any name in the arguments is unproved. If the macro only
+reads its arguments, nothing changes. For other macros the place of the name
+decides, such as behind `let` or in the parameters of a closure.
 
 ### 4. Index contract 3.3
 
