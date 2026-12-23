@@ -15,6 +15,8 @@ import {
 import {
 	crateNamed,
 	describe,
+	forAll,
+	isAbsent,
 	isOutsideModule,
 	leftUnder,
 	resolveSegments,
@@ -26,8 +28,15 @@ import { importOf } from "./module-tree.js";
 // How often what an import brings may change. Only imports that depend on themselves go on for ever.
 const MAX_CHANGES = 32;
 
+// After that it no longer counts under which `cfg` it is there, which can change for longer than what it is.
+const MAX_CHANGES_OF_CFG = 8;
+
 const signature = (targets: Target[] | null): string =>
-	targets ? targets.map(describe).join(",") : "?";
+	targets
+		? targets
+				.map((t) => `${describe(t)}${t.only ? JSON.stringify(t.only) : ""}`)
+				.join(",")
+		: "?";
 
 /** An import, and how to find what it brings into a namespace while others may still change. */
 type Pending = {
@@ -43,9 +52,16 @@ function settle({ imp, resolve, changes }: Pending): Namespace[] {
 		if (changes[ns] === Infinity) return false;
 		const before = signature(imp[ns]);
 		const { mayBeType } = imp;
-		imp[ns] =
-			ns !== "type" && (imp.use.glob || imp.use.onlyType) ? [] : resolve(ns);
-		return before !== signature(imp[ns]) || mayBeType !== imp.mayBeType;
+		const wasAbsent = imp.absent[ns];
+		const bringsNone = ns !== "type" && (imp.use.glob || imp.use.onlyType);
+		if (bringsNone) imp.absent[ns] = true;
+		const found = bringsNone ? [] : resolve(ns);
+		imp[ns] = changes[ns] > MAX_CHANGES_OF_CFG ? forAll(found) : found;
+		return (
+			before !== signature(imp[ns]) ||
+			mayBeType !== imp.mayBeType ||
+			wasAbsent !== imp.absent[ns]
+		);
 	});
 }
 
@@ -142,6 +158,7 @@ function broughtBy(
 	ns: Namespace,
 	targets: Target[],
 ): Target[] {
+	imp.absent[ns] = targets.every(isAbsent);
 	const isNothing = targets.every(
 		(t) => t.kind === "unknown" && t !== TOO_MANY,
 	);

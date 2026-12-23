@@ -1,9 +1,10 @@
 import type { Node } from "web-tree-sitter";
 import type { SymbolKind } from "../models.js";
-import { eitherOf, opposite } from "./cfg.js";
-import { allHold, type Held, oneHolds } from "./conditions.js";
+import { eitherOf, opposite, type Ways } from "./cfg.js";
+import { allHold, type Held, oneHolds, whether } from "./conditions.js";
 import type { Decl, FileDecls, ImplDecl } from "./declarations.js";
 import {
+	ABSENT,
 	type CrateContext,
 	type Doubt,
 	type Import,
@@ -16,6 +17,7 @@ import {
 	type ModuleGraph,
 	modulesAt,
 	type Namespace,
+	NAMESPACES,
 	namespacesOf,
 	scopeKey,
 	type Target,
@@ -111,7 +113,8 @@ export const isUnresolved = (imp: Import): boolean =>
 /** What an import brings into a namespace; null when it is not resolved yet. */
 const broughtInto = (imp: Import, ns: Namespace): Target[] | null => {
 	if (imp[ns] === null || (imp.use.onlyType && ns !== "type")) return imp[ns];
-	return isUnresolved(imp) ? [UNKNOWN] : imp[ns];
+	if (!isUnresolved(imp)) return imp[ns];
+	return [NAMESPACES.every((n) => imp.absent[n]) ? ABSENT : UNKNOWN];
 };
 
 /** Whether a glob of what `path`, from outside the repo, names may bring `name`. */
@@ -141,14 +144,49 @@ type Seen = {
 };
 
 /** Whether a target is code of the repo. */
-const isOurs = ({ kind }: Target): boolean =>
+export const isOurs = ({ kind }: Target): boolean =>
 	kind !== "outside" && kind !== "unknown";
+
+export const isAbsent = (t: Target): boolean =>
+	t.kind === "unknown" && t.absent === true;
 
 const isMadeByAny = (t: Target): boolean =>
 	t.kind === "unknown" && t.made === "any";
 
 const isNamedByMacro = (t: Target): boolean =>
 	t.kind === "unknown" && t.made === "named";
+
+// More of them only rule out less.
+const MOST_WAYS = 16;
+
+/** `ways` without those that hold only where another of them does; undefined for too many. */
+function fewest(ways: Ways): Ways | undefined {
+	const kept: (readonly string[])[] = [];
+	for (const way of [...ways].sort((a, b) => a.length - b.length))
+		if (!kept.some((other) => other.every((c) => way.includes(c))))
+			kept.push(way);
+	return kept.length > MOST_WAYS ? undefined : kept;
+}
+
+/** The conditions under which one of `a` and one of `b` holds. */
+function bothOf(a: Ways | undefined, b: Ways): Ways {
+	if (!a || a.length * b.length > MOST_WAYS ** 2) return b;
+	const both = a.flatMap((x) => b.map((y) => [...new Set([...x, ...y])]));
+	return fewest(both) ?? b;
+}
+
+/** `target` where the way to it is there under `only`, and hidden under `unless`. */
+function reachedBy(
+	target: Target,
+	{ only, unless }: Pick<Target, "only" | "unless">,
+): Target {
+	if ((!only && !unless) || target === TOO_MANY) return target;
+	const both = { ...target };
+	if (only) both.only = bothOf(target.only, only);
+	if (unless)
+		both.unless = target.unless ? [...unless, ...target.unless] : unless;
+	return both;
+}
 
 /** Also for a file with one `mod` line for each `cfg`, which is a module for each of them. */
 const isSameModule = (a: Target, b: Target): boolean =>
@@ -170,12 +208,13 @@ export function conditionsFor(
 		(target) => !isSameModule(target, source) && !isMadeByAny(target),
 	);
 	if (others.length === 0) return conditions;
-	const { unless } = source;
+	const { only, unless } = source;
 	if (unless) return [...conditions, opposite(eitherOf(unless))];
 	const [other] = others;
 	const isElse = other.unless && others.every((t) => t.unless === other.unless);
 	return [
 		...conditions,
+		...(only ? eitherOf(only) : []),
 		// The second is a condition that no `cfg` around a call implies.
 		...(isElse
 			? eitherOf(other.unless!)
@@ -225,13 +264,14 @@ function lookup(
 			inDoubt: boolean,
 		): void => {
 			if (targets.length === 0) return;
-			for (const target of targets)
-				result.found.push(
-					veiled && target.kind !== "outside" ? UNKNOWN : target,
-				);
+			const way = [...under, ...conditions];
+			const only = inDoubt ? [way] : undefined;
+			for (const target of targets) {
+				const seenAs = veiled && target.kind !== "outside" ? UNKNOWN : target;
+				result.found.push(reachedBy(seenAs, { only }));
+			}
 			result.gated &&= inDoubt;
-			if (targets.some((t) => hides(t, ns)))
-				ways.push([...under, ...conditions]);
+			if (targets.some((t) => hides(t, ns))) ways.push(way);
 		};
 		const take = (
 			targets: Target[],
@@ -308,8 +348,13 @@ function lookup(
 			}
 		}
 	}
+	// Hardly any macro defines a `Vec` without a word of it.
+	const isLikely = ns === "macro" || !PRELUDE[ns].has(name);
 	// A macro may define the name, and then it wins over what a glob brings, and is there where `cfg` leaves out the rest.
-	if (result.macros && result.found.length > 0) {
+	if (
+		result.found.length > 0 &&
+		(isLikely ? result.macros : result.macros?.has(name))
+	) {
 		const isOfModule = result.found.length === ofModule && ways.length > 0;
 		result.found.push({
 			kind: "unknown",
@@ -414,7 +459,8 @@ function* ranksOf(
 		},
 	): void => {
 		if (targets.length === 0) return;
-		rank.found.push(...targets);
+		const only = conditions.length > 0 ? [conditions] : undefined;
+		rank.found.push(...targets.map((t) => reachedBy(t, { only })));
 		if (targets.some((t) => hides(t, ns)))
 			rank.ways = [...rank.ways, ...ways.map((w) => [...conditions, ...w])];
 		if (gated || conditions.length > 0) return;
@@ -533,7 +579,7 @@ function mayHide(name: string, crate: Target, doubt: Doubt): boolean {
 	return doubt.macros?.has(name) ?? false;
 }
 
-const leavesRepo = (targets: readonly Target[]): boolean =>
+export const leavesRepo = (targets: readonly Target[]): boolean =>
 	targets.every((t) => t.kind === "outside");
 
 /** The first name of a path. `length`: of the whole path. `exclude` and `inUse`: see `resolveSegments`. */
@@ -562,14 +608,21 @@ function cratesNamed(
 	const written = lines.flatMap((imp) => imp.type ?? []);
 	const declared = crateNamed(graph, crate, name);
 	if (!declared) return written;
+	if (written.length === 0) return [declared];
 	const isLeftOut = lines.every((imp) =>
 		isConditional(imp.conditions, crate.root),
 	);
+	const isSame = written.every((t) => describe(t) === describe(declared));
+	if (!isLeftOut || isSame) return written;
 	// Two crates from outside are alike here: neither gives a link.
-	const isOther = leavesRepo(written) !== leavesRepo([declared]);
-	return written.length === 0 || (isLeftOut && isOther)
-		? [...written, declared]
-		: written;
+	if (leavesRepo([...written, declared])) return [declared];
+	const ways = lines.map((imp) => imp.conditions);
+	return [
+		...lines.flatMap(({ type, conditions }) =>
+			(type ?? []).map((t) => reachedBy(t, { only: [conditions] })),
+		),
+		{ ...declared, unless: ways },
+	];
 }
 
 /**
@@ -579,10 +632,11 @@ function cratesNamed(
 function orElsewhere(
 	module: Module,
 	{ found, gated, ways, outside, unresolved }: Lookup,
-	isLast: boolean,
 	others: () => readonly Target[] = () => [],
 ): Target[] {
-	if (!gated || !found.some(isOurs)) return found;
+	const isOutside = (targets: Target[]): boolean =>
+		leavesRepo(targets.filter((t) => !isMadeByAny(t)));
+	if (!gated || !(found.some(isOurs) || isOutside(found))) return found;
 	const known = unique(found);
 	const all: Target[] = [
 		...known,
@@ -592,11 +646,14 @@ function orElsewhere(
 	];
 	const more = unique(all).slice(known.length);
 	if (more.length === 0 || oneHolds(module.held, ways)) return found;
-	// In the middle of a path what fails is passed over, and this would be taken for that.
-	return !isLast && more.some((t) => t.kind === "unknown")
-		? [UNKNOWN]
-		: [...known, ...more.map((t) => ({ ...t, unless: ways }))];
+	// What is outside the repo is alike here: none of it gives a link.
+	if (isOutside(all)) return forAll(found);
+	return [...known, ...more.map((t) => ({ ...t, unless: ways }))];
 }
+
+/** `targets` without the conditions under which alone each of them is there. */
+export const forAll = (targets: Target[]): Target[] =>
+	targets.map((t) => (t.only ? { ...t, only: undefined } : t));
 
 /** What a name means to a module that does not have it, besides what its globs bring. */
 function beyond(
@@ -617,10 +674,15 @@ function beyond(
 }
 
 /** The targets that are left for code for which `held` holds. */
-export const leftUnder = (targets: Target[], held: () => Held): Target[] =>
-	targets.some((t) => t.unless)
-		? targets.filter((t) => !t.unless || !oneHolds(held(), t.unless))
-		: targets;
+export function leftUnder(targets: Target[], held: () => Held): Target[] {
+	if (!targets.some((t) => t.only || t.unless)) return targets;
+	const here = held();
+	return targets.filter(
+		({ only, unless }) =>
+			!(unless && oneHolds(here, unless)) &&
+			!(only && whether([here], only) === "no"),
+	);
+}
 
 /** The first segment of a path: the blocks around it from the inside out, the module, crate names, then the prelude. */
 export function resolveFirst(
@@ -641,15 +703,14 @@ export function resolveFirst(
 
 	let found: Target[] = [];
 	const ways: (readonly string[])[] = [];
-	const under = (targets: Target[]): Target[] =>
-		targets.map((t) => ({ ...t, unless: [...ways, ...(t.unless ?? [])] }));
 	// What `cfg` may leave out, or what may be a name of another namespace only, lets the next place answer as well.
 	const join = (next: Target[]): Target[] => {
 		if (found.length === 0) return next;
-		const known = next.filter((t) => t.kind !== "unknown" || isNamedByMacro(t));
-		if (!leavesRepo(found))
-			return [...found, ...(first.length === 1 ? under(known) : known)];
-		return leavesRepo(known) ? found : [UNKNOWN];
+		const others = next.filter((t) => !isAbsent(t) && !isMadeByAny(t));
+		if (others.length === 0) return found;
+		if (leavesRepo(found))
+			return leavesRepo(others) ? forAll(found) : [UNKNOWN];
+		return [...found, ...others.map((t) => reachedBy(t, { unless: ways }))];
 	};
 	const doubt = noDoubt();
 	// rustc rejects a `use` line that a glob nearer to it would make ambiguous, but not every other path.
@@ -676,7 +737,7 @@ export function resolveFirst(
 		if (outranked() || mayMeanCrate(inModule.found) || isVeiled(inModule.found))
 			return [UNKNOWN];
 		return join(
-			orElsewhere(module, inModule, first.length === 1, () =>
+			orElsewhere(module, inModule, () =>
 				beyond(graph, module, name, ns, exclude),
 			),
 		);
@@ -686,15 +747,7 @@ export function resolveFirst(
 		found.length === 0 &&
 		(first.length > 1 ||
 			(inUse && ns === "type" && isNothingElse(graph, module, blocks, first)));
-	const rest = join(beyondModule(graph, module, first, doubt, mayBeCrate));
-	// Without the `cfg`, what cannot be read may bring the name.
-	if (
-		found.length === 0 ||
-		leavesRepo(found) ||
-		(!doubt.unresolved && !doubt.macros?.has(name))
-	)
-		return rest;
-	return first.length === 1 ? [...rest, ...under([UNKNOWN])] : [UNKNOWN];
+	return join(beyondModule(graph, module, first, doubt, mayBeCrate));
 }
 
 /** Whether a name in a `use` line has no meaning as a value or a macro. */
@@ -741,7 +794,12 @@ function beyondModule(
 	const prelude = PRELUDE[ns].get(name);
 	// Many modules have an item macro, and hardly any defines `Vec`, so here it must hold the name to count.
 	if (prelude && !doubt.macros?.has(name)) doubt.macros = null;
-	if (isOpen(doubt)) return [UNKNOWN];
+	if (isOpen(doubt)) {
+		const isNamed = doubt.macros?.has(name);
+		return doubt.unresolved || doubt.hidden || isNamed
+			? [UNKNOWN]
+			: [{ kind: "unknown", made: "any" }];
+	}
 
 	const { outside } = doubt;
 	// Any other crate name is external.
@@ -768,8 +826,7 @@ function beyondModule(
 		return length === 1 && ns === "type"
 			? [{ kind: "outside", path: [name] }]
 			: [UNKNOWN];
-	// A capital letter is a type or a parameter that is not listed here.
-	return [UNKNOWN];
+	return [module.crate.crate ? ABSENT : UNKNOWN];
 }
 
 /** In edition 2015 a `use` path starts at the crate root, also in a function body. */
@@ -806,7 +863,7 @@ export function anchor(
 			const inRoot = lookup(graph, root, name, nsOfName, module, exclude);
 			if (inRoot.found.length > 0)
 				return {
-					targets: orElsewhere(root, inRoot, segments.length === 2, () =>
+					targets: orElsewhere(root, inRoot, () =>
 						nsOfName === "type" ? cratesNamed(graph, root, name, exclude) : [],
 					),
 					next: 2,
@@ -828,15 +885,21 @@ export function anchor(
 		};
 	}
 	if (head !== "self" && head !== "super") return null;
-	let at: Module | null = module;
+	let at = module;
 	let next = head === "self" ? 1 : 0;
-	while (at && segments[next] === "super") {
+	for (; segments[next] === "super"; next++) {
 		const { parent, file }: Module = at;
 		// The tree does not have all the parents of such a file.
-		at = parent?.file !== file && graph.crowded.has(file) ? null : parent;
-		next++;
+		if (parent?.file !== file && graph.crowded.has(file))
+			return { targets: [UNKNOWN], next: segments.length };
+		if (!parent)
+			return {
+				targets: [module.crate.crate ? ABSENT : UNKNOWN],
+				next: segments.length,
+			};
+		at = parent;
 	}
-	return { targets: at ? [{ kind: "module", module: at }] : [UNKNOWN], next };
+	return { targets: [{ kind: "module", module: at }], next };
 }
 
 /** The names that a repo trait, or a repo `impl` of any trait, gives to a type. */
@@ -928,19 +991,16 @@ export function resolveSegments(
 			targets = [{ ...only, path: only.path.concat(segments.slice(i)) }];
 			break;
 		}
-		const isLast = i === segments.length - 1;
-		const steps = targets.map((target) => {
-			const next = step(graph, target, segments[i], nsAt(i), module, isLast);
-			const { unless } = target;
-			return unless
-				? next.map((t) => (t.kind === "unknown" ? t : { ...t, unless }))
-				: next;
-		});
-		// Like crates, the `cfg` branches where the path fails are ignored.
-		const found = steps.filter(
-			(list) => !list.every((t) => t.kind === "unknown" && !isNamedByMacro(t)),
+		// Limit: a module or a type that a macro may define without a word of it is not counted.
+		const known = targets.filter((t) => !isMadeByAny(t));
+		const next = (known.length > 0 ? known : targets).flatMap((target) =>
+			step(graph, target, segments[i], nsAt(i), module).map((t) =>
+				reachedBy(t, target),
+			),
 		);
-		targets = found.length > 0 ? unique(found.flat()) : [UNKNOWN];
+		// The `cfg` branches where the path certainly fails are ignored.
+		const left = next.filter((t) => !isAbsent(t));
+		targets = left.length > 0 ? unique(left) : [ABSENT];
 	}
 	if (targets.includes(TOO_MANY)) return [TOO_MANY];
 	// A macro may define in the module of the repo what only the crate of its name is seen to have.
@@ -954,7 +1014,7 @@ export function resolveSegments(
 	}
 	return targets.map((t) =>
 		t.kind === "outside" && !t.unless && mayBeRepoMember(graph, t.path)
-			? UNKNOWN
+			? reachedBy(UNKNOWN, t)
 			: t,
 	);
 }
@@ -974,14 +1034,25 @@ export function describe(target: Target): string {
 			return `${under}b${target.item.startIndex}`;
 		default:
 			if (target === TOO_MANY) return "many";
-			return `${under}${isNamedByMacro(target) ? "n" : "u"}`;
+			return `${under}${isAbsent(target) ? "a" : isNamedByMacro(target) ? "n" : "u"}`;
 	}
 }
 
-export const unique = (targets: Target[]): Target[] =>
-	targets.length < 2
-		? targets
-		: [...new Map(targets.map((t) => [describe(t), t])).values()];
+/** `targets` without repetitions. One that is reached in several ways is there where one of them is. */
+export function unique(targets: Target[]): Target[] {
+	if (targets.length < 2) return targets;
+	const found = new Map<string, Target>();
+	for (const target of targets) {
+		const key = describe(target);
+		const same = found.get(key);
+		if (!same) found.set(key, target);
+		else if (same.only && same.only !== target.only) {
+			const only = target.only && fewest([...same.only, ...target.only]);
+			found.set(key, { ...same, only });
+		}
+	}
+	return [...found.values()];
+}
 
 /** `target::name` */
 function step(
@@ -990,12 +1061,11 @@ function step(
 	name: string,
 	ns: Namespace,
 	viewer: Module,
-	last: boolean,
 ): Target[] {
 	if (target.kind === "outside")
 		return [{ kind: "outside", path: [...target.path, name] }];
 	if (target.kind === "unknown")
-		return [isNamedByMacro(target) ? target : UNKNOWN];
+		return [isNamedByMacro(target) || isAbsent(target) ? target : UNKNOWN];
 	if (target.kind === "body") {
 		const { source } = graph.files.get(viewer.file)!;
 		const variants = variantsInBody(source, target.item, name);
@@ -1003,12 +1073,12 @@ function step(
 	}
 	if (target.kind === "module") {
 		const member = lookup(graph, target.module, name, ns, viewer);
-		if (member.found.length > 0)
-			return orElsewhere(target.module, member, last);
-		// A glob from outside may bring the last name of a path, but not a module on the way to it.
-		return last && !isOpen(member) && member.outside.length === 1
-			? [{ kind: "outside", path: member.outside[0] }]
-			: [UNKNOWN];
+		if (member.found.length > 0) return orElsewhere(target.module, member);
+		const { outside } = member;
+		if (isOpen(member) || member.veiled || !target.module.crate.crate)
+			return [UNKNOWN];
+		if (outside.length === 0) return [ABSENT];
+		return outside.map((path) => ({ kind: "outside", path }));
 	}
 	const { decl } = target;
 	const asDecls = (decls: Decl[]): Target[] =>
@@ -1019,7 +1089,7 @@ function step(
 		if (graph.expanding.has(decl)) return [UNKNOWN];
 		graph.expanding.add(decl);
 		const found = aliased(graph, decl).flatMap((t) =>
-			t.kind === "module" ? [UNKNOWN] : step(graph, t, name, ns, viewer, last),
+			t.kind === "module" ? [UNKNOWN] : step(graph, t, name, ns, viewer),
 		);
 		graph.expanding.delete(decl);
 		return found;

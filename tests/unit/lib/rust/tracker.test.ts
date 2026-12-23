@@ -314,9 +314,9 @@ it("records constructors as new in refs and calls", async () => {
 const TWO_PARSERS = `
 mod a { pub fn parse() {} }
 mod b { pub fn parse() {} }
-#[cfg(any())]
+#[cfg(x)]
 use a::parse as p;
-#[cfg(not(any()))]
+#[cfg(not(x))]
 use b::parse as p;
 `;
 

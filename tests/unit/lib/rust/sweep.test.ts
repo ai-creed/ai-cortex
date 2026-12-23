@@ -831,11 +831,6 @@ it.each([
 		"macro_rules! mods { () => { mod sys; } } mods!(); #[cfg(windows)] use winapi::create as p; #[cfg(unix)] use sys::parse as p; fn f() { p() }",
 		["f", "::parse"],
 	],
-	[
-		"no original in the repo",
-		"#[cfg(windows)] use winapi::create as p; #[cfg(unix)] use libc::open as p; fn f() { p() }",
-		["f", "::create"],
-	],
 ])(
 	"names the repo function of a cfg pair whose first original is outside: %s",
 	async (_, snippet, row) => {
@@ -868,11 +863,6 @@ it.each([
 		["f", "::parse"],
 	],
 	[
-		"a plain call, where both are outside",
-		"#[cfg(windows)] use std::fs::open as p; #[cfg(unix)] use std::fs::create as p; fn f() { p() }",
-		["f", "::open"],
-	],
-	[
 		"a struct literal, where both are outside",
 		"#[cfg(windows)] use std::fs::open as p; #[cfg(unix)] use std::fs::create as p; fn f() { p {} }",
 		["f", "::open"],
@@ -882,16 +872,32 @@ it.each([
 		"fn p() {} fn f() { #[cfg(windows)] use std::fs::open as p; #[cfg(unix)] use std::fs::create as p; p {} }",
 		["f", "::open"],
 	],
-	[
-		"a plain call by a repo name, where both are outside and no macro brings it",
-		"mod other { pub fn open() {} } #[cfg(windows)] use std::mem::drop as open; #[cfg(unix)] use std::mem::forget as open; fn f() { open(1u8) }",
-		["f", "::drop"],
-	],
 ])(
 	"does not take a repo function for the outside one of its name: %s",
 	async (_, snippet, row) => {
 		const source = `mod a { pub fn parse() {} }\nmod b { pub fn create() {} }\n${snippet}\n`;
 		expect(await unproved(source)).toEqual([row]);
+	},
+);
+
+it.each([
+	[
+		"of two crates",
+		"#[cfg(windows)] use winapi::create as p; #[cfg(unix)] use libc::open as p; fn f() { p() }",
+	],
+	[
+		"of std",
+		"#[cfg(windows)] use std::fs::open as p; #[cfg(unix)] use std::fs::create as p; fn f() { p() }",
+	],
+	[
+		"by a repo name",
+		"mod other { pub fn open() {} } #[cfg(windows)] use std::mem::drop as open; #[cfg(unix)] use std::mem::forget as open; fn f() { open(1u8) }",
+	],
+])(
+	"knows that a cfg pair of outside functions leaves the repo: %s",
+	async (_, snippet) => {
+		const source = `mod a { pub fn parse() {} }\nmod b { pub fn create() {} }\n${snippet}\n`;
+		expect(await unproved(source)).toEqual([]);
 	},
 );
 

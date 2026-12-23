@@ -246,15 +246,21 @@ function isCrowded({ crowded }: ModuleGraph, module: Module): boolean {
 	return false;
 }
 
-/** What holds for the code of a scope, in each module that its file is. */
-export function heldIn(
+/** What holds for the code of a scope, for each module that its file is. */
+export function heldInEach(
 	graph: ModuleGraph,
 	{ file, modPath, at }: Scope,
 ): readonly Held[] {
 	const modules = modulesAt(graph, file, modPath);
-	if (modules.length === 0 || modules.some((m) => isCrowded(graph, m)))
-		return NOTHING_HELD;
-	return [...new Set(modules.map((module) => heldAt(graph, module, at)))];
+	return modules.some((m) => isCrowded(graph, m))
+		? modules.map(() => NOTHING_HELD[0])
+		: modules.map((module) => heldAt(graph, module, at));
+}
+
+/** What holds for the code of a scope, in every case. */
+export function heldIn(graph: ModuleGraph, scope: Scope): readonly Held[] {
+	const all = heldInEach(graph, scope);
+	return all.length === 0 ? NOTHING_HELD : [...new Set(all)];
 }
 
 export const ALWAYS: Ways = [[]];

@@ -64,3 +64,10 @@ export function targets(
 			return `${row.to}${def}${row.traitDispatch ? "+trait" : ""}`;
 		});
 }
+
+/** `targets` of the analysis of `files`. */
+export const callsOf = async (
+	files: Record<string, string>,
+	caller: string | null,
+	name: string,
+): Promise<string[]> => targets(await analyze(files), caller, name);

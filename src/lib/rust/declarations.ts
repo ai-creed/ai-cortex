@@ -29,7 +29,6 @@ export type FileDecls = {
 export type ModDecl = {
 	modPath: readonly string[];
 	name: string;
-	pathAttribute: string | null;
 	node: Node;
 };
 
@@ -182,11 +181,6 @@ export function collectDeclarations(
 			const head = attribute.namedChildren[0];
 			return head && textOf(head) === name;
 		});
-
-	function pathAttribute(node: Node): string | null {
-		const value = attributeNamed(node, "path")?.childForFieldName("value");
-		return value ? stringValue(textOf(value)) : null;
-	}
 
 	function emit(
 		node: Node,
@@ -356,7 +350,6 @@ export function collectDeclarations(
 				out.mods.push({
 					modPath: context.modPath,
 					name: nameOf(nameNode),
-					pathAttribute: pathAttribute(node),
 					node,
 				});
 			return;

@@ -11,10 +11,15 @@ export type Resolution =
 	| { kind: "module"; file: string }
 	| { kind: "outside"; path: readonly string[] } // certainly not in the repo; the full path, such as std::fmt::Display
 	| { kind: "body"; items: Node[] } // an item of a function body
-	| { kind: "unknown"; under?: Under };
+	| { kind: "unknown"; mayBeOurs?: true };
 
-/** What a path is for code where each of `ways` holds. */
-export type Under = { ways: Ways[]; found: Resolution };
+/** What a path means. */
+export type PathAnswer = {
+	always: Resolution;
+	// Where that is not certain: what it means in each module that the file is, and the answers by what holds for the code.
+	readings: readonly Target[][] | null;
+	under: Map<string, Resolution>;
+};
 
 /** The declarations of a body that share a name: more than one when `cfg` picks between them. */
 export type BodyItem = Record<"type" | "value", ListEntry[]>;
@@ -70,8 +75,9 @@ export type Target = (
 	| { kind: "outside"; path: readonly string[] }
 	| { kind: "body"; item: Node } // an item of a function body, or a variant of one
 	// `made`: there is a macro that may define the name; "named": what can be read of it does so
-	| { kind: "unknown"; made?: "any" | "named" }
+	| { kind: "unknown"; made?: "any" | "named"; absent?: true }
 ) & {
+	only?: Ways; // it is there only where one of these holds
 	unless?: Ways; // something of the repo, which has the name where one of these holds, hides it there
 };
 
@@ -90,6 +96,7 @@ export type Import = {
 	externCrate: boolean;
 	conditions: readonly string[];
 	mayBeType: boolean; // it is taken to bring no type, though it may: then that hides what a glob calls so
+	absent: Record<Namespace, boolean>; // its path certainly names nothing in the namespace
 	// null = not resolved yet, [] = nothing in this namespace
 } & Record<Namespace, Target[] | null>;
 
@@ -135,7 +142,7 @@ export type ModuleGraph = {
 	modEdges: ImportEdge[];
 	frozen: boolean;
 	lookups: Map<string, Lookup>;
-	paths: Map<string, Resolution>; // answers of resolvePath
+	paths: Map<string, PathAnswer>; // answers of resolvePath
 	blocks: Map<string, LocalBlock[]>; // answers of localBlocks
 	inherent: Map<string, Decl[]> | null;
 	expanding: Set<Decl>; // the type aliases that a lookup is inside of
@@ -159,6 +166,11 @@ export type Lookup = Doubt & { found: Target[]; gated: boolean; ways: Ways };
 
 export const KEYWORD_SEGMENTS = new Set(["", "crate", "self", "super", "Self"]);
 export const UNKNOWN: Target = { kind: "unknown" };
+/**
+ * Certainly nothing: rustc would reject the code there, so another reading of it can be the only one. Whatever leaves
+ * a doubt is `UNKNOWN`, and that competes with the other readings.
+ */
+export const ABSENT: Target = { kind: "unknown", absent: true };
 /** Unknown because there are too many to list: unlike nothing found, this has to stay with every name that leads here. */
 export const TOO_MANY: Target = { kind: "unknown" };
 

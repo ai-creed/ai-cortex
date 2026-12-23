@@ -252,15 +252,56 @@ const MACRO: Record<Namespace, boolean> = {
 	macro: true,
 };
 
+/** Where the files of the `mod` lines between two offsets of a file are looked up. */
+type Home = {
+	from: number;
+	to: number;
+	dir: string;
+	relative: string | null; // added to `dir` for a file such as `a.rs`
+	isMoved: boolean; // by a `path` that `cfg_attr` may leave out
+};
+
 type Position = {
 	file: string;
 	modPath: readonly string[];
 	path: readonly string[];
 	parent: Module | null;
 	conditions: readonly string[]; // besides those of its parent
-	dir: string; // where the files of its `mod` lines are looked up
-	relative: string | null; // added to `dir` for a file such as `a.rs`
+	homes: readonly Home[];
 };
+
+/** The home of a whole file. */
+const homeOf = (dir: string, relative: string | null): Home[] => [
+	{ from: 0, to: Infinity, dir, relative, isMoved: false },
+];
+
+const homesAt = ({ homes }: Position, { startIndex }: Node): Home[] =>
+	homes.filter(({ from, to }) => from <= startIndex && startIndex < to);
+
+/** What the `path` attributes of a `mod` say. `isSure`: one of them has no `cfg_attr` around it. */
+function pathsOf(
+	node: Node,
+	source: string,
+): { paths: string[]; isSure: boolean } {
+	const paths: string[] = [];
+	let isSure = false;
+	for (const attribute of attributesOf(node)) {
+		const head = attributeHead(attribute, source);
+		if (head === "path") {
+			const value = attribute.childForFieldName("value");
+			const path = value && stringValue(textIn(source, value));
+			if (path === null) continue;
+			paths.push(path);
+			isSure = true;
+		} else if (head === "cfg_attr") {
+			for (const [, path] of textIn(source, attribute).matchAll(
+				/\bpath\s*=\s*r?#*"([^"]*)"/gu,
+			))
+				paths.push(path);
+		}
+	}
+	return { paths, isSure };
+}
 
 class Builder {
 	private readonly blocks = new Map<string, Map<string, Block>>();
@@ -296,8 +337,7 @@ class Builder {
 			path: [],
 			parent: null,
 			conditions: this.conditionsOf(file.tree.rootNode, file.source),
-			dir: dirOf(root),
-			relative: null,
+			homes: homeOf(dirOf(root), null),
 		});
 		return this.crate;
 	}
@@ -401,11 +441,21 @@ class Builder {
 			const conditions = decls.map((d) =>
 				this.conditionsOf(d.node.childForFieldName("body") ?? d.node, source),
 			);
-			const attribute = attributesOf(decls[0].node).find(
-				(a) => attributeHead(a, source) === "path",
-			);
-			const value = attribute?.childForFieldName("value");
-			const moved = value ? stringValue(textIn(source, value)) : null;
+			const homes = decls.flatMap(({ node }) => {
+				const { startIndex: from, endIndex: to } = node;
+				const { paths, isSure } = pathsOf(node, source);
+				return homesAt(at, node).flatMap((home): Home[] => {
+					const { dir, relative, isMoved } = home;
+					const own = { from, to, relative: null };
+					const moved = paths.map((path) => ({
+						...own,
+						dir: joinPath(dir, path),
+						isMoved: isMoved || !isSure,
+					}));
+					const usual = joinPath(dir, relative ?? "", name);
+					return isSure ? moved : [...moved, { ...own, dir: usual, isMoved }];
+				});
+			});
 			const child = this.module({
 				file: at.file,
 				modPath: [...at.modPath, name],
@@ -414,11 +464,7 @@ class Builder {
 				conditions: conditions[0].filter((c) =>
 					conditions.every((l) => l.includes(c)),
 				),
-				dir:
-					moved === null
-						? joinPath(at.dir, at.relative ?? "", name)
-						: joinPath(at.dir, moved),
-				relative: null,
+				homes,
 			});
 			decls.forEach((decl, i) => {
 				add(name, {
@@ -449,22 +495,20 @@ class Builder {
 		// Without a crate the rules for finding the file do not apply.
 		if (!this.crate.crate) return entry(UNKNOWN);
 
-		const moved: string[] = [];
-		if (mod.pathAttribute !== null) moved.push(mod.pathAttribute);
-		for (const attribute of attributesOf(mod.node)) {
-			if (attributeHead(attribute, source) !== "cfg_attr") continue;
-			for (const match of textIn(source, attribute).matchAll(
-				/\bpath\s*=\s*r?#*"([^"]*)"/gu,
-			))
-				moved.push(match[1]);
-		}
-		const found = moved.map((relative) => {
-			const file = joinPath(at.dir, relative);
-			return { file, dir: dirOf(file), relative: null as string | null };
-		});
-		if (mod.pathAttribute === null) {
-			const base = joinPath(at.dir, at.relative ?? "");
-			found.push(
+		const { paths, isSure } = pathsOf(mod.node, source);
+		const homes = homesAt(at, mod.node);
+		// The files that rustc may read, by where it looks for them.
+		type Place = { file: string; dir: string; relative: string | null };
+		const moved: Place[][] = [];
+		const usual: Place[][] = [];
+		for (const { dir, relative, isMoved } of homes) {
+			for (const path of paths) {
+				const file = joinPath(dir, path);
+				moved.push([{ file, dir: dirOf(file), relative: null }]);
+			}
+			if (isSure) continue;
+			const base = joinPath(dir, relative ?? "");
+			(isMoved ? moved : usual).push([
 				{
 					file: joinPath(base, `${mod.name}.rs`),
 					dir: base,
@@ -475,35 +519,39 @@ class Builder {
 					dir: joinPath(base, mod.name),
 					relative: null,
 				},
-			);
+			]);
 		}
 
-		let any = false;
-		for (const next of found) {
-			if (!this.graph.files.has(next.file) || this.ancestors.has(next.file))
-				continue;
-			this.graph.modEdges.push({ from: at.file, to: next.file });
-			const count = this.instances.get(next.file) ?? 0;
+		const read = ({ file, dir, relative }: Place): boolean => {
+			if (!this.graph.files.has(file) || this.ancestors.has(file)) return false;
+			this.graph.modEdges.push({ from: at.file, to: file });
+			const count = this.instances.get(file) ?? 0;
 			if (count >= MAX_MODULES_PER_FILE) {
-				this.graph.crowded.add(next.file);
-				continue;
+				this.graph.crowded.add(file);
+				return false;
 			}
-			any = true;
-			this.instances.set(next.file, count + 1);
-			this.ancestors.add(next.file);
-			const { tree, source: text } = this.graph.files.get(next.file)!;
+			this.instances.set(file, count + 1);
+			this.ancestors.add(file);
+			const { tree, source: text } = this.graph.files.get(file)!;
 			const inner = this.conditionsOf(tree.rootNode, text);
 			const child = this.module({
-				...next,
+				file,
+				homes: homeOf(dir, relative),
 				modPath: [],
 				path: [...at.path, mod.name],
 				parent: module,
 				conditions: [...conditions, ...inner],
 			});
-			this.ancestors.delete(next.file);
+			this.ancestors.delete(file);
 			entry({ kind: "module", module: child }, inner);
-		}
-		if (!any) entry(UNKNOWN);
+			return true;
+		};
+		const readOne = (places: Place[]): boolean =>
+			places.map(read).some(Boolean);
+		const areAllRead = moved.map(readOne).every(Boolean);
+		const isUsualRead = usual.map(readOne).some(Boolean);
+		// Where every `cfg` has a path of its own there is no file at the usual place.
+		if (!areAllRead || (moved.length === 0 && !isUsualRead)) entry(UNKNOWN);
 	}
 }
 
@@ -520,6 +568,7 @@ export function importOf(use: UseDecl, conditions: readonly string[]): Import {
 		externCrate: use.node.type === "extern_crate_declaration",
 		conditions,
 		mayBeType: false,
+		absent: { type: false, value: false, macro: false },
 		type: null,
 		value: null,
 		macro: null,

@@ -540,7 +540,7 @@ export function pathCall(
 			[scope, { ...scope, locals: [] }].some(
 				(at) => mayCall(walk.graph, at, segments).length > 0,
 			);
-		if (found.kind === "unknown" && (found.under || mayBeInRepo()))
+		if (found.kind === "unknown" && (found.mayBeOurs || mayBeInRepo()))
 			return unprovedTarget(name);
 	}
 

@@ -1,22 +1,26 @@
 import type { Crate } from "./cargo.js";
-import { heldIn, oneHolds } from "./conditions.js";
+import { heldInEach } from "./conditions.js";
 import { type Decl, type FileDecls, isFunction } from "./declarations.js";
 import { readGenerated } from "./macro-calls.js";
 import {
 	KEYWORD_SEGMENTS,
 	type ModuleGraph,
 	modulesAt,
+	type PathAnswer,
 	placeOf,
 	type Resolution,
 	type Scope,
 	type Target,
-	type Under,
 } from "./module-graph.js";
 import { localBlocks, resolveImports } from "./module-imports.js";
 import {
 	blockBrings,
 	type Brings,
 	declsNamed,
+	isAbsent,
+	isOurs,
+	leavesRepo,
+	leftUnder,
 	resolveSegments,
 	unique,
 } from "./module-lookup.js";
@@ -145,7 +149,7 @@ export function mayStartInRepo(
 	return kind !== "unknown" && kind !== "outside";
 }
 
-function resolutionOf(targets: Target[]): Resolution {
+function resolutionOf(targets: Target[], ns: "type" | "value"): Resolution {
 	const list = unique(targets);
 	const [first] = list;
 	if (first?.kind === "decl" && list.every((t) => t.kind === "decl"))
@@ -159,6 +163,9 @@ function resolutionOf(targets: Target[]): Resolution {
 		return { kind: "module", file: first.module.file };
 	if (first?.kind === "outside" && list.length === 1)
 		return { kind: "outside", path: first.path };
+	// A call of any of them leaves the repo, but as types they have not one `impl` in common.
+	if (first?.kind === "outside" && ns === "value" && leavesRepo(list))
+		return { kind: "outside", path: ["", first.path.at(-1)!] };
 	if (first && list.every((t) => t.kind === "body"))
 		return { kind: "body", items: list.map((t) => t.item) };
 	return { kind: "unknown" };
@@ -171,32 +178,37 @@ export function resolvePath(
 	ns: "type" | "value",
 ): Resolution {
 	const key = `${ns}\0${segments.join("\0")}\0\0${placeOf(scope)}`;
-	let found = graph.paths.get(key);
-	if (!found) {
-		found = readPath(graph, scope, segments, ns);
-		graph.paths.set(key, found);
+	let answer = graph.paths.get(key);
+	if (!answer) {
+		answer = readPath(graph, scope, segments, ns);
+		graph.paths.set(key, answer);
 	}
-	return found.kind === "unknown" &&
-		found.under &&
-		holdsAt(graph, scope, found.under)
-		? found.under.found
-		: found;
+	const { always, readings, under } = answer;
+	if (!readings) return always;
+	const all = heldInEach(graph, scope);
+	const held = all.map((h) => h.key).join("\0\0");
+	let decided = under.get(held);
+	if (!decided) {
+		const left = readings.map((r, i) => leftUnder(r, () => all[i]));
+		decided = joined(left, ns);
+		if (decided.kind === "unknown") decided = always;
+		under.set(held, decided);
+	}
+	return decided;
 }
 
-/** Whether the `cfg` attributes around the code decide what a path means there. */
-const holdsAt = (graph: ModuleGraph, scope: Scope, { ways }: Under): boolean =>
-	heldIn(graph, scope).every((held) =>
-		ways.every((way) => oneHolds(held, way)),
-	);
+/** Whether more than one item of the repo may be meant. Those that share a key count as one. */
+const isAmbiguous = (found: Resolution): boolean =>
+	found.kind === "decls" &&
+	found.decls.some((decl) => decl.key !== found.decls[0].key);
 
 function readPath(
 	graph: ModuleGraph,
 	scope: Scope,
 	segments: readonly string[],
 	ns: "type" | "value",
-): Resolution {
-	// A file is one module in each crate that reaches it.
-	const perCrate = modulesAt(graph, scope.file, scope.modPath).map((module) =>
+): PathAnswer {
+	const readings = modulesAt(graph, scope.file, scope.modPath).map((module) =>
 		resolveSegments(
 			graph,
 			module,
@@ -207,26 +219,29 @@ function readPath(
 			false,
 		),
 	);
-	const found = joined(perCrate);
-	const ways = perCrate
-		.flat()
-		.flatMap(({ unless }) => (unless ? [unless] : []));
-	if (found.kind !== "unknown" || ways.length === 0) return found;
-	const left = perCrate.map((targets) => targets.filter((t) => !t.unless));
-	return { kind: "unknown", under: { ways, found: joined(left) } };
+	const found = joined(readings, ns);
+	const all = readings.flat();
+	const isOpen = found.kind === "unknown" || isAmbiguous(found);
+	const depends = isOpen && all.some((t) => t.only || t.unless);
+	return {
+		always:
+			found.kind === "unknown" && all.some(isOurs)
+				? { kind: "unknown", mayBeOurs: true }
+				: found,
+		readings: depends ? readings : null,
+		under: new Map(),
+	};
 }
 
-/** What a path means that every crate of a file reads on its own. */
-function joined(perCrate: Target[][]): Resolution {
-	const resolved = perCrate.filter(
-		(targets) => resolutionOf(targets).kind !== "unknown",
-	);
-	const all = resolved.flat();
-	// "Outside" says that no crate has it in the repo, so no crate may be in doubt.
-	if (
-		resolved.length < perCrate.length &&
-		all.every((t) => t.kind === "outside")
-	)
+/** What a path means that each module of a file, in one crate or several, reads on its own. */
+function joined(
+	readings: readonly Target[][],
+	ns: "type" | "value",
+): Resolution {
+	const read = readings.filter((targets) => !targets.every(isAbsent));
+	const all = read.flat();
+	// "Outside" says that no crate has it in the repo, so none may lack it.
+	if (read.length < readings.length && leavesRepo(all))
 		return { kind: "unknown" };
-	return resolutionOf(all);
+	return resolutionOf(all, ns);
 }

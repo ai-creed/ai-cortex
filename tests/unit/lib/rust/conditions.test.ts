@@ -1,21 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { analyze, targets } from "../../../helpers/rust-analyze.js";
+import { callsOf } from "../../../helpers/rust-analyze.js";
 
 type Files = Record<string, string>;
 
 const manifest = (name: string, more = ""): string =>
 	`[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n${more}`;
-
-const callsOf = async (
-	files: Files,
-	caller: string,
-	name: string,
-): Promise<string[]> =>
-	targets(
-		await analyze({ "Cargo.toml": manifest("app"), ...files }),
-		caller,
-		name,
-	);
 
 const SAVE =
 	"pub struct X; pub trait Save { fn save(&self) {} } impl Save for X {}";
