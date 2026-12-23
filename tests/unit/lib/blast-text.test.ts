@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { calledName, callSiteText } from "../../../src/lib/blast-text.js";
+import { growth } from "../../helpers/cpu-time.js";
 
 const range = (
 	line: number,
@@ -131,6 +132,106 @@ describe("calledName", () => {
 	])("reads a regex literal as one token: %s", (_, source) =>
 		expect(found("a.tsx", source, ["save", "save"], "save")).toBe(1),
 	);
+
+	const NO_JSX = ["a.ts", "a.mts", "a.cts"];
+	const MAYBE_JSX = ["a.tsx", "a.jsx", "a.js", "a.mjs", "a.cjs"];
+	const inFiles = (
+		files: string[],
+		sources: [string, string][],
+	): [string, string, string][] =>
+		files.flatMap((file) =>
+			sources.map(([what, source]): [string, string, string] => [
+				what,
+				file,
+				source,
+			]),
+		);
+
+	it.each([
+		...inFiles(
+			[...NO_JSX, ...MAYBE_JSX],
+			[
+				["a comparison", "x.save(a < /\\)/.source,\ny.save(b < /\\(/.source))"],
+				["without blanks", "x.save(a</\\)/.source,\ny.save(b</\\(/.source))"],
+				[
+					"like the end of an element",
+					"x.save(a </b>\\)/.source,\ny.save(b </b>\\(/.source))",
+				],
+				[
+					"like an element",
+					"x.save(a <b, c </b>\\)/.source,\ny.save(a <b, c </b>\\(/.source))",
+				],
+			],
+		),
+		...inFiles(NO_JSX, [
+			["a type in front", "x.save(<b>c </b>\\)/,\ny.save(<b>c </b>\\(/))"],
+		]),
+	])("reads a regex literal behind `<`: %s, %s", (_, file, source) =>
+		expect(found(file, source, ["save", "save"], "save")).toBe(1),
+	);
+
+	it.each(
+		inFiles(MAYBE_JSX, [
+			["elements", "x.save(<b>x</b>,\ny.save(<i>y</i>))"],
+			["elements in one another", "x.save(<a><b></b><b/></a>,\ny.save(1))"],
+			["fragments", "x.save(<><b></b></>,\ny.save(<></>))"],
+			["other names", "x.save(<a.b><c-d></c-d></a.b>,\ny.save(<x:y></x:y>))"],
+			["an element in text", "x.save(<p>see <b>x</b></p>,\ny.save(1))"],
+			["one name twice", "x.save(<b><b>x</b></b>,\ny.save(1))"],
+			["code in it", "x.save(<b c={f(1)}>{g(2)}</b>,\ny.save(1))"],
+			["a comparison in it", "x.save(<b>{a <b}</b>,\ny.save(1))"],
+			["a regex in it", "x.save(<b>{a < /\\)/}</b>,\ny.save(1))"],
+			["an element in its code", "x.save(<a>{f(<b>x</b>)}</a>,\ny.save(1))"],
+			["a comment in it", "x.save(<b>{/* ) */}</b>,\ny.save(1))"],
+			["a text in its tag", "x.save(<b c=')'>x</b>,\ny.save(1))"],
+			["an apostrophe", "x.save(<b>don't</b>,\ny.save(1))"],
+			["a list of them", "x.save(a.map((b) => (<i>{b}</i>)),\ny.save(1))"],
+			["a generic function", "x.save(<T,>(a: T) => a,\ny.save(1))"],
+			["a call beside them", "x.save(<a></a>, f(<b/>),\ny.save(<i></i>))"],
+			["a bound", "x.save(<T extends A>(a: T) => <b/>,\ny.save(1))"],
+			["behind a call", "x.save(f(a) < b, <i>)</i>,\ny.save(<i>(</i>))"],
+			["operators", "x.save(f(a) <= b << (c) << d, <i/>,\ny.save(1))"],
+			["behind an arrow", "x.save(() => <b>)</b>,\ny.save(<b>(</b>))"],
+			["behind return", "x.save(() => { return <b>)</b> },\ny.save(/\\(/))"],
+			["brackets in its text", "x.save(<b>)</b>,\ny.save(<b>(</b>))"],
+			["brackets in two texts", "x.save(<b>(</b>, <b>)</b>,\ny.save(1))"],
+			["a bracket and code", "x.save(<b>{a})</b>,\ny.save(<b>{a}(</b>))"],
+			["a bracket behind one in it", "x.save(<a><b/>)</a>,\ny.save(<a>(</a>))"],
+			["an address", "x.save(<b>http://a.b</b>, f(\ny.save(1)))"],
+			["apostrophes", "x.save(<b>don't)</b>, <i>can't</i>,\ny.save(<b>(</b>))"],
+			["a slash", "x.save(<b>: / )</b>, 1 / 2,\ny.save(<b>(</b>))"],
+			["a line end in its tag", 'x.save(<b c=")\n"/>,\ny.save(<b c="(\n"/>))'],
+			["a backslash", 'x.save(<b c="\\"/>, ")",\ny.save(<b c="\\"/>, "("))'],
+			["notes in its tag", "x.save(<b /* > ) */ c />,\ny.save(<b // > (\n/>))"],
+			["a regex in its tag", "x.save(<b c={/\\)/} />,\ny.save(/\\(/))"],
+			["one in its tag", "x.save(<b c={<i>)</i>} />,\ny.save(<b>(</b>))"],
+			["blocks", "x.save(<b>{() => { a({}) }})</b>,\ny.save(<b>(</b>))"],
+			["a template", "x.save(<b>{`)${a}`})</b>,\ny.save(<b>(</b>))"],
+		]),
+	)("reads an element: %s, %s", (_, file, source) =>
+		expect(found(file, source, ["save", "save"], "save")).toBe(1),
+	);
+
+	it.each(
+		inFiles(MAYBE_JSX, [
+			["no comparison", "x.save(() => { if (a) <b>)</b> },\ny.save(/\\(/))"],
+			["type arguments in a tag", "x.save(<a<b>>)</a>,\ny.save(<a<b>>(</a>))"],
+			["a generic type", "x.save(a as (<T>(b: T) => T), <b/>,\ny.save(1))"],
+			["an element without an end", "x.save(<a>)<b/>,\ny.save(<a>(<b/>))"],
+		]),
+	)("takes no name where %s hides the arguments, %s", (_, file, source) =>
+		expect(found(file, source, ["save", "save"], "save")).toBeUndefined(),
+	);
+
+	it("reads elements in elements in time that grows with the code", async () => {
+		const run = (size: number) => {
+			const deep = `${"<a>{(".repeat(size)}1${")}</a>".repeat(size)}`;
+			const flat = "<a b={f(1) < 2}>(</a>, ".repeat(size);
+			const source = `x.save(${deep},\n${flat}y.save(1))`;
+			expect(found("a.tsx", source, ["save", "save"], "save")).toBe(1);
+		};
+		expect(await growth(run, 4000)).toBeLessThan(8);
+	});
 
 	it("reads no regex in a language that has none", () =>
 		expect(

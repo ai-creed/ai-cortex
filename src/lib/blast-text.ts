@@ -14,7 +14,7 @@ const NAME_GOES_ON = /^[\p{ID_Continue}$]/u;
 
 // `=>` is one token, so that its `>` closes no generic arguments.
 const C_LIKE =
-	/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|=>|[()<>=]|[^\s()<>="'`/]+|\//gu;
+	/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|=>|[(){}<>=]|[^\s(){}<>="'`/]+|\//gu;
 const REGEX =
 	/\/(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\[\n])+\/[\p{ID_Continue}$]*/uy;
 const PYTHON =
@@ -71,11 +71,18 @@ function isCutOff({ text }: Token, before: string): boolean {
 }
 
 const HAS_REGEX = /\.[cm]?[jt]sx?$/u;
-// Behind these a `/` divides. Behind a bracket it may do so, or open a regex.
-const OPERAND = /(?:(?:\p{ID_Continue}|[$"'`\]])!?|\)!|\+\+|--)$/u;
-const BRACKET = /[)}]$|^>$/u;
+const HAS_ELEMENTS = /\.(?:[cm]?js|[jt]sx)$/u;
 const KEYWORD =
 	/(?:^|[^.\p{ID_Continue}$])(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|await|yield)$/u;
+
+/** Whether the code `before` ends an operand, so that a `/` divides; undefined for a bracket, which may do so. */
+function endsOperand(before: string): boolean | undefined {
+	if (/[)}]$|^>$/u.test(before)) return undefined;
+	return (
+		/(?:(?:\p{ID_Continue}|[$"'`\]])!?|\)!|\+\+|--)$/u.test(before) &&
+		!KEYWORD.test(before)
+	);
+}
 
 /**
  * The regex that opens at `at` behind the code `before`; undefined for a `/` that is none, and null when nothing tells
@@ -86,14 +93,61 @@ function regexAt(
 	at: number,
 	before: string,
 ): string | null | undefined {
-	// The end of an element: `</a>`.
-	if (before === "<") return undefined;
-	if (OPERAND.test(before) && !KEYWORD.test(before)) return undefined;
+	const divides = endsOperand(before);
+	if (divides) return undefined;
 	REGEX.lastIndex = at;
 	const regex = REGEX.exec(code)?.[0];
-	if (!regex || !BRACKET.test(before)) return regex;
-	const isElementEnd = code[at + 1] === ">";
-	return !isElementEnd && /[()<>"'`]/u.test(regex) ? null : undefined;
+	if (!regex || divides === false) return regex;
+	return /[()<>"'`]/u.test(regex) ? null : undefined;
+}
+
+// What only looks like an element: `<T,>(a: T) => a`.
+const TYPE_PARAMETERS =
+	/<\s*(?:const\s+)?[\p{ID_Continue}$]+\s*(?:[,=]|extends\s+[^\s=>/])/uy;
+
+/** Whether the `<` at `at` behind the code `before` opens an element such as `<a>`; null when nothing tells. */
+function opensElement(
+	code: string,
+	at: number,
+	before: string,
+): boolean | null {
+	const compares = endsOperand(before);
+	const isShift = code[at - 1] === "<";
+	TYPE_PARAMETERS.lastIndex = at;
+	if (compares || isShift || TYPE_PARAMETERS.test(code)) return false;
+	if (compares === false) return true;
+	return /[\p{ID_Start}$_>]/u.test(code[at + 1] ?? "") ? null : false;
+}
+
+/** Where a reader stands: in code, in a tag, or in the text between two tags. */
+type Place = "code" | "tag" | "text";
+
+const TAG =
+	/(\/\s*>|[{>])|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"[^"]*"|'[^']*'|[\s\p{ID_Continue}$.:=-]+/uy;
+const TEXT = /[^<{]*(<\s*\/[\s\p{ID_Continue}$.:-]*>|[<{])/uy;
+
+/**
+ * Passes tags and text from `at` on, and returns where code goes on; undefined for what is no element. `places` holds
+ * where the reader stands, behind all that is open around it.
+ */
+function passElement(
+	code: string,
+	at: number,
+	places: Place[],
+): number | undefined {
+	for (let place = places.at(-1); place !== "code"; place = places.at(-1)) {
+		const pattern = place === "tag" ? TAG : TEXT;
+		pattern.lastIndex = at;
+		const found = pattern.exec(code);
+		if (!found) return undefined;
+		at = pattern.lastIndex;
+		const [, mark] = found;
+		if (mark === "{") places.push("code");
+		else if (mark === "<") places.push("tag");
+		else if (mark === ">") places[places.length - 1] = "text";
+		else if (mark) places.pop();
+	}
+	return at;
 }
 
 /**
@@ -104,32 +158,40 @@ function tokensOf(file: string, code: string): Token[] | undefined {
 	if (isRust(file)) return lexRust(code);
 	const isPython = file.endsWith(".py");
 	const pattern = new RegExp(isPython ? PYTHON : C_LIKE);
+	const hasElements = HAS_ELEMENTS.test(file) && /<\s*\/|\/\s*>/u.test(code);
+	const places: Place[] = ["code"];
 	const tokens: Token[] = [];
 	for (let m = pattern.exec(code); m; m = pattern.exec(code)) {
 		let [text] = m;
 		if (isPython ? text.startsWith("#") : /^\/[/*]/u.test(text)) continue;
 		const last = tokens.at(-1);
 		const before = last?.text ?? "";
+		// `f()!` is two tokens.
+		const isJoined = before === "!" && tokens.at(-2)?.end === last?.start;
+		const operand = isJoined ? tokens.at(-2)!.text + before : before;
 		if (text === "/" && HAS_REGEX.test(file)) {
-			// `f()!` is two tokens.
-			const isJoined = tokens.at(-2)?.end === last?.start;
-			const regex = regexAt(
-				code,
-				m.index,
-				before === "!" && isJoined ? tokens.at(-2)!.text + before : before,
-			);
+			const regex = regexAt(code, m.index, operand);
 			if (regex === null) return undefined;
-			if (regex) {
-				text = regex;
-				pattern.lastIndex = m.index + text.length;
-			}
+			text = regex ?? text;
+		}
+		if (hasElements) {
+			const opens = text === "<" && opensElement(code, m.index, operand);
+			if (opens === null) return undefined;
+			if (opens) places.push("tag");
+			if (text === "{") places.push("code");
+			if (text === "}") places.pop();
+			if (places.length === 0) return undefined;
+			const end = passElement(code, m.index + text.length, places);
+			if (end === undefined) return undefined;
+			text = code.slice(m.index, end);
 		}
 		const token = { text, start: m.index, end: m.index + text.length };
+		pattern.lastIndex = token.end;
 		if (isCutOff(token, last?.end === token.start ? before : ""))
 			return undefined;
 		tokens.push(token);
 	}
-	return tokens;
+	return places.length === 1 ? tokens : undefined;
 }
 
 /** Index of the token that opens what `tokens[from]` closes. */
