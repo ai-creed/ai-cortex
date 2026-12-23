@@ -303,7 +303,7 @@ export function queryBlastRadiusDb(
 			.get() as { value: string } | undefined;
 
 		const rust = isRust(target.file)
-			? rustFromDb(db, targetKey, maxHops, worktree?.value)
+			? rustFromDb(db, targetKey, maxHops)
 			: undefined;
 
 		const { tiers, totalAffected } =

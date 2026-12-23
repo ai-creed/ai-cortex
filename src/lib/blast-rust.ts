@@ -8,7 +8,6 @@ import {
 	splitKey,
 	tiersOf,
 } from "./blast-common.js";
-import { reader } from "./blast-text.js";
 import {
 	type EdgeSource,
 	type LinkedCall,
@@ -22,7 +21,6 @@ import type {
 	SymbolNode,
 	TraitImplRow,
 } from "./models.js";
-import { afterGenerics, lexRust, matchingBrackets } from "./rust/lexer.js";
 
 /** The tiers of a Rust walk, and those via a trait, which are left out when there are none. */
 function rustTiers(
@@ -73,10 +71,9 @@ function memorySource(
 }
 
 /** The symbol of one definition under a key, which counts the definitions in the order of their names. */
-function memoryDefinitions(symbols: SymbolNode[]) {
-	const byKey = grouped(symbols, (s) => `${s.file}::${s.qualifiedName}`);
+function memoryDefinitions(symbolsOf: (key: string) => SymbolNode[]) {
 	return ({ key, def }: Reached): SymbolNode | undefined =>
-		[...byKey(key)].sort(
+		[...symbolsOf(key)].sort(
 			(a, b) =>
 				a.nameRange.line - b.nameRange.line ||
 				a.nameRange.column - b.nameRange.column,
@@ -102,67 +99,34 @@ function traitSections(implementing: string[], external: string[]) {
 	};
 }
 
-type Definition = Pick<SymbolNode, "kind" | "range" | "nameRange">;
-
-/** Whether a tuple or a braced body follows the name, so that values of the definition are made by calls. */
-function hasBody(
-	source: string,
-	{ range, nameRange }: Definition,
-	name: string,
-): boolean {
-	const lines = source.split("\n").slice(nameRange.line - 1, range.endLine);
-	if (lines.length === 0) return false;
-	lines.push(lines.pop()!.slice(0, range.endColumn));
-	const written = lines[0].slice(nameRange.column - 1, nameRange.endColumn);
-	if (written !== name && written !== `r#${name}`) return false;
-	lines[0] = lines[0].slice(nameRange.endColumn);
-	const tokens = lexRust(lines.join("\n"));
-	const at =
-		tokens[0]?.text === "<"
-			? afterGenerics(tokens, 0, matchingBrackets(tokens))
-			: 0;
-	const next = tokens[at]?.text;
-	// Behind `where` stands the braced body of a struct, or the `;` of a unit one.
-	return (
-		next === "(" ||
-		next === "{" ||
-		(next === "where" && tokens.at(-1)?.text === "}")
-	);
-}
-
 type Lookups = {
-	definitionsOf: (key: string) => Definition[];
+	kindsOf: (key: string) => Array<SymbolNode["kind"]>;
 	// The methods of the impls of a trait of this name that were linked to no trait's method.
 	unlinkedImplsOf: (traitName: string) => string[];
-	read: (file: string) => string | undefined;
 };
 
 /**
- * Whether empty lists about the target can show that nothing calls it: not where it has no symbol, where its uses are
- * not recorded as calls, or where it is a trait's method that an unrecognised impl may implement.
+ * Whether empty lists about the target can show that nothing calls it: not where it has no symbol, where it is no
+ * function or method, or where it is a trait's method that an unrecognised impl may implement. A struct or variant is
+ * out because only its calls have rows, and not its uses by name, such as `.map(Id)`, or in unknown macros.
  */
 function canBeFull(
 	targetKey: string,
-	{ definitionsOf, unlinkedImplsOf, read }: Lookups,
+	{ kindsOf, unlinkedImplsOf }: Lookups,
 ): boolean {
 	const { file, name } = splitKey(targetKey);
-	const definitions = definitionsOf(targetKey);
+	// A getter has the key of its field, and no use of a field is a call of the getter.
+	const kinds = kindsOf(targetKey).filter((kind) => kind !== "property");
+	if (
+		kinds.length === 0 ||
+		!kinds.every((kind) => kind === "function" || kind === "method")
+	)
+		return false;
 	const owner = name.split(".");
 	const method = owner.pop()!;
-	const isCallable = (definition: Definition): boolean => {
-		if (definition.kind === "function" || definition.kind === "method")
-			return true;
-		if (definition.kind !== "struct" && definition.kind !== "enum_member")
-			return false;
-		const source = read(file);
-		return source !== undefined && hasBody(source, definition, method);
-	};
-	if (definitions.length === 0 || !definitions.every(isCallable)) return false;
 	const isOfTrait =
 		owner.length > 0 &&
-		definitionsOf(`${file}::${owner.join(".")}`).some(
-			(d) => d.kind === "interface",
-		);
+		kindsOf(`${file}::${owner.join(".")}`).includes("interface");
 	return (
 		!isOfTrait ||
 		!unlinkedImplsOf(owner.at(-1)!).some((key) => key.endsWith(`.${method}`))
@@ -185,7 +149,11 @@ export function rustInMemory(
 		memorySource(calls, extra?.traitImpls ?? []),
 		maxHops,
 	);
-	const definitionOf = memoryDefinitions(extra?.symbols ?? []);
+	const symbolsOf = grouped(
+		extra?.symbols ?? [],
+		(s) => `${s.file}::${s.qualifiedName}`,
+	);
+	const definitionOf = memoryDefinitions(symbolsOf);
 	const toHit = (reached: Reached): BlastHit => {
 		const { file, name } = splitKey(reached.key);
 		const fn = functions.find(
@@ -214,17 +182,13 @@ export function rustInMemory(
 		canBeFull:
 			!extra ||
 			canBeFull(targetKey, {
-				definitionsOf: grouped(
-					extra.symbols,
-					(s) => `${s.file}::${s.qualifiedName}`,
-				),
+				kindsOf: (key) => symbolsOf(key).map((s) => s.kind),
 				unlinkedImplsOf: (traitName) =>
 					(extra.traitImpls ?? []).flatMap((row) =>
 						row.traitName === traitName && !row.traitMethodKey
 							? [row.methodKey]
 							: [],
 					),
-				read: reader(extra.worktreePath),
 			}),
 	};
 }
@@ -286,7 +250,6 @@ export function rustFromDb(
 	db: Database.Database,
 	targetKey: string,
 	maxHops: number,
-	worktreePath: string | undefined,
 ) {
 	const walk = walkRustCallers(targetKey, sqlSource(db), maxHops);
 	const exportedFn = db.prepare(
@@ -295,9 +258,7 @@ export function rustFromDb(
 	const definitions = db.prepare(
 		"SELECT exported, line, col, end_line, end_col FROM symbols WHERE key = ? ORDER BY name_line, name_col",
 	);
-	const shapes = db.prepare(
-		"SELECT kind, line, col, end_line, end_col, name_line, name_col, name_end_line, name_end_col FROM symbols WHERE key = ?",
-	);
+	const kinds = db.prepare("SELECT kind FROM symbols WHERE key = ?");
 	// `IS NULL` is what the index on `trait_method_key` answers.
 	const unlinked = db.prepare(
 		"SELECT method_key AS k FROM trait_impls WHERE trait_method_key IS NULL AND trait_name = ?",
@@ -343,32 +304,12 @@ export function rustFromDb(
 			external.map((r) => r.n),
 		),
 		canBeFull: canBeFull(targetKey, {
-			definitionsOf: (key) =>
-				(
-					shapes.all(key) as Array<{
-						kind: SymbolNode["kind"];
-						line: number;
-						col: number;
-						end_line: number;
-						end_col: number;
-						name_line: number;
-						name_col: number;
-						name_end_line: number;
-						name_end_col: number;
-					}>
-				).map((r) => ({
-					kind: r.kind,
-					range: rowRange(r.line, r.col, r.end_line, r.end_col)!,
-					nameRange: rowRange(
-						r.name_line,
-						r.name_col,
-						r.name_end_line,
-						r.name_end_col,
-					)!,
-				})),
+			kindsOf: (key) =>
+				(kinds.all(key) as Array<{ kind: SymbolNode["kind"] }>).map(
+					(r) => r.kind,
+				),
 			unlinkedImplsOf: (traitName) =>
 				(unlinked.all(traitName) as Array<{ k: string }>).map((r) => r.k),
-			read: reader(worktreePath),
 		}),
 	};
 }

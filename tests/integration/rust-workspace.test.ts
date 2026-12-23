@@ -1355,7 +1355,7 @@ describe("blast_radius says what it cannot see", () => {
 			]);
 	});
 
-	it("is full only for kinds whose uses are recorded", async () => {
+	it("is full only for functions and methods", async () => {
 		const answers = await crate(
 			"kinds2",
 			[
@@ -1367,8 +1367,7 @@ describe("blast_radius says what it cannot see", () => {
 				"pub struct Unit;",
 				"pub struct Pair(u8);",
 				"pub struct Braced { pub x: u8 }",
-				"pub struct Generic<T>(pub T) where T: Copy;",
-				"pub struct Empty<T> where T: Copy;",
+				"impl Braced { pub fn lone(&self) {} }",
 				"pub fn lone() {}",
 				"pub fn f() { check!(); let _ = (LIMIT, NAME, E::Unit, E::Tuple(1), Unit, Pair(1), Braced { x: 1 }); }",
 				"",
@@ -1380,15 +1379,61 @@ describe("blast_radius says what it cannot see", () => {
 			["NAME", "partial"],
 			["E", "partial"],
 			["E.Unit", "partial"],
-			["E.Unused", "full"],
+			["E.Tuple", "partial"],
+			["E.Unused", "partial"],
 			["T", "partial"],
 			["Unit", "partial"],
+			["Pair", "partial"],
+			["Braced", "partial"],
+			["Braced.x", "partial"],
+			["Braced.lone", "full"],
 			["lone", "full"],
-			["E.Tuple", "full"],
-			["Pair", "full"],
-			["Braced", "full"],
-			["Generic", "full"],
-			["Empty", "partial"],
+		])
+			for (const r of answers(name))
+				expect([name, r.confidence]).toEqual([name, confidence]);
+	});
+
+	it("lists the calls of a constructor and stays partial for its other uses", async () => {
+		const answers = await crate(
+			"ctors",
+			[
+				"pub enum Error { Io(std::io::Error) }",
+				'pub fn read() -> Result<String, Error> { std::fs::read_to_string("a").map_err(Error::Io) }',
+				"pub struct Id(pub u8);",
+				"pub fn quit() { tokio::select! { _ = tick() => send(Id(1)) } }",
+				"pub struct Pair(pub u8);",
+				"pub fn pair() -> Pair { Pair(1) }",
+				"",
+			].join("\n"),
+		);
+		for (const [name, callers] of [
+			["Error.Io", 0],
+			["Id", 0],
+			["Pair", 1],
+		] as const)
+			for (const r of answers(name))
+				expect([name, r.totalAffected, r.confidence]).toEqual([
+					name,
+					callers,
+					"partial",
+				]);
+	});
+
+	it("overlooks a field of a method's name, but no other namesake", async () => {
+		const answers = await crate(
+			"namesakes",
+			[
+				"pub struct S { name: String, age: u8 }",
+				"impl S { pub fn name(&self) -> &str { &self.name } }",
+				"pub fn check() {}",
+				"macro_rules! check { () => {} }",
+				"",
+			].join("\n"),
+		);
+		for (const [name, confidence] of [
+			["S.name", "full"],
+			["S.age", "partial"],
+			["check", "partial"],
 		])
 			for (const r of answers(name))
 				expect([name, r.confidence]).toEqual([name, confidence]);
