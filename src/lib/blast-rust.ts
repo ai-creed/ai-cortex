@@ -116,7 +116,9 @@ export function rustInMemory(
 	};
 	return {
 		...rustTiers(walk.proved, extra ? walk.viaTrait : [], toHit),
-		keptOut: walk.sharedName.length + (extra ? 0 : walk.keptOut.length),
+		shared: { keys: walk.sharedKeys, calls: walk.sharedName },
+		// With `extra` these are listed as callers via a trait.
+		keptOut: extra ? 0 : walk.keptOut.length,
 	};
 }
 
@@ -213,6 +215,6 @@ export function rustFromDb(
 	};
 	return {
 		...rustTiers(walk.proved, walk.viaTrait, toHit),
-		keptOut: walk.sharedName.length,
+		shared: { keys: walk.sharedKeys, calls: walk.sharedName },
 	};
 }

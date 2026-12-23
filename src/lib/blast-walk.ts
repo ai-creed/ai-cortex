@@ -25,6 +25,7 @@ export type Reached = {
 export type Walk = {
 	proved: Reached[];
 	viaTrait: Reached[];
+	sharedKeys: string[];
 	sharedName: LinkedCall[];
 	keptOut: LinkedCall[];
 };
@@ -187,13 +188,22 @@ export function walkRustCallers(
 
 	const provedByKey = byKey(proved.values());
 	const viaByKey = byKey(viaTrait.values());
-	const sharedName = [...new Set([...provedByKey.keys(), ...viaByKey.keys()])]
+	// A caller of a key that was reached at `maxHops` would be a hop too far.
+	const sharedKeys = [
+		...new Set(
+			[...provedByKey.values(), ...viaByKey.values()]
+				.filter((reached) => reached.hop < maxHops)
+				.map((reached) => reached.key),
+		),
+	];
+	const sharedName = sharedKeys
 		.flatMap(callsTo)
 		.filter((call) => call.toDef === 0);
 	for (const key of provedByKey.keys()) viaByKey.delete(key);
 	return {
 		proved: [...provedByKey.values()],
 		viaTrait: [...viaByKey.values()],
+		sharedKeys,
 		sharedName,
 		keptOut,
 	};

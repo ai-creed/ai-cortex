@@ -28,7 +28,10 @@ import { rustLimit } from "../../src/lib/rust/analyze.js";
 import { lexRust } from "../../src/lib/rust/lexer.js";
 import { suggestRepo } from "../../src/lib/suggest.js";
 import { initRepo, makeTempRoot } from "../helpers/git-repos.js";
-import { indexFixture } from "../helpers/index-fixture.js";
+import {
+	OTHER_LANGUAGE_FIXTURES,
+	indexFixture,
+} from "../helpers/index-fixture.js";
 import { targets } from "../helpers/rust-analyze.js";
 
 const FIXTURE = new URL("../fixtures/rust-workspace", import.meta.url);
@@ -968,5 +971,219 @@ describe("blast_radius walks definitions", () => {
 			},
 		);
 		expect(inMemory.tiers[0].hits).toEqual([hit]);
+	});
+});
+
+describe("blast_radius lists unproved callers", () => {
+	const W = "crates/core/src/walk.rs";
+	const H = "crates/core/src/shared.rs";
+	const blast = (file: string, qualifiedName: string, maxHops?: number) =>
+		queryBlastRadiusDb(dbPath, { file, qualifiedName }, { maxHops });
+
+	/** Indexes a crate of this one file. */
+	async function crate(name: string, source: string) {
+		const repo = initRepo(path.join(root, name), {
+			"Cargo.toml":
+				'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+			"src/lib.rs": source,
+		});
+		const { repoKey, worktreeKey } = await indexRepo(repo);
+		const db = getCacheDbFilePath(repoKey, worktreeKey);
+		return (qualifiedName: string) =>
+			queryBlastRadiusDb(db, { file: "src/lib.rs", qualifiedName })
+				.unprovedCallers!;
+	}
+
+	it.each([
+		[
+			"unknown target",
+			"crates/core/src/busy.rs",
+			"busy",
+			{
+				qualifiedName: "many",
+				reason: "unknown target",
+				text: "probe!(busy());",
+			},
+		],
+		[
+			"passed by name",
+			W,
+			"pass",
+			{
+				qualifiedName: "by_name",
+				reason: "passed by name",
+				text: "std::iter::once(()).map(pass).collect()",
+			},
+		],
+		[
+			"passed by name in an attribute",
+			W,
+			"default_limit",
+			{ qualifiedName: "Config", reason: "passed by name" },
+		],
+		[
+			"module scope, linked",
+			W,
+			"sized",
+			{
+				file: W,
+				reason: "module scope",
+				text: "const _: () = assert!(sized());",
+			},
+		],
+		[
+			"module scope, unknown",
+			"crates/core/src/macros.rs",
+			"code",
+			{
+				file: "crates/core/src/macros.rs",
+				reason: "module scope",
+				text: "custom!(code());",
+			},
+		],
+		[
+			"shared name",
+			H,
+			"helper_three",
+			{
+				qualifiedName: "entry_from",
+				reason: "shared name",
+				text: "let _ = X::from(1u8);",
+			},
+		],
+	])("reports each reason: %s", (_n, file, name, want) => {
+		const r = blast(file, name);
+		const hit = r.unprovedCallers!.entries.find(
+			(e) => e.reason === want.reason,
+		);
+		expect(hit).toMatchObject(want);
+		expect("qualifiedName" in hit!).toBe("qualifiedName" in want);
+		expect(r.confidence).toBe("partial");
+	});
+
+	it("reports each reason: custom!(parse()) at module scope", async () => {
+		const unproved = await crate(
+			"r1",
+			"pub fn parse() {}\nmacro_rules! custom {\n\t($e:expr) => {\n\t\tconst _: () = $e;\n\t};\n}\ncustom!(parse());\n",
+		);
+		expect(unproved("parse")).toEqual({
+			total: 1,
+			entries: [
+				{
+					file: "src/lib.rs",
+					callSite: { line: 7, column: 9, endLine: 7, endColumn: 15 },
+					text: "custom!(parse());",
+					reason: "module scope",
+				},
+			],
+		});
+	});
+
+	it("reports each reason: passed by name through the trait method", async () => {
+		const unproved = await crate(
+			"r2",
+			"pub trait Storage {\n\tfn save(&self);\n}\npub struct DiskStorage;\nimpl Storage for DiskStorage {\n\tfn save(&self) {}\n}\npub fn f(x: Option<&DiskStorage>) {\n\tx.map(Storage::save);\n}\n",
+		);
+		expect(unproved("DiskStorage.save").entries).toMatchObject([
+			{
+				qualifiedName: "f",
+				reason: "passed by name",
+				text: "x.map(Storage::save);",
+			},
+		]);
+	});
+
+	it("reports each reason: ambiguous name passed", async () => {
+		const unproved = await crate(
+			"r3",
+			"pub mod a {\n\tpub fn twice(_: u8) {}\n}\npub mod b {\n\tpub fn twice(_: u8) {}\n}\nuse a::*;\nuse b::*;\npub fn f(x: Option<u8>) {\n\tx.map(twice);\n}\n",
+		);
+		for (const target of ["a.twice", "b.twice"])
+			expect(unproved(target).entries).toMatchObject([
+				{ qualifiedName: "f", reason: "passed by name" },
+			]);
+	});
+
+	it("reports each reason: module scope through a trait", async () => {
+		const unproved = await crate(
+			"r4",
+			"pub trait Storage {\n\tfn save(&self);\n}\npub struct DiskStorage;\nimpl Storage for DiskStorage {\n\tfn save(&self) {}\n}\nstatic S: &dyn Storage = &DiskStorage;\nconst _: () = S.save();\n",
+		);
+		expect(unproved("DiskStorage.save").entries).toMatchObject([
+			{ reason: "module scope", text: "const _: () = S.save();" },
+		]);
+	});
+
+	it.each([
+		["helper", "entry", "partial"],
+		["helper_two", "entry_dyn", "full"],
+	])(
+		"AC18: the other caller appears nowhere: %s",
+		(target, absent, confidence) => {
+			const r = blast(H, target);
+			expect(r.unprovedCallers).toEqual({ total: 0, entries: [] });
+			expect(JSON.stringify(r)).not.toContain(`"qualifiedName":"${absent}"`);
+			expect(r.confidence).toBe(confidence);
+		},
+	);
+
+	it("reports shared names only within maxHops", () =>
+		expect(blast(H, "helper_three", 1).unprovedCallers).toEqual({
+			total: 0,
+			entries: [],
+		}));
+
+	it("returns 20 entries and the full total", () => {
+		const r = blast("crates/core/src/busy.rs", "busy");
+		expect([
+			r.unprovedCallers!.entries.length,
+			r.unprovedCallers!.total,
+			r.unresolvedEdges,
+		]).toEqual([20, 21, 21]);
+	});
+
+	it("total equals unresolvedEdges for every target", async () => {
+		const indexes = [{ cache, dbPath }];
+		for (const name of OTHER_LANGUAGE_FIXTURES)
+			indexes.push(await indexFixture(name, path.join(root, "all")));
+		for (const index of indexes) {
+			expect(index.cache.functions).not.toEqual([]);
+			for (const target of index.cache.functions) {
+				const stored = queryBlastRadiusDb(index.dbPath, target);
+				const memory = queryBlastRadius(
+					target,
+					index.cache.calls,
+					index.cache.functions,
+					{},
+					index.cache,
+				);
+				expect(stored.unprovedCallers!.total).toBe(stored.unresolvedEdges);
+				expect(memory.unprovedCallers).toEqual(stored.unprovedCallers);
+				expect(memory.unresolvedEdges).toBe(stored.unresolvedEdges);
+			}
+		}
+	});
+
+	it("a TypeScript target returns unprovedCallers", () => {
+		expect(blast("web/loose.ts", "target").unprovedCallers).toEqual({
+			total: 1,
+			entries: [
+				{
+					qualifiedName: "caller",
+					file: "web/loose.ts",
+					callSite: { line: 3, column: 2, endLine: 3, endColumn: 11 },
+					text: "x.target();",
+					reason: "unknown target",
+				},
+			],
+		});
+	});
+
+	it("a top-level TypeScript call is still not reported", () => {
+		expect(blast("web/top.ts", "f")).toMatchObject({
+			unresolvedEdges: 0,
+			confidence: "full",
+			unprovedCallers: { total: 0, entries: [] },
+		});
 	});
 });

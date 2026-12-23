@@ -24,6 +24,7 @@ export type {
 	BlastHit,
 } from "./models.js";
 export { queryBlastRadius } from "./blast-radius.js";
+export type { UnprovedCaller, UnprovedReason } from "./blast-unproved.js";
 export type {
 	BlastExtra,
 	BlastRadiusResult,

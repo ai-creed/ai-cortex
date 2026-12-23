@@ -29,7 +29,8 @@ const COLUMNS = {
 	imports: "from_path, to_path",
 	functions:
 		"qualified_name, file, exported, is_default_export, line, is_declaration_only, col, end_line, end_col, id",
-	calls: "from_key, to_key, kind, site_line, site_col, site_end_line, site_end_col",
+	calls:
+		"from_key, to_key, kind, site_line, site_col, site_end_line, site_end_col",
 	symbols:
 		"key, file, qualified_name, name, kind, container_key, exported, is_default_export, is_declaration_only, " +
 		"line, col, end_line, end_col, name_line, name_col, name_end_line, name_end_col",
@@ -55,12 +56,14 @@ export function contractRows(dbPath: string): Record<string, unknown[]> {
 		qualified_name: string;
 		file: string;
 	}>;
-	rows.blast = functions.map((fn) =>
-		queryBlastRadiusDb(dbPath, {
+	// The rows of 3.2 have no `unprovedCallers`.
+	rows.blast = functions.map((fn) => {
+		const { unprovedCallers: _, ...rest } = queryBlastRadiusDb(dbPath, {
 			qualifiedName: fn.qualified_name,
 			file: fn.file,
-		}),
-	);
+		});
+		return rest;
+	});
 	return rows;
 }
 

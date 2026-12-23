@@ -2,6 +2,12 @@ import fs from "node:fs";
 import Database from "better-sqlite3";
 import { rustFromDb, rustInMemory } from "./blast-rust.js";
 import { countHits, splitKey, tiersOf } from "./blast-tiers.js";
+import {
+	type Unproved,
+	dbUnproved,
+	memoryUnproved,
+	unprovedCallers,
+} from "./blast-unproved.js";
 import type {
 	BlastHit,
 	CallEdge,
@@ -24,12 +30,16 @@ export type BlastRadiusResult = {
 	overloadCount?: number;
 	// Rust only: callers that may run the target, because they call a trait's method.
 	callersViaTrait?: { totalAffected: number; tiers: BlastTier[] };
+	// The sites that could reach the target and are not proved to. In memory it takes `extra`.
+	unprovedCallers?: Unproved;
 };
 
 export type BlastExtra = Pick<
 	RepoCache,
 	"symbols" | "refs" | "imports" | "traitImpls" | "moduleCalls"
 > & { worktreePath?: string };
+
+const NOTHING_SHARED = { keys: [], calls: [] };
 
 export type BlastTier = {
 	hop: number;
@@ -117,21 +127,13 @@ export function queryBlastRadius(
 	const { tiers, totalAffected } =
 		rust ?? keyWalkInMemory(targetKey, calls, functions, maxHops);
 
-	// Count unresolved edges that could plausibly match target
-	const targetMethodPortion = target.qualifiedName.includes(".")
-		? target.qualifiedName.slice(target.qualifiedName.lastIndexOf(".") + 1)
-		: null;
-
-	let unresolvedEdges = rust?.keptOut ?? 0;
-	for (const edge of calls) {
-		if (!edge.to.startsWith("::")) continue;
-		const unresolvedName = edge.to.slice(2);
-		if (unresolvedName === target.qualifiedName) {
-			unresolvedEdges++;
-		} else if (targetMethodPortion && unresolvedName === targetMethodPortion) {
-			unresolvedEdges++;
-		}
-	}
+	const unproved = unprovedCallers(
+		target,
+		memoryUnproved(calls, extra),
+		rust?.shared ?? NOTHING_SHARED,
+		extra?.worktreePath,
+	);
+	const unresolvedEdges = unproved.total + (rust?.keptOut ?? 0);
 
 	return {
 		target: {
@@ -146,6 +148,7 @@ export function queryBlastRadius(
 		tiers,
 		overloadCount,
 		...(rust?.callersViaTrait ? { callersViaTrait: rust.callersViaTrait } : {}),
+		...(extra ? { unprovedCallers: unproved } : {}),
 	};
 }
 
@@ -282,6 +285,10 @@ export function queryBlastRadiusDb(
 		const exported = tfns.some((r) => r.exported === 1);
 		const overloadCount = tfns.length > 1 ? tfns.length : undefined;
 
+		const worktree = db
+			.prepare("SELECT value FROM meta WHERE key = 'worktreePath'")
+			.get() as { value: string } | undefined;
+
 		const rust = isRustTarget(target)
 			? rustFromDb(db, targetKey, maxHops)
 			: undefined;
@@ -289,27 +296,13 @@ export function queryBlastRadiusDb(
 		const { tiers, totalAffected } =
 			rust ?? keyWalkFromDb(db, targetKey, maxHops);
 
-		// unresolved edge count (confidence). Method-portion clause only for dotted names.
-		const methodPortion = target.qualifiedName.includes(".")
-			? target.qualifiedName.slice(target.qualifiedName.lastIndexOf(".") + 1)
-			: null;
-		const unknownTargets = methodPortion
-			? (
-					db
-						.prepare(
-							"SELECT COUNT(*) AS c FROM calls WHERE to_key = ? OR to_key = ?",
-						)
-						.get(`::${target.qualifiedName}`, `::${methodPortion}`) as {
-						c: number;
-					}
-				).c
-			: (
-					db
-						.prepare("SELECT COUNT(*) AS c FROM calls WHERE to_key = ?")
-						.get(`::${target.qualifiedName}`) as { c: number }
-				).c;
-
-		const unresolvedEdges = unknownTargets + (rust?.keptOut ?? 0);
+		const unproved = unprovedCallers(
+			target,
+			dbUnproved(db),
+			rust?.shared ?? NOTHING_SHARED,
+			worktree?.value,
+		);
+		const unresolvedEdges = unproved.total;
 
 		const targetRange = functionRanges(db)(target.file, target.qualifiedName);
 		return {
@@ -328,6 +321,7 @@ export function queryBlastRadiusDb(
 			...(rust?.callersViaTrait
 				? { callersViaTrait: rust.callersViaTrait }
 				: {}),
+			unprovedCallers: unproved,
 		};
 	} finally {
 		db.close();

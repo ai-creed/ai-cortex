@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { queryBlastRadiusDb } from "../../src/lib/blast-radius.js";
 import { ensureFreshDb } from "../../src/lib/cache-coordinator.js";
 import {
 	readFromDb,
@@ -84,6 +85,23 @@ describe("index rows", () => {
 		},
 	);
 });
+
+it.each(OTHER_LANGUAGE_FIXTURES)(
+	"existing fields are unchanged for every non-Rust function: %s",
+	async (name) => {
+		const { dbPath, cache } = await indexFixture(
+			name,
+			path.join(root, "unchanged"),
+		);
+		const blast = golden[name].blast;
+		expect(cache.functions).toHaveLength(blast.length);
+		cache.functions.forEach((fn, i) => {
+			const { unprovedCallers, ...rest } = queryBlastRadiusDb(dbPath, fn);
+			expect(unprovedCallers).toBeDefined();
+			expect(JSON.parse(JSON.stringify(rest))).toEqual(blast[i]);
+		});
+	},
+);
 
 describe("contract 3.3", () => {
 	let dbPath: string;

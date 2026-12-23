@@ -251,18 +251,17 @@ it("lists the calls it keeps out, the shared names up to maxHops", () => {
 	const shared = linked("s", "mid", { toDef: 0 });
 	const both = linked("d", "mid", { toDef: 0, traitDispatch: true });
 	const kept = linked("k", "base", { traitDispatch: true });
-	const walk = walkRustCallers(
-		key("t"),
-		source([
-			linked("base", "t"),
-			linked("mid", "base"),
-			shared,
-			both,
-			kept,
-			linked("u", "t", { toDef: 0 }),
-		]),
-		2,
-	);
+	const calls = source([
+		linked("base", "t"),
+		linked("mid", "base"),
+		shared,
+		both,
+		kept,
+		linked("u", "t", { toDef: 0 }),
+	]);
+	const walk = walkRustCallers(key("t"), calls, 3);
+	// `mid` is at hop 2, so what calls it is a hop too far for `maxHops` 2.
+	expect(walkRustCallers(key("t"), calls, 2).sharedName).toEqual([]);
 	expect(walk.sharedName).toEqual([shared, both]);
 	expect(walk.keptOut).toEqual([kept]);
 	expect(walk.proved.map((r) => r.key)).toEqual(["base", "u", "mid"].map(key));
