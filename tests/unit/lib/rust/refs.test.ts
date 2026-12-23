@@ -889,6 +889,88 @@ it.each<[string, "import" | "value", [string, string | undefined][]]>([
 	},
 );
 
+const TWO_FNS =
+	"mod a { pub fn parse() {} pub fn read() {} } mod b { pub fn parse() {} }\n";
+const SAME = "#[cfg(x)] use a::parse as p; #[cfg(not(x))] use b::parse as p;\n";
+const OTHER = "#[cfg(x)] use a::parse as p; #[cfg(not(x))] use a::read as p;\n";
+
+type Original = [name: string, original?: string, to?: string];
+
+it.each<[string, string, Original[]]>([
+	["one original name", `${SAME}fn f() { let _ = p; }`, [["p", "parse"]]],
+	["one original name, in a macro", `${SAME}custom!(p);`, [["p", "parse"]]],
+	[
+		"two original names",
+		`${OTHER}fn f() { let _ = p; }`,
+		[
+			["p", "parse"],
+			["p", "read"],
+		],
+	],
+	[
+		"two original names, in a macro",
+		`${OTHER}custom!(p);`,
+		[
+			["p", "parse"],
+			["p", "read"],
+		],
+	],
+	[
+		"two original names, by a path",
+		"mod r { #[cfg(x)] pub use crate::a::parse as p; #[cfg(not(x))] pub use crate::a::read as p; } fn f() { let _ = r::p; custom!(r::p); }",
+		[
+			["p", "parse"],
+			["p", "read"],
+			["p", "parse"],
+			["p", "read"],
+		],
+	],
+	[
+		"a name beside a rename to it",
+		"#[cfg(x)] use a::parse as read; #[cfg(not(x))] use a::read; fn f() { let _ = read; custom!(read); }",
+		[["read", "parse"], ["read"], ["read", "parse"], ["read"]],
+	],
+	[
+		"no rename",
+		"#[cfg(x)] use a::parse; #[cfg(not(x))] use b::parse; fn f() { let _ = parse; custom!(parse); }",
+		[["parse"], ["parse"]],
+	],
+	[
+		"a rename that is resolved",
+		"use a::parse as p; fn f() { let _ = p; custom!(p); }",
+		[
+			["p", undefined, "a.parse"],
+			["p", undefined, "a.parse"],
+		],
+	],
+	[
+		"a rename in code that does not parse",
+		"use a::parse as p; fn f() { let g = p; let x = ; }",
+		[["p", "parse"]],
+	],
+	[
+		"a rename that super reaches in the same macro",
+		"wrap! { use crate::a::parse as raw; mod child { const F: fn() = super::raw; } }",
+		[["raw", "parse"]],
+	],
+	[
+		"a string in an attribute",
+		`${OTHER}#[serde(default = "p")]\nstruct D;`,
+		[
+			["p", "parse"],
+			["p", "read"],
+		],
+	],
+])("keeps the original names of a value: %s", async (_n, source, expected) => {
+	const { refs } = await analyze({ [LIB]: TWO_FNS + source });
+	const values = refs!
+		.filter((r) => r.kind === "value")
+		.sort((x, y) => x.range.column - y.range.column);
+	expect(values.map((r) => [r.name, r.original, plain(r.to)])).toEqual(
+		expected.map(([name, original, to]) => [name, original, to]),
+	);
+});
+
 it("links a path from Self beside a glob in a macro", async () => {
 	const source = `
 mod m {}

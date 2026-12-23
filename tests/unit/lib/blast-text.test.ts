@@ -134,7 +134,12 @@ describe("calledName", () => {
 
 	it("reads no regex in a language that has none", () =>
 		expect(
-			found("a.cpp", "x.save((a) / g(1) / 2,\nx.save(3))", ["save", "save"], "save"),
+			found(
+				"a.cpp",
+				"x.save((a) / g(1) / 2,\nx.save(3))",
+				["save", "save"],
+				"save",
+			),
 		).toBe(1));
 
 	it.each([

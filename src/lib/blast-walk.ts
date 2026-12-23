@@ -25,9 +25,7 @@ export type Reached = {
 /** The keys at which the walk ends for want of a definition, and whether it does so at a call to one of them. */
 export type SharedNames = {
 	keys: string[];
-	isUnclear(
-		call: Pick<LinkedCall, "to" | "toDef" | "traitDispatch">,
-	): boolean;
+	isUnclear(call: Pick<LinkedCall, "to" | "toDef" | "traitDispatch">): boolean;
 };
 
 export type Walk = {

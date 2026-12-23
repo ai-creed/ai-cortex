@@ -395,6 +395,32 @@ describe("3.2 tables and meta", () => {
 		}
 	});
 
+	it("keeps the original name of a ref that a rename hides, and NULL for any other", () => {
+		const db = openStructuralDb(path.join(tmpDir, "wk.db"));
+		try {
+			const range = { line: 4, column: 2, endLine: 4, endColumn: 2 };
+			const file = "src/lib.rs";
+			const cache = richCache({
+				refs: [
+					{ file, name: "p", kind: "value", range, original: "one" },
+					{ file, name: "p", kind: "value", range, original: "two" },
+					{ file, name: "one", kind: "value", range },
+				],
+			});
+			replaceAll(db, cache);
+			expect(assembleCache(db)).toEqual(cache);
+			expect(
+				db.prepare("SELECT name, original, to_key FROM refs ORDER BY rowid").all(),
+			).toEqual([
+				{ name: "p", original: "one", to_key: null },
+				{ name: "p", original: "two", to_key: null },
+				{ name: "one", original: null, to_key: null },
+			]);
+		} finally {
+			db.close();
+		}
+	});
+
 	it("parses container_key back by the file prefix, even when the file path contains '::'", () => {
 		const db = openStructuralDb(path.join(tmpDir, "wk.db"));
 		try {

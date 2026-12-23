@@ -160,13 +160,22 @@ export function analyzeRust(
 	}
 }
 
-/** A position has one ref: that of the call before any other. */
+/**
+ * A position has one ref: that of the call before any other. Only a value without a target has one for each original name
+ * that it may have.
+ */
 function onePerPlace(refs: RefEdge[]): RefEdge[] {
-	const taken = new Set<string>();
-	return refs.filter(({ file, range }) => {
+	const taken = new Map<string, Set<string> | null>();
+	return refs.filter(({ file, range, kind, to, name, original = name }) => {
 		const place = `${file}:${range.line}:${range.column}`;
-		if (taken.has(place)) return false;
-		taken.add(place);
+		const isOpen = kind === "value" && to === undefined;
+		const names = taken.get(place);
+		if (names === undefined) {
+			taken.set(place, isOpen ? new Set([original]) : null);
+			return true;
+		}
+		if (!isOpen || !names || names.has(original)) return false;
+		names.add(original);
 		return true;
 	});
 }
@@ -181,7 +190,10 @@ function calledDefinition(
 	return one ? numberOf(one) : 0;
 }
 
-/** A call without a `calls` row keeps only its `refs` row; one outside any symbol goes to `moduleCalls`. */
+/**
+ * A call without a `calls` row keeps only its `refs` row; one outside any symbol goes to `moduleCalls`. An unproved one
+ * has a row for each original name that it may have.
+ */
 function rowsOf(
 	tracked: TrackedCall[],
 	numberOf: NumberOf,
@@ -209,8 +221,11 @@ function rowsOf(
 			outcome.kind === "linked"
 				? calledDefinition(numberOf, outcome)
 				: undefined;
+		const targets =
+			outcome.kind === "linked"
+				? [outcome.key]
+				: [...new Set(outcome.names)].map((name) => `::${name}`);
 		const row = {
-			to: outcome.kind === "linked" ? outcome.key : `::${outcome.name}`,
 			kind,
 			site,
 			...(outcome.kind === "linked" && outcome.traitDispatch
@@ -219,13 +234,15 @@ function rowsOf(
 			...(toDef === undefined ? {} : { toDef }),
 		};
 		const fromDef = call.from ? numberOf(call.from) : undefined;
-		if (from)
-			calls.push({
-				from,
-				...row,
-				...(fromDef === undefined ? {} : { fromDef }),
-			});
-		else moduleCalls.push({ file, ...row });
+		for (const to of targets)
+			if (from)
+				calls.push({
+					from,
+					to,
+					...row,
+					...(fromDef === undefined ? {} : { fromDef }),
+				});
+			else moduleCalls.push({ file, to, ...row });
 	}
 	return { calls, refs, moduleCalls };
 }

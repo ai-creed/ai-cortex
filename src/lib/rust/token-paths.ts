@@ -13,6 +13,7 @@ import { addTo } from "./module-graph.js";
 import {
 	mayCall,
 	mayName,
+	mayStartInRepo,
 	type ModuleGraph,
 	type Resolution,
 	resolvePath,
@@ -391,9 +392,9 @@ function bindings(tokens: Token[]): Map<string, number[]> {
 	return found;
 }
 
-/** What the `use` lines inside a macro say of the first name of a path at a token. */
+/** What the `use` lines inside a macro say of a path at a token. */
 export type Brought = {
-	// Those of the nearest lines around that bring it: several when `cfg` picks between them.
+	// What it stands for by the nearest lines that bring its first name: several when `cfg` picks between them.
 	paths: readonly (readonly string[])[] | undefined;
 	// Those of the nearest globs, when no line brings the name itself.
 	globs?: readonly (readonly string[])[];
@@ -463,7 +464,41 @@ export function macroUses(
 		seenPaths.set(use, paths);
 		return paths;
 	};
-	return (at, [name, ...rest]) => {
+	/** The lines that stand directly in `mod`, or without one in the module around the macro, and bring `key`. */
+	const directlyIn = (
+		key: string,
+		mod: MacroMod | null,
+		at: number,
+	): MacroUse | null => {
+		const list = uses.get(key);
+		if (!list) return null;
+		let use = around(list, mod ? mod.from + 1 : at);
+		while (use && (mod ? use.from > mod.from : use.outer)) use = use.outer;
+		return use && (!mod || use.from === mod.from) ? use : null;
+	};
+	/** What a path from `self` or `super` stands for by the lines of a module that is written in the same macro. */
+	const fromModule = (
+		at: number,
+		path: readonly string[],
+	): string[][] | null => {
+		let mod = around(mods, at);
+		let next = path[0] === "self" ? 1 : 0;
+		for (; path[next] === "super"; next++) {
+			// Further out is no longer in the macro.
+			if (!mod) return null;
+			mod = mod.outer;
+		}
+		const [head, ...rest] = path.slice(next);
+		// The lines of a block are not in the module that a path starts from.
+		if (next === 0 || !head || (!mod && isInBlock(file, tokens[at].start)))
+			return null;
+		const use = directlyIn(rest.length > 0 ? asHead(head) : head, mod, at);
+		return use && pathsOf(use).map((p) => [...p, ...rest]);
+	};
+	return (at, path) => {
+		const [name, ...rest] = path;
+		const own = fromModule(at, path);
+		if (own) return { paths: own, isDoubtful: true };
 		const mod = around(mods, at);
 		const inMod = mod !== null;
 		const use = nearest(rest.length > 0 ? asHead(name) : name, at);
@@ -479,7 +514,7 @@ export function macroUses(
 						!["crate", "", "self", "super", "Self"].includes(name),
 			};
 		}
-		const paths = pathsOf(use);
+		const paths = pathsOf(use).map((p) => [...p, ...rest]);
 		return {
 			paths,
 			isDoubtful:
@@ -609,6 +644,14 @@ function regionAt(file: FileDecls, offset: number): Region {
 export const modPathAt = (file: FileDecls, offset: number): string =>
 	regionAt(file, offset).scope.modPath.join(".");
 
+/** Whether a block that the tree shows is around an offset, inside of the innermost module. */
+function isInBlock(file: FileDecls, offset: number): boolean {
+	let node = file.tree.rootNode.descendantForIndex(offset);
+	while (node && node.type !== "block" && node.type !== "mod_item")
+		node = node.parent;
+	return node?.type === "block";
+}
+
 /** Whether `name` is a generic parameter of an item around an offset. */
 export function isGenericAt(
 	file: FileDecls,
@@ -628,13 +671,21 @@ export const mayNameAt = (
 	path: readonly string[],
 ): Decl[] => mayName(graph, regionAt(file, offset).scope, path);
 
-/** The name of a repo function that a call at `offset` may mean, whatever doubt there is about which. */
+/** The names of the repo functions that a call at `offset` may mean, whatever doubt there is about which. */
 export const mayCallAt = (
 	graph: ModuleGraph,
 	file: FileDecls,
 	offset: number,
 	path: readonly string[],
-): string | undefined => mayCall(graph, regionAt(file, offset).scope, path);
+): string[] => mayCall(graph, regionAt(file, offset).scope, path);
+
+/** Whether a path at `offset` without an answer may start in the repo. */
+export const mayStartInRepoAt = (
+	graph: ModuleGraph,
+	file: FileDecls,
+	offset: number,
+	path: readonly string[],
+): boolean => mayStartInRepo(graph, regionAt(file, offset).scope, path);
 
 /** What a path written at `offset` names, seen from the modules and blocks around it. */
 export function resolveAt(

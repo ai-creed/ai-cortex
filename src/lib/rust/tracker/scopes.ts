@@ -2,7 +2,12 @@ import type { Node } from "web-tree-sitter";
 import { rangeFromNode } from "../../adapters/_range.js";
 import type { CallEdge } from "../../models.js";
 import { blockAt } from "../blocks.js";
-import { type Decl, type FileDecls, isFunction } from "../declarations.js";
+import {
+	type Decl,
+	type FileDecls,
+	isFunction,
+	type UseDecl,
+} from "../declarations.js";
 import { genericsIn } from "../lists.js";
 import type { Outcome } from "../methods.js";
 import { KEYWORD_SEGMENTS, segmentsIn } from "../module-graph.js";
@@ -11,6 +16,7 @@ import {
 	type Brings,
 	innermostBrings,
 	mayCall,
+	mayStartInRepo,
 	type Resolution,
 	resolvePath,
 	type Scope,
@@ -319,47 +325,62 @@ export function isConstant(
 }
 
 /**
- * The name that a call or a struct literal through an alias means. One row is the limit, so where `cfg` picks between
- * renames it is the first original, for a call the first that is a repo function if there is one.
+ * The names that a call or a struct literal through an alias may mean: one for each original where `cfg` picks between
+ * renames, as far as the repo has them.
  */
-export function originalName(
+export function originalNames(
 	walk: Walk,
 	segments: readonly string[],
 	ns: "value" | "type",
 	found: Resolution | null,
 	frame: Frame,
 	context: Context,
-): string {
+): string[] {
 	const name = segments.at(-1)!;
-	if (found?.kind === "decls") {
-		const [first] = found.decls;
-		if (found.decls.every((d) => d.name === first.name)) return first.name;
-	}
 	const isCall = ns === "value";
-	const meant =
-		isCall && mayCall(walk.graph, scopeOf(walk, frame, context), segments);
-	if (meant) return meant;
-	// The last name of a longer path is not looked up where the aliases of this module are.
-	if (segments.length > 1) return name;
-	const here = context.modPath.join(".");
-	const originals = [
-		...frame.locals.flatMap(({ uses }) => uses.map(({ use }) => use)),
-		...walk.file.uses.filter((u) => u.modPath.join(".") === here),
-	].flatMap((u) =>
-		u.alias === name && !(isCall && u.onlyType) ? [u.path] : [],
+	const mayMean = (path: readonly string[]): string[] =>
+		isCall ? mayCall(walk.graph, scopeOf(walk, frame, context), path) : [];
+	const decls = found?.kind === "decls" ? found.decls : [];
+	if (decls.length > 0 && decls.every((d) => d.name === decls[0].name))
+		return [decls[0].name];
+	const meant = new Set(
+		decls.flatMap((d) =>
+			isCall && isFunction(d) ? d.name : (madeName(walk, [d]) ?? []),
+		),
 	);
+	// The last name of a longer path is not looked up where the aliases of this module are.
+	if (segments.length > 1) {
+		for (const own of mayMean(segments)) meant.add(own);
+		return meant.size > 0 ? [...meant] : [name];
+	}
+	const { paths, isSure } = aliasesOf(walk, name, isCall, frame, context);
 	const { any, made } = repoNamesOf(walk.graph);
 	const isOurs = (own: string): boolean =>
 		made.has(own) || (isCall && any.has(own));
-	const resolved = originals.map((path) => ({
+	const resolved = paths.map((path) => ({
+		path,
 		own: path.at(-1)!,
 		found: resolve(walk, path, ns, frame, context),
 	}));
-	for (const { own, found: behind } of resolved) {
-		if (isOurs(own) && behind.kind !== "outside") return own;
+	// Those that only lack an answer since a macro could bring the crate that they start with.
+	const unlikely: string[] = [];
+	for (const { path, own, found: behind } of resolved) {
+		if (behind.kind === "outside") continue;
 		const second = behind.kind === "decls" && madeName(walk, behind.decls);
-		if (second) return second;
+		const names = mayMean(path);
+		const isLikely =
+			behind.kind !== "unknown" ||
+			mayStartInRepo(walk.graph, scopeOf(walk, frame, context), path);
+		if (names.length > 0) for (const n of names) meant.add(n);
+		else if (isOurs(own))
+			if (isLikely) meant.add(own);
+			else unlikely.push(own);
+		else if (second) meant.add(second);
 	}
+	// What is further out is hidden by a line that is there whatever `cfg` decides.
+	if (!isSure) for (const own of mayMean(segments)) meant.add(own);
+	if (meant.size > 0) return [...meant];
+	if (unlikely.length > 0) return unlikely;
 	// A macro or a glob may bring the repo item of the written name, where no `use` line shows it.
 	// A constructor of the repo may stand beside the rename without a `use` line of its own, so only a call that can mean
 	// nothing but a function is ruled out this way.
@@ -369,7 +390,33 @@ export function originalName(
 		resolved.length > 0 &&
 		resolved.every((r) => r.found.kind === "outside") &&
 		!mayBringUnseen(walk, frame);
-	return isOurs(name) && !isOnlyOutside ? name : (resolved[0]?.own ?? name);
+	return [isOurs(name) && !isOnlyOutside ? name : (resolved[0]?.own ?? name)];
+}
+
+/**
+ * The paths that the `use` lines around give the name `name`, from the inside out. `isSure`: one of a body is there
+ * whatever `cfg` decides, and hides those further out.
+ */
+function aliasesOf(
+	walk: Walk,
+	name: string,
+	isCall: boolean,
+	frame: Frame,
+	context: Context,
+): { paths: (readonly string[])[]; isSure: boolean } {
+	const isAliasLine = (use: UseDecl): boolean =>
+		use.alias === name && !(isCall && use.onlyType);
+	const paths: (readonly string[])[] = [];
+	for (const { uses } of frame.locals) {
+		const lines = uses.filter(({ use }) => isAliasLine(use));
+		for (const { use } of lines) paths.push(use.path);
+		if (lines.some(({ gated }) => !gated)) return { paths, isSure: true };
+	}
+	const here = context.modPath.join(".");
+	for (const use of walk.file.uses)
+		if (use.modPath.join(".") === here && isAliasLine(use))
+			paths.push(use.path);
+	return { paths, isSure: false };
 }
 
 /** The one name of the structs and variants behind `decls`, such as behind a type alias. */
@@ -418,12 +465,17 @@ export function record(
 		site: rangeFromNode(site),
 		kind,
 		outcome: context.poisoned
-			? {
-					kind: "unproved",
-					name: outcome.kind === "unproved" ? outcome.name : writtenName,
-				}
+			? { kind: "unproved", names: namesOf(outcome) ?? [writtenName] }
 			: outcome,
 	});
+}
+
+/** The original names of the functions, structs or variants that a call may reach. */
+export function namesOf(outcome: Outcome): readonly string[] | undefined {
+	if (outcome.kind === "unproved") return outcome.names;
+	return outcome.kind === "linked"
+		? [...new Set(outcome.candidates.map((d) => d.name))]
+		: undefined;
 }
 
 /** What the names that a macro may bind were before no longer holds in the rest of the block. */

@@ -175,6 +175,7 @@ export type RefEdge = {
 	kind: RefKind;
 	range: Range; // identifier token range
 	to?: string; // symbols key, absent when unresolved
+	original?: string; // of an unresolved Rust `value`: the name behind the alias `name`, one row for each
 	from?: string; // enclosing symbols key, absent at module scope
 };
 

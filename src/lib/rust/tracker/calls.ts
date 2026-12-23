@@ -1,6 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import { rangeFromNode } from "../../adapters/_range.js";
-import type { CallEdge } from "../../models.js";
+import type { CallEdge, RefEdge } from "../../models.js";
 import { type Decl, type FileDecls, isFunction } from "../declarations.js";
 import { byEntry, byPlace, entriesOf, type Entry } from "../lists.js";
 import {
@@ -18,7 +18,7 @@ import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { STD_TRAIT_MODULES, STD_TRAITS } from "../std-names.js";
 import { stdMethod, words } from "../std-table.js";
 import { namedType, type Ty } from "../types.js";
-import { repoNamesOf } from "../values.js";
+import { repoNamesOf, unresolvedRows } from "../values.js";
 import {
 	constructorOf,
 	declaredResult,
@@ -32,7 +32,8 @@ import {
 	hasHole,
 	lookupName,
 	nameOf,
-	originalName,
+	namesOf,
+	originalNames,
 	record,
 	resolve,
 	scopeOf,
@@ -175,9 +176,9 @@ export function structLiteral(
 					? { kind: "local" }
 					: {
 							kind: "unproved",
-							name: segments
-								? originalName(walk, segments, "type", found, frame, context)
-								: nameOf(walk, name),
+							names: segments
+								? originalNames(walk, segments, "type", found, frame, context)
+								: [nameOf(walk, name)],
 						};
 	}
 	record(walk, name, node, "new", outcome, context);
@@ -213,8 +214,8 @@ type Target = {
 	decide?: (types: Ty[]) => Target;
 };
 
-const unprovedTarget = (name: string): Target => ({
-	outcome: { kind: "unproved", name },
+const unprovedTarget = (...names: string[]): Target => ({
+	outcome: { kind: "unproved", names },
 	takes: () => [],
 	type: () => UNKNOWN,
 	kind: "call",
@@ -260,7 +261,7 @@ function resolved(
 ): Target {
 	const unproved = () =>
 		unprovedTarget(
-			originalName(walk, segments, "value", found, frame, context),
+			...originalNames(walk, segments, "value", found, frame, context),
 		);
 	if (found.kind === "outside") {
 		const last = found.path.at(-1)!;
@@ -463,6 +464,15 @@ export function pathCall(
 	const segments = segmentsOf(walk, callee);
 	if (!segments) return unprovedTarget(name);
 	const [head] = segments;
+	/** The target where something of the function may take the place of what the path means in the module. */
+	const doubted = (): Target => {
+		const found = meantBy(segments, "value");
+		return found.kind === "outside"
+			? unprovedTarget(name)
+			: unprovedTarget(
+					...originalNames(walk, segments, "value", found, frame, context),
+				);
+	};
 
 	if (segments.length === 1) {
 		const named = lookupName(walk, frame, head, "value", context);
@@ -491,7 +501,7 @@ export function pathCall(
 				type: () => signature.at(-1) ?? UNKNOWN,
 			};
 		}
-		if (named) return unprovedTarget(name);
+		if (named) return named.k === "doubt" ? doubted() : unprovedTarget(name);
 		if (head === "Self")
 			return context.self.k === "repo"
 				? {
@@ -536,6 +546,7 @@ export function pathCall(
 	// The bounds of a type parameter say which functions it has.
 	if (local?.k === "generic" && local.type.k === "bound")
 		return segments.length === 2 ? onType(local.type) : unprovedTarget(name);
+	if (local?.k === "doubt") return doubted();
 	if (local && local.k !== "item") return unprovedTarget(name);
 	const found = meantBy(segments, "value");
 	const whole = () => {
@@ -733,24 +744,28 @@ export function passedByName(
 			"generic";
 	if (isConst) return;
 	const { outcome } = pathCall(walk, path, NOT_WRITTEN, frame, context);
-	let to: string | undefined;
-	if (outcome.kind === "linked") {
-		if (!outcome.candidates.every(isFunction)) return;
-		// Where the source did not parse, a variable of the name may be missing.
-		to = context.poisoned ? undefined : outcome.key;
-	} else if (outcome.kind === "unproved") {
-		const { any, free } = repoNamesOf(walk.graph);
-		if (!(path.type === "identifier" ? free : any).has(outcome.name)) return;
-	} else return;
+	const name = nameOf(walk, nameNode);
 	const from = context.from?.key;
-	walk.values.push({
+	const row: RefEdge = {
 		file: walk.file.file,
-		name: nameOf(walk, nameNode),
+		name,
 		kind: "value",
 		range: rangeFromNode(nameNode),
-		...(to === undefined ? {} : { to }),
 		...(from ? { from } : {}),
-	});
+	};
+	const isLinked = outcome.kind === "linked";
+	if (isLinked && !outcome.candidates.every(isFunction)) return;
+	// Where the source did not parse, a variable of the name may be missing.
+	if (isLinked && !context.poisoned) {
+		walk.values.push({ ...row, to: outcome.key });
+		return;
+	}
+	const { any, free } = repoNamesOf(walk.graph);
+	const reachable = path.type === "identifier" ? free : any;
+	const names = (namesOf(outcome) ?? []).filter(
+		(own) => isLinked || reachable.has(own),
+	);
+	walk.values.push(...unresolvedRows(row, names));
 }
 
 /** A call expression. `first`: the type of its receiver or of the callee that is evaluated first. */

@@ -11,7 +11,7 @@ import {
 } from "./lexer.js";
 import type { ModuleGraph, Resolution } from "./modules.js";
 import { heldBy } from "./source.js";
-import { callers, notCalls, rangesIn } from "./sweep.js";
+import { callers, notCalls, originalsIn, rangesIn } from "./sweep.js";
 import {
 	type Brought,
 	isGenericAt,
@@ -48,6 +48,15 @@ export function repoNamesOf(graph: ModuleGraph): RepoNames {
 	}
 	return found;
 }
+
+/** The rows of a value without a target: one for each original name that it may have. */
+export const unresolvedRows = (
+	row: RefEdge,
+	names: readonly string[],
+): RefEdge[] =>
+	[...new Set(names)].map((name) =>
+		name === row.name ? row : { ...row, original: name },
+	);
 
 // Built-in attributes that take strings which are never paths.
 const PLAIN_STRINGS = new Set(
@@ -206,11 +215,13 @@ export function sweepValues(
 	const uses = useLines(tokens);
 	const usedInMacro = macroUses(file, tokens);
 	const rangeOf = rangesIn(file.source);
+	const originals = originalsIn(file, graph, any);
 	const found: {
 		start: number;
 		end: number;
 		name: string;
 		to: string | undefined;
+		names: string[]; // the original ones, of a row without a target
 	}[] = [];
 
 	const mayBeFunction = (start: number, segments: readonly string[]) =>
@@ -225,10 +236,7 @@ export function sweepValues(
 		return one ? decls[0].key : undefined;
 	};
 
-	/**
-	 * Takes the row of a path, if it can mean a repo function. `used`: what the `use` lines inside a macro say of the
-	 * first name of the path, which is read from them.
-	 */
+	/** Takes the rows of a path, if it can mean a repo function. `used`: what the `use` lines inside a macro say of it. */
 	const take = (
 		start: number,
 		end: number,
@@ -237,8 +245,10 @@ export function sweepValues(
 	): void => {
 		const name = segments[segments.length - 1];
 		if (segments.length === 1 && isGenericAt(file, start, name)) return;
-		const brought = used?.paths?.map((p) => [...p, ...segments.slice(1)]);
+		const brought = used?.paths;
 		const paths = brought ?? [segments];
+		// A `use` line cannot name a method.
+		const reachable = brought && segments.length === 1 ? free : any;
 		const resolved = paths.map((p) =>
 			resolveAt(graph, file, start, p, "value"),
 		);
@@ -251,8 +261,6 @@ export function sweepValues(
 			if (found.kind === "decls") return found.decls.some(isFunction);
 			if (found.kind !== "unknown") return false;
 			if (path.length === 1) return mayBeFunction(start, path);
-			// A `use` line cannot name a method.
-			const reachable = brought && segments.length === 1 ? free : any;
 			if (!reachable.has(name) && !reachable.has(path.at(-1)!)) return false;
 			// A module of the name is what the path means, as in `serde(with = "..")`, unless a function may share it.
 			return (
@@ -260,8 +268,13 @@ export function sweepValues(
 				mayBeFunction(start, path)
 			);
 		});
+		if (!isMeant && !isGlobbed) return;
 		const to = used?.isDoubtful ? undefined : keyOf(resolved);
-		if (isMeant || isGlobbed) found.push({ start, end, name, to });
+		const names =
+			to === undefined
+				? originals(start, segments, used).filter((own) => reachable.has(own))
+				: [];
+		found.push({ start, end, name, to, names });
 	};
 
 	const wanted = new Set<number>();
@@ -326,15 +339,16 @@ export function sweepValues(
 	const callerAt = callers(file.decls);
 	return found
 		.sort((a, b) => a.start - b.start)
-		.map(({ start, end, name, to }) => {
+		.flatMap(({ start, end, name, to, names }) => {
 			const from = callerAt(start)?.key;
-			return {
+			const row: RefEdge = {
 				file: file.file,
 				name,
 				kind: "value",
 				range: rangeOf(start, end),
-				...(to === undefined ? {} : { to }),
 				...(from ? { from } : {}),
 			};
+			if (to !== undefined) return [{ ...row, to }];
+			return unresolvedRows(row, names.length > 0 ? names : [name]);
 		});
 }

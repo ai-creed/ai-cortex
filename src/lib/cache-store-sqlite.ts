@@ -67,10 +67,11 @@ CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file);
 CREATE TABLE IF NOT EXISTS refs (
   file TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
   line INTEGER NOT NULL, col INTEGER NOT NULL, end_line INTEGER NOT NULL, end_col INTEGER NOT NULL,
-  to_key TEXT, from_key TEXT
+  to_key TEXT, from_key TEXT, original TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_refs_to   ON refs(to_key);
 CREATE INDEX IF NOT EXISTS idx_refs_name ON refs(name);
+CREATE INDEX IF NOT EXISTS idx_refs_original ON refs(original) WHERE original IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_refs_file ON refs(file, line);
 CREATE TABLE IF NOT EXISTS reexports (
   file TEXT NOT NULL, exported_name TEXT NOT NULL, source_name TEXT NOT NULL, specifier TEXT NOT NULL
@@ -257,10 +258,10 @@ export function replaceAll(db: DB, cache: RepoCache): void {
 			});
 		}
 		const refIns = db.prepare(
-			"INSERT INTO refs (file, name, kind, line, col, end_line, end_col, to_key, from_key) VALUES (@file, @name, @kind, @line, @col, @end_line, @end_col, @to_key, @from_key)",
+			"INSERT INTO refs (file, name, kind, line, col, end_line, end_col, to_key, from_key, original) VALUES (@file, @name, @kind, @line, @col, @end_line, @end_col, @to_key, @from_key, @original)",
 		);
 		for (const r of cache.refs) {
-			refIns.run({ file: r.file, name: r.name, kind: r.kind, line: r.range.line, col: r.range.column, end_line: r.range.endLine, end_col: r.range.endColumn, to_key: r.to ?? null, from_key: r.from ?? null });
+			refIns.run({ file: r.file, name: r.name, kind: r.kind, line: r.range.line, col: r.range.column, end_line: r.range.endLine, end_col: r.range.endColumn, to_key: r.to ?? null, from_key: r.from ?? null, original: r.original ?? null });
 		}
 		const reIns = db.prepare("INSERT INTO reexports (file, exported_name, source_name, specifier) VALUES (@file, @exported_name, @source_name, @specifier)");
 		for (const x of cache.reexports) {
@@ -433,9 +434,10 @@ export function assembleCache(db: DB, options: ReadOptions = {}): RepoCache {
 		if (r.container_key !== null) s.containerQualifiedName = r.container_key.slice(r.file.length + 2); // the container is always in the same file
 		return s;
 	});
-	const refs: RefEdge[] = !nav ? [] : (db.prepare("SELECT * FROM refs ORDER BY rowid").all() as Array<{ file: string; name: string; kind: string; line: number; col: number; end_line: number; end_col: number; to_key: string | null; from_key: string | null }>).map((r) => {
+	const refs: RefEdge[] = !nav ? [] : (db.prepare("SELECT * FROM refs ORDER BY rowid").all() as Array<{ file: string; name: string; kind: string; line: number; col: number; end_line: number; end_col: number; to_key: string | null; from_key: string | null; original?: string | null }>).map((r) => {
 		const e: RefEdge = { file: r.file, name: r.name, kind: r.kind as RefEdge["kind"], range: { line: r.line, column: r.col, endLine: r.end_line, endColumn: r.end_col } };
 		if (r.to_key !== null) e.to = r.to_key;
+		if (r.original) e.original = r.original;
 		if (r.from_key !== null) e.from = r.from_key;
 		return e;
 	});

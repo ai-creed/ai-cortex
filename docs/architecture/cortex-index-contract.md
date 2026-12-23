@@ -121,13 +121,24 @@ CREATE TABLE refs (
   end_line  INTEGER NOT NULL,
   end_col   INTEGER NOT NULL,
   to_key    TEXT,              -- resolved symbols.key, NULL when unresolved
-  from_key  TEXT               -- enclosing symbols.key, NULL at module scope
+  from_key  TEXT,              -- enclosing symbols.key, NULL at module scope
+  original  TEXT               -- added in 3.3: the name behind a Rust alias, see below
 );
--- indexes: idx_refs_to(to_key), idx_refs_name(name), idx_refs_file(file, line)
+-- indexes: idx_refs_to(to_key), idx_refs_name(name), idx_refs_file(file, line),
+--          idx_refs_original(original) WHERE original IS NOT NULL
 ```
 
 For one Rust call site, `refs.to_key` equals the `to_key` in `calls` or
 `module_calls` whenever the call is linked.
+
+`original` is set only on an unresolved Rust `value` row whose name is an alias.
+After `use a::parse as p`, a `p` that is passed by name and cannot be linked has
+`name = 'p'` and `original = 'parse'`. Where `cfg` picks between renames of
+functions with different names, the position has one row for each distinct
+original name. In every other row, and always for other languages, `original` is
+NULL and `name` is the name to match. To find the unresolved values that may mean
+a function `parse`, match `original = 'parse'`, or `name = 'parse'` where
+`original` is NULL.
 
 ### `calls` columns added in 3.3
 
@@ -294,6 +305,8 @@ when it is absent they fall back to `functions`.
   The row is also `NULL` where the line brings items with different keys. Items
   with one key, such as a function that is declared once per `cfg` branch, are
   linked to that key.
+- A position has one row, except an unresolved Rust `value` with several original
+  names (section 7, `refs`).
 - A declaration's own name is not a ref.
 - The row set is deterministic for a given file content.
 
@@ -344,6 +357,11 @@ Rust does not follow these rules everywhere:
   not describe.
 - A call to a local `fn`, a closure, a function parameter or a function stored
   in a field has no `calls` row.
+- An unresolved call through an alias has the original name in `to_key`:
+  `::parse` after `use a::parse as p`. Where `cfg` picks between renames of
+  functions with different names, one site has one row in `calls` or
+  `module_calls` for each distinct original name. It still has one `refs` row,
+  with the written name.
 
 Invariants and limits consumers should rely on:
 

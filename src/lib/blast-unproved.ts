@@ -213,7 +213,7 @@ export function memoryUnproved(
 	const moduleCallsTo = grouped(extra?.moduleCalls ?? [], (c) => c.to);
 	const valuesTo = grouped(values, (v) => v.to);
 	const ambiguous = grouped(values, (v) =>
-		v.to === undefined ? v.name : undefined,
+		v.to === undefined ? (v.original ?? v.name) : undefined,
 	);
 	const refsIn = grouped(
 		(extra?.refs ?? []).filter(
@@ -304,7 +304,7 @@ export function dbUnproved(db: Database.Database): UnprovedSource {
 	);
 	// The `+` keeps the search on the names: every unresolved ref has no `to_key`.
 	const ambiguous = db.prepare(
-		`SELECT ${REF} FROM refs WHERE name = ? AND kind = 'value' AND +to_key IS NULL`,
+		`SELECT ${REF} FROM refs WHERE (original = @name OR (name = @name AND original IS NULL)) AND kind = 'value' AND +to_key IS NULL`,
 	);
 	const traits = db.prepare(
 		"SELECT DISTINCT trait_method_key AS k FROM trait_impls WHERE method_key = ? AND trait_method_key IS NOT NULL",
@@ -344,7 +344,7 @@ export function dbUnproved(db: Database.Database): UnprovedSource {
 			})),
 		valuesTo: (to) => (valuesTo.all(to) as RefColumns[]).map(valueOf),
 		ambiguousValues: (name) =>
-			(ambiguous.all(name) as RefColumns[]).map(valueOf),
+			(ambiguous.all({ name }) as RefColumns[]).map(valueOf),
 		traitMethodsOf: (key) =>
 			(traits.all(key) as Array<{ k: string }>).map((r) => r.k),
 		isNoMethod: (key) => {

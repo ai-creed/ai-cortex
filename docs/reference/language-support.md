@@ -143,7 +143,7 @@ What is proved, and so linked:
 
 What is shown as unproved:
 
-- A call that may be meant for the repo but cannot be settled has `to_key` `::name`. This covers two or more candidates, a receiver of unknown type, a type or trait that a macro may add methods to, and names used in macros that are not read as code.
+- A call that may be meant for the repo but cannot be settled has `to_key` `::name`. This covers two or more candidates, a receiver of unknown type, a type or trait that a macro may add methods to, and names used in macros that are not read as code. A call through an alias has the original name there. Where `cfg` picks between renames of different functions, it has one row for each of them, so `blast_radius` lists the site under each.
 - A call that is certainly outside the repo has no `calls` row, and neither has a call of a closure, a local `fn`, a function parameter or a function stored in a field. Where such a call has a `refs` row, the row stays unresolved.
 
 Matching by name alone never creates a link.
@@ -162,7 +162,6 @@ Known limits:
 - All `cfg` branches are read; no platform or feature is assumed.
 - `mod name;` inside an item macro such as `cfg_if!` is not followed.
 - A renaming `use` inside such a macro is not seen by code outside the macro.
-- A function passed by name under an alias whose target is in doubt may be missed.
 - A call that a macro builds from a bare name, as in `make!(a, save)`, is not seen.
 - A call through a name that another file renames may be missed.
 - Items inside function bodies are not listed, and a call to one has no `calls` row.

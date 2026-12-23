@@ -2,6 +2,7 @@ import type { Crate } from "./cargo.js";
 import { coversAll } from "./cfg.js";
 import { type Decl, type FileDecls, isFunction } from "./declarations.js";
 import {
+	KEYWORD_SEGMENTS,
 	type ModuleGraph,
 	modulesAt,
 	placeOf,
@@ -90,18 +91,55 @@ export const mayName = (
 	});
 
 /**
- * The name of a repo function that a call by `path` may mean, whatever doubt there is about which: the first original
- * behind an alias, else the written name when a function has it.
+ * The names of the repo functions that a call by `path` may mean, whatever doubt there is about which: the originals
+ * behind an alias, and the written name when a function has it.
  */
-export function mayCall(
+export const mayCall = (
 	graph: ModuleGraph,
 	scope: Scope,
 	path: readonly string[],
-): string | undefined {
-	const names = mayName(graph, scope, path)
-		.filter(isFunction)
-		.map((d) => d.name);
-	return names.find((name) => name !== path.at(-1)) ?? names[0];
+): string[] => [
+	...new Set(
+		mayName(graph, scope, path)
+			.filter(isFunction)
+			.map((d) => d.name),
+	),
+];
+
+const written = new WeakMap<ModuleGraph, ReadonlySet<string>>();
+
+/** The names behind the word `mod` anywhere in the repo, also in a macro. `$` or `#`: a macro makes one up. */
+function writtenModules(graph: ModuleGraph): ReadonlySet<string> {
+	let found = written.get(graph);
+	if (!found) {
+		found = new Set(
+			[...graph.files.values()].flatMap(({ source }) =>
+				Array.from(
+					source.matchAll(/\bmod\s+(?:r#)?([$#]|\w+)/gu),
+					([, name]) => name,
+				),
+			),
+		);
+		written.set(graph, found);
+	}
+	return found;
+}
+
+/**
+ * Whether a path without an answer may start in the repo. If not, it only lacks one because a macro could bring anything,
+ * and starts with a crate that the manifest does not list.
+ */
+export function mayStartInRepo(
+	graph: ModuleGraph,
+	scope: Scope,
+	path: readonly string[],
+): boolean {
+	const [head] = path;
+	if (path.length < 2 || KEYWORD_SEGMENTS.has(head)) return true;
+	const modules = writtenModules(graph);
+	if ([head, "$", "#"].some((name) => modules.has(name))) return true;
+	const { kind } = resolvePath(graph, scope, [head], "type");
+	return kind !== "unknown" && kind !== "outside";
 }
 
 function resolutionOf(targets: Target[]): Resolution {

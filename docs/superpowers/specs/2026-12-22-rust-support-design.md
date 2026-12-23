@@ -149,7 +149,8 @@ library methods on `Option`, `Result`, `Vec`, slices, iterators, maps, `Mutex`
 and `RefCell`. A binding whose type is unknown hides any outer binding with the
 same name.
 
-Each call then has exactly one of these outcomes:
+Each call then has exactly one of these outcomes. An outcome is one row, except
+that an unproved call through an alias can have several, as described below:
 
 | What is known | Outcome |
 | --- | --- |
@@ -183,7 +184,11 @@ Each call then has exactly one of these outcomes:
   goes to `module_calls` (section 4). This rule comes before every other rule in
   this section, including the one for unknown macros.
 - An unproved call made through an alias (`use a::parse as p; p()`) stores the
-  original name, `::parse`. Its `refs` row keeps the written name.
+  original name, `::parse`. Where `cfg` picks between renames of functions with
+  different names (`use a::one as p` or `use a::two as p`), the site has one row
+  in `calls` or `module_calls` for each distinct original name, so that it is
+  listed under each function it may call. It keeps one `refs` row, with the
+  written name.
 
 **Macros.** The arguments of these macros are read as normal code, nested uses
 included, with source positions unchanged: the `assert` and `debug_assert`
@@ -243,6 +248,10 @@ CREATE TABLE module_calls (        -- calls at module scope with no symbol aroun
   such as `.map(parse)`, or named by a string in an attribute, such as
   `#[serde(default = "default_limit")]`. Import lines are not `value`. When more
   than one function fits, `to_key` is NULL. Rust only.
+- New nullable column `refs.original`, with an index over the rows that have it.
+  An unresolved `value` row whose name is an alias has the original name there,
+  one row for each distinct one, while `name` stays the written token. It is NULL
+  in every other row, and always for other languages.
 - `navCapabilities` lists the new kind.
 - For one Rust call site, `refs.to_key` equals the `to_key` in `calls` or
   `module_calls` whenever the call is linked.
@@ -324,7 +333,9 @@ the target.
   - `"unknown target"`: a `::name` row in `calls` that matches the target the way
     `unresolvedEdges` matches today;
   - `"passed by name"`, Rust only: a `value` ref that resolves to the target or to
-    the trait method it implements, or an ambiguous one with the target's name;
+    the trait method it implements, or an unresolved one whose original name, or
+    whose written name if it has no other, is the target's name. A site counts
+    once per target, also when it has several rows;
   - `"module scope"`, Rust only: a `module_calls` row that links to the target,
     links to the trait method it implements with `trait_dispatch = 1`, or is a
     `::name` row that matches the target as above;

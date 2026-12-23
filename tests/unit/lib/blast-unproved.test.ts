@@ -205,6 +205,69 @@ it.each<[string, Shown]>([
 	expect(inMemory(shown.target).unprovedCallers).toEqual(found);
 });
 
+const TWO =
+	"pub mod a {\n\tpub fn one() {}\n\tpub fn two() {}\n}\npub mod b {\n\tpub fn one() {}\n}\n";
+const UNIX = "#[cfg(unix)]\nuse crate::a::one as p;\n#[cfg(not(unix))]\n";
+
+it.each<[string, string, string[], [string | undefined, string, string][]]>([
+	[
+		"a call",
+		`${UNIX}use crate::a::two as p;\npub fn f() {\n\tp();\n}\n`,
+		["a.one", "a.two", "b.one"],
+		[["f", "unknown target", "p();"]],
+	],
+	[
+		"a call outside any symbol",
+		`${UNIX}use crate::a::two as p;\ncustom!(p());\n`,
+		["a.one", "a.two"],
+		[[undefined, "module scope", "custom!(p());"]],
+	],
+	[
+		"a value",
+		`${UNIX}use crate::a::two as p;\npub fn f() {\n\tlet _ = p;\n}\n`,
+		["a.one", "a.two"],
+		[["f", "passed by name", "let _ = p;"]],
+	],
+	[
+		"a value of functions that share their name",
+		`${UNIX}use crate::b::one as p;\npub fn f() {\n\tlet _ = p;\n}\n`,
+		["a.one", "b.one"],
+		[["f", "passed by name", "let _ = p;"]],
+	],
+	[
+		"a value in a macro",
+		`${UNIX}use crate::b::one as p;\npub fn f() {\n\tcustom!(p);\n}\n`,
+		["a.one", "b.one"],
+		[["f", "passed by name", "custom!(p);"]],
+	],
+	[
+		"a value without a rename",
+		"#[cfg(unix)]\nuse crate::a::one;\n#[cfg(not(unix))]\nuse crate::b::one;\npub fn f() {\n\tlet _ = one;\n}\n",
+		["a.one", "b.one"],
+		[["f", "passed by name", "let _ = one;"]],
+	],
+])(
+	"lists a site once under each function that a rename may mean: %s",
+	async (_n, source, names, want) => {
+		const { blast, inMemory } = await indexed({ [LIB]: TWO + source });
+		for (const name of names) {
+			const { total, entries } = blast(name).unprovedCallers!;
+			expect([
+				total,
+				entries.map((e) => [e.qualifiedName, e.reason, e.text]),
+			]).toEqual([want.length, want]);
+			expect(inMemory(name).unprovedCallers).toEqual({ total, entries });
+		}
+	},
+);
+
+it("does not list a value under the function that has the name of the rename", async () => {
+	const source = `${TWO}pub mod c {\n\tpub fn p() {}\n}\n${UNIX}use crate::a::two as p;\npub fn f() {\n\tlet _ = p;\n}\n`;
+	const { blast, inMemory } = await indexed({ [LIB]: source });
+	expect(blast("c.p").unprovedCallers!.total).toBe(0);
+	expect(inMemory("c.p").unprovedCallers!.total).toBe(0);
+});
+
 const SAVE = "pub fn save() {}\n";
 const METHOD = "pub struct S;\nimpl S {\n\tpub fn save(&self) {}\n}\n";
 
@@ -425,9 +488,10 @@ it("ends at a call of a trait that is declared twice, above the target", async (
 		[LIB]:
 			"pub struct X;\npub fn helper() {}\n#[cfg(x)]\npub trait T {\n\tfn save(&self);\n}\n#[cfg(not(x))]\npub trait T {\n\tfn save(&self);\n}\nimpl T for X {\n\tfn save(&self) {\n\t\thelper();\n\t}\n}\npub fn run(t: &dyn T) {\n\tT::save(t)\n}\npub fn top(t: &dyn T) {\n\trun(t)\n}\nstatic D: &dyn T = &X;\nconst _: () = T::save(D);\n",
 	});
-	expect(
-		cache.calls.find((c) => c.from.endsWith("::run")),
-	).toMatchObject({ toDef: 0, traitDispatch: true });
+	expect(cache.calls.find((c) => c.from.endsWith("::run"))).toMatchObject({
+		toDef: 0,
+		traitDispatch: true,
+	});
 	const names = (tiers: ReturnType<typeof blast>["tiers"] | undefined) =>
 		(tiers ?? []).flatMap((t) =>
 			t.hits.map((h) => `${h.hop} ${h.qualifiedName}`),
@@ -436,7 +500,11 @@ it("ends at a call of a trait that is declared twice, above the target", async (
 		expect(names(r.tiers)).toEqual(["1 X.save"]);
 		expect(r.callersViaTrait).toBeUndefined();
 		expect(
-			r.unprovedCallers!.entries.map((e) => [e.qualifiedName, e.reason, e.text]),
+			r.unprovedCallers!.entries.map((e) => [
+				e.qualifiedName,
+				e.reason,
+				e.text,
+			]),
 		).toEqual([
 			["run", "shared name", "T::save(t)"],
 			[undefined, "shared name", "const _: () = T::save(D);"],

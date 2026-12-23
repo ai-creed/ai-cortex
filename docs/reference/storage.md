@@ -106,7 +106,7 @@ It contains:
 - call edges where supported (`calls`)
 - Rust only: trait implementations (`trait_impls`) and calls at module scope with no symbol around them (`module_calls`)
 - `symbols`: navigation declarations (functions, methods, classes, interfaces, types, enums, variables, properties, namespaces, and for C-family and Rust code structs and macros), each with a declaration range and an identifier (name) range
-- `refs`: identifier occurrences (call, new, type, heritage, import, export, member, JSX, decorator, and for Rust `value`, a function named without being called) with a resolved `to_key` where the resolver can determine it
+- `refs`: identifier occurrences (call, new, type, heritage, import, export, member, JSX, decorator, and for Rust `value`, a function named without being called) with a resolved `to_key` where the resolver can determine it. An unresolved Rust `value` under an alias also has the name behind the alias, in `original`
 - `reexports`: writer-internal named re-exports that keep one-hop resolution correct across incremental indexes; consumers can ignore it
 - package metadata
 - `meta` keys `navCapabilities` (emitted kinds, for feature detection), `indexSeq` (increases on every successful write), and `contentFingerprint` (hash of file contents)

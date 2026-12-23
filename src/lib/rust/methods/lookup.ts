@@ -47,7 +47,8 @@ export type Outcome =
 	  }
 	| { kind: "local" }
 	| { kind: "outside" }
-	| { kind: "unproved"; name: string }; // original name, not the alias
+	// The original names, not the alias: more than one where `cfg` picks between renames.
+	| { kind: "unproved"; names: readonly string[] };
 
 export type Found = {
 	outcome: Outcome;
@@ -84,7 +85,7 @@ export const found = (
 ): Found => ({ outcome, chosen, owner });
 
 export const unproved = (name: string): Found =>
-	found({ kind: "unproved", name });
+	found({ kind: "unproved", names: [name] });
 
 /** What is known of a walk over the places so far. */
 export type Passed = {

@@ -734,7 +734,7 @@ it("takes unknown references in an argument as an unknown type", () => {
 	};
 	expect(lookupMethod(index, receiver, "bar", scope)).toEqual({
 		kind: "unproved",
-		name: "bar",
+		names: ["bar"],
 	});
 	expect(lookupMethod(index, receiver, "clone", scope)).toEqual({
 		kind: "outside",

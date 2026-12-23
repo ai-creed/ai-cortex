@@ -82,6 +82,9 @@ describe("index rows", () => {
 			).toEqual([]);
 			expect(query(dbPath, "SELECT * FROM trait_impls")).toEqual([]);
 			expect(query(dbPath, "SELECT * FROM module_calls")).toEqual([]);
+			expect(
+				query(dbPath, "SELECT * FROM refs WHERE original IS NOT NULL"),
+			).toEqual([]);
 		},
 	);
 });
@@ -140,6 +143,14 @@ describe("contract 3.3", () => {
 			"from_def",
 			"to_def",
 			"trait_dispatch",
+		]);
+		expect(columns(dbPath, "refs").at(-1)).toBe("original");
+		expect(indexedColumns(dbPath, "refs")).toEqual([
+			"file",
+			"line",
+			"name",
+			"original",
+			"to_key",
 		]);
 		expect(indexedColumns(dbPath, "trait_impls")).toEqual([
 			"method_key",
@@ -202,7 +213,10 @@ describe("contract 3.3", () => {
 			`INSERT INTO calls (from_key, to_key, kind, from_def, to_def, trait_dispatch)
 			  VALUES ('a.rs::f', 'a.rs::T.m', 'method', 1, 0, 1);
 			INSERT INTO trait_impls VALUES ('a.rs::S.fmt', NULL, 'Display', NULL);
-			INSERT INTO module_calls VALUES ('a.rs', '::h', 0, 'call', 1, 3, 2, 3, 9);`,
+			INSERT INTO module_calls VALUES ('a.rs', '::h', 0, 'call', 1, 3, 2, 3, 9);
+			INSERT INTO refs VALUES
+			  ('a.rs', 'p', 'value', 4, 2, 4, 2, NULL, NULL, 'one'),
+			  ('a.rs', 'p', 'value', 4, 2, 4, 2, NULL, NULL, 'two');`,
 		);
 		const rustRows = () => ({
 			calls: query(
@@ -211,8 +225,13 @@ describe("contract 3.3", () => {
 			),
 			traitImpls: query(repo.dbPath, "SELECT * FROM trait_impls"),
 			moduleCalls: query(repo.dbPath, "SELECT * FROM module_calls"),
+			refs: query(
+				repo.dbPath,
+				"SELECT * FROM refs WHERE file LIKE '%.rs' ORDER BY rowid",
+			),
 		});
 		const before = rustRows();
+		expect(before.refs.at(-1)).toMatchObject({ name: "p", original: "two" });
 		expect(before.calls).not.toEqual([]);
 		expect(before.traitImpls).not.toEqual([]);
 		expect(before.moduleCalls).not.toEqual([]);

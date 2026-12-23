@@ -211,7 +211,11 @@ custom!(p(), other());
 		"::read",
 		"::read",
 	]);
-	expect(b.moduleCalls!.map((c) => c.to)).toEqual(["::parse", "::parse"]);
+	expect(b.moduleCalls!.map((c) => c.to)).toEqual([
+		"::parse",
+		"::other",
+		"::parse",
+	]);
 	expect(b.refs!.filter((r) => r.kind === "call").map((r) => r.name)).toEqual([
 		"p",
 		"q",
@@ -621,12 +625,170 @@ it.each([
 	[
 		"a cfg pair of renames",
 		"use a::parse as p; #[cfg(not(x))] use a::other as p;\nfn f() { p() }",
-		[["f", "::parse"]],
+		[
+			["f", "::parse"],
+			["f", "::other"],
+		],
 	],
 	[
 		"a cfg pair of renames in the body",
 		"fn f() { #[cfg(x)] use a::parse as p; #[cfg(not(x))] use a::other as p; p() }",
+		[
+			["f", "::parse"],
+			["f", "::other"],
+		],
+	],
+	[
+		"a cfg pair of renames, in a macro",
+		"#[cfg(x)] use a::parse as p; #[cfg(not(x))] use a::other as p; fn f() { custom!(p()) }",
+		[
+			["f", "::parse"],
+			["f", "::other"],
+		],
+	],
+	[
+		"a cfg pair of renames, outside any symbol",
+		"#[cfg(x)] use a::parse as p; #[cfg(not(x))] use a::other as p; custom!(p());",
+		[
+			[null, "::parse"],
+			[null, "::other"],
+		],
+	],
+	[
+		"a cfg pair of renames, all of it in a macro",
+		"cfg_if! { if #[cfg(x)] { use a::parse as p; } } custom!({ #[cfg(x)] use a::parse as p; #[cfg(not(x))] use a::other as p; p() });",
+		[
+			[null, "::parse"],
+			[null, "::other"],
+		],
+	],
+	[
+		"a cfg pair of renames, by a path",
+		"mod r { #[cfg(x)] pub use crate::a::parse as p; #[cfg(not(x))] pub use crate::a::other as p; } fn f() { r::p(); custom!(r::p()); }",
+		[
+			["f", "::parse"],
+			["f", "::other"],
+			["f", "::parse"],
+			["f", "::other"],
+		],
+	],
+	[
+		"three renames, two of one name",
+		"mod b { pub fn parse() {} } #[cfg(x)] use a::parse as p; #[cfg(y)] use b::parse as p; #[cfg(z)] use a::other as p; fn f() { p() }",
+		[
+			["f", "::parse"],
+			["f", "::other"],
+		],
+	],
+	[
+		"a rename beside a function of the new name",
+		"#[cfg(x)] use a::parse as p; #[cfg(not(x))] fn p() {} fn f() { p(); custom!(p()); }",
+		[
+			["f", "::p"],
+			["f", "::parse"],
+			["f", "::p"],
+			["f", "::parse"],
+		],
+	],
+	[
+		"a rename that a glob brings, in a macro",
+		"mod r { pub use crate::a::parse as p; } fn f() { custom!({ use r::*; p() }); }",
 		[["f", "::parse"]],
+	],
+	[
+		"a rename in a macro whose module only a macro has",
+		"macro_rules! mods { () => { mod sys; } } mods!(); custom!({ #[cfg(x)] use a::parse as p; #[cfg(not(x))] use sys::other as p; p() });",
+		[
+			[null, "::parse"],
+			[null, "::other"],
+		],
+	],
+	[
+		"a path from self in the body of a function, in a macro",
+		"fn f() { custom!({ use crate::a::parse as raw; self::raw() }); }",
+		[],
+	],
+	[
+		"a rename whose module is not found",
+		"macro_rules! mods { () => { mod sys; } } mods!(); #[cfg(x)] use a::parse as p; #[cfg(not(x))] use sys::other as p; fn f() { p(); custom!(p()); }",
+		[
+			["f", "::parse"],
+			["f", "::other"],
+			["f", "::parse"],
+			["f", "::other"],
+		],
+	],
+	[
+		"a rename in the body over one of the module",
+		"mods!(); use a::parse as p; fn f() { use sys::other as p; p(); }",
+		[["f", "::other"]],
+	],
+	[
+		"a cfg pair of structs",
+		"mod s { pub struct A { pub x: u8 } pub struct B { pub x: u8 } } #[cfg(x)] use s::A as P; #[cfg(not(x))] use s::B as P; fn f() { P { x: 1 }; }",
+		[
+			["f", "::A"],
+			["f", "::B"],
+		],
+	],
+	[
+		"a rename in code that does not parse",
+		"use a::parse as p; fn f() { p(); let x = ; }",
+		[["f", "::parse"]],
+	],
+	[
+		"a cfg pair of renames in code that does not parse",
+		"#[cfg(x)] use a::parse as p; #[cfg(not(x))] use a::other as p; fn f() { p(); let x = ; }",
+		[
+			["f", "::parse"],
+			["f", "::other"],
+		],
+	],
+	[
+		"a rename behind a macro that may bind it",
+		"use a::parse as p; fn f() { pin!(p); p(); }",
+		[["f", "::parse"]],
+	],
+	[
+		"super of a module in the same macro",
+		"wrap! { use crate::a::parse as raw; mod child { fn go() { super::raw(); } } }",
+		[[null, "::parse"]],
+	],
+	[
+		"super twice, of modules in the same macro",
+		"wrap! { use crate::a::parse as raw; mod c { mod d { fn go() { super::super::raw(); } } } }",
+		[[null, "::parse"]],
+	],
+	[
+		"super of a module in the same macro, over a line of its own",
+		"wrap! { use crate::a::parse as raw; mod child { use crate::a::other as raw; fn go() { super::raw(); raw(); } } }",
+		[
+			[null, "::parse"],
+			[null, "::other"],
+		],
+	],
+	[
+		"a module that super reaches in the same macro",
+		"mod m { pub mod n { pub use crate::a::parse as raw; } } wrap! { use crate::m::n; mod child { fn go() { super::n::raw(); } } }",
+		[[null, "::parse"]],
+	],
+	[
+		"self of a module in the same macro",
+		"wrap! { mod child { use crate::a::parse as raw; fn go() { self::raw(); } } }",
+		[[null, "::parse"]],
+	],
+	[
+		"self beside a line of the same macro",
+		"wrap! { use crate::a::parse as raw; fn go() { self::raw(); } }",
+		[[null, "::parse"]],
+	],
+	[
+		"a cfg pair that super reaches in the same macro",
+		"wrap! { #[cfg(x)] use crate::a::parse as raw; #[cfg(not(x))] use crate::a::other as raw; mod child { fn go() { super::raw(); } } }",
+		[
+			[null, "::parse"],
+			[null, "::other"],
+		],
 	],
 	[
 		"a path on an unresolved type, whose last name is an alias elsewhere",
