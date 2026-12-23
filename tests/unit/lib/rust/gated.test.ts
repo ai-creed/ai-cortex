@@ -359,6 +359,108 @@ mod m { use crate::lib::borrow::Borrow; struct X; impl X { fn go(&self) {} } fn 
 	});
 });
 
+describe("something of a body that cfg may leave out", () => {
+	const B = "mod b { pub fn stay() {} }";
+	const OUTER: [string, string, string?][] = [
+		["one import", `${A} use a::go;`],
+		[
+			"two imports of functions with other names",
+			`${A} ${B} #[cfg(x)] use a::go; #[cfg(not(x))] use b::stay as go;`,
+			"::stay",
+		],
+		[
+			"three imports",
+			`${A} ${B} mod c { pub fn go() {} } #[cfg(x)] use a::go; #[cfg(all(not(x), y))] use b::stay as go; #[cfg(not(any(x, y)))] use c::go;`,
+			"::stay",
+		],
+		[
+			"an import of the repo or from outside",
+			`${A} #[cfg(x)] use a::go; #[cfg(not(x))] use util::go;`,
+		],
+		[
+			"a glob of the repo or of a dependency",
+			`${A} #[cfg(x)] use a::*; #[cfg(not(x))] use util::*;`,
+		],
+		[
+			"a function that a macro names",
+			"macro_rules! def { ($i:ident) => { fn $i() {} } } def!(go); mod a { fn go() {} }",
+		],
+		[
+			"a function in the call of a macro",
+			"macro_rules! all { ($($t:tt)*) => { $($t)* } } all! { fn go() {} } mod a { fn go() {} }",
+		],
+		[
+			"an import from a module that is not there",
+			`${A} mod gone; use gone::go;`,
+		],
+	];
+	const INNER: [string, string][] = [
+		["a variable", "#[cfg(z)] let go = 1; go();"],
+		["a variable, in a closure", "#[cfg(z)] let go = 1; let f = || go();"],
+		["a variable in a pattern", "#[cfg(z)] let (go, _) = (1, 2); go();"],
+		["a function", "#[cfg(z)] fn go() {} go();"],
+		["a function, in a block", "#[cfg(z)] fn go() {} { go(); }"],
+		["a function, in a list", "#[cfg(z)] fn go() {} vec![go()];"],
+		["a pattern of a macro", "let some!(go) = 1; go();"],
+	];
+
+	it.each(
+		OUTER.flatMap(([outer, items, other]) =>
+			INNER.map(([inner, body]) => ({ inner, outer, items, other, body })),
+		),
+	)(
+		"leaves a call open: $inner before $outer",
+		async ({ items, other, body }) => {
+			const source = `macro_rules! some { ($p:ident) => { _ } } ${items} fn run() { ${body} }`;
+			const { calls } = await analyze({
+				"Cargo.toml": MANIFEST,
+				"src/lib.rs": source,
+			});
+			const found = calls.filter((c) => c.from === "src/lib.rs::run");
+			expect(new Set(found.map((c) => c.to))).toEqual(
+				new Set(other ? ["::go", other] : ["::go"]),
+			);
+		},
+	);
+
+	it.each([
+		["nothing", ""],
+		["a function of another module", A],
+		["a type", "struct go { a: u8 }"],
+	])("is what a call means beside %s", async (_n, items) => {
+		for (const body of ["let go = 1; go();", "fn go() {} go();"]) {
+			const source = `${items} fn run() { #[cfg(z)] ${body} }`;
+			expect(await callsIn(source)).toEqual(["none"]);
+		}
+	});
+
+	const P = "pub struct P; impl P { pub fn hit() {} }";
+
+	it.each([
+		[
+			"an import of the repo or from outside",
+			"#[cfg(x)] use a::P; #[cfg(not(x))] use util::P;",
+			"::hit",
+		],
+		[
+			"a glob of the repo or of a dependency",
+			"#[cfg(x)] use a::*; #[cfg(not(x))] use util::*;",
+			"::hit",
+		],
+		["an import", "use a::P;", "::hit"],
+		["nothing", "", "b.P.hit"],
+	])("may be another type than %s", async (_n, items, want) => {
+		const source = `mod a { ${P} } mod b { ${P} } ${items} fn run() { #[cfg(z)] type P = b::P; P::hit(); }`;
+		expect(await callsIn(source, "hit")).toEqual([want]);
+	});
+
+	it("keeps the type of a variable that hides nothing", async () => {
+		const source =
+			"struct X; impl X { fn go(&self) {} } fn other() {} fn run() { #[cfg(z)] let v = X; v.go(); }";
+		expect(await callsIn(source)).toEqual(["X.go"]);
+	});
+});
+
 describe("a cfg inside cfg_attr", () => {
 	const gated = (attribute: string): string =>
 		`#[${attribute}] mod util { pub fn go() {} }`;

@@ -12,7 +12,12 @@ import { genericsIn } from "../lists.js";
 import { boundIn, isLogging, namesIn } from "../macro-bindings.js";
 import { macroEffect } from "../macro-calls.js";
 import type { Outcome } from "../methods.js";
-import { KEYWORD_SEGMENTS, mayGenerate, segmentsIn } from "../module-graph.js";
+import {
+	KEYWORD_SEGMENTS,
+	mayGenerate,
+	namesNothing,
+	segmentsIn,
+} from "../module-graph.js";
 import { typesBehind } from "../module-lookup.js";
 import {
 	type Brings,
@@ -59,7 +64,7 @@ export const macroAt = (
 export const segmentsOf = (walk: Walk, node: Node): string[] | null =>
 	segmentsIn(node, walk.file.source);
 
-/** `at`: the code that is read, for the `cfg` attributes around it. */
+/** `at`: the code that is read, for the `cfg` attributes around it. Without it those of the innermost block count. */
 export const scopeOf = (
 	walk: Walk,
 	frame: Frame,
@@ -69,7 +74,7 @@ export const scopeOf = (
 	file: walk.file.file,
 	modPath: context.modPath,
 	locals: frame.locals,
-	at: at?.startIndex,
+	at: at?.startIndex ?? frame.locals[0]?.start,
 });
 
 /**
@@ -184,7 +189,7 @@ function meaning(
 	const before = lookupName(walk, frame, name, "value", context);
 	const isKnown =
 		before !== null ||
-		resolve(walk, [name], "value", frame, context).kind !== "unknown";
+		!namesNothing(resolve(walk, [name], "value", frame, context));
 	return { before, isKnown };
 }
 
@@ -264,7 +269,7 @@ export function lookupName(
 	const module = { ...scopeOf(walk, frame, context), locals: [] };
 	const isAlone =
 		brings !== "maybe" &&
-		resolvePath(walk.graph, module, [name], ns).kind === "unknown";
+		namesNothing(resolvePath(walk.graph, module, [name], ns));
 	return isAlone ? gated : DOUBT;
 }
 

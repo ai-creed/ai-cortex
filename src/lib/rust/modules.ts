@@ -20,6 +20,7 @@ import {
 	declsNamed,
 	isAbsent,
 	isAttributeOfStd,
+	isMadeByAny,
 	isOurs,
 	leavesRepo,
 	leftUnder,
@@ -174,7 +175,9 @@ function resolutionOf(targets: Target[], ns: "type" | "value"): Resolution {
 		return { kind: "outside", path: ["", first.path.at(-1)!] };
 	if (first && list.every((t) => t.kind === "body"))
 		return { kind: "body", items: list.map((t) => t.item) };
-	return { kind: "unknown" };
+	return list.every((t) => isAbsent(t) || isMadeByAny(t))
+		? { kind: "unknown", absent: true }
+		: { kind: "unknown" };
 }
 
 export function resolvePath(
@@ -280,7 +283,7 @@ function joined(
 	const read = readings.filter((targets) => !targets.every(isAbsent));
 	const all = read.flat();
 	// "Outside" says that no crate has it in the repo, so none may lack it.
-	if (read.length < readings.length && leavesRepo(all))
+	if (all.length > 0 && read.length < readings.length && leavesRepo(all))
 		return { kind: "unknown" };
 	return resolutionOf(all, ns);
 }

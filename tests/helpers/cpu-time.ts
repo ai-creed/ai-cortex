@@ -22,6 +22,8 @@ export async function growth(
 		let least = Infinity;
 		// What else runs, such as the garbage collector, only adds.
 		for (let round = 0; round < 3; round++) {
+			// The test runner takes a worker for dead that does not answer for a minute.
+			await new Promise((resolve) => setImmediate(resolve));
 			const spent = cpuTimer();
 			await run(of);
 			least = Math.min(least, spent());
