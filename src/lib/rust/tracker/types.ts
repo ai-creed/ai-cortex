@@ -1,5 +1,7 @@
-import { words } from "../std-table.js";
-import { HOLE, type Ty } from "../types.js";
+import { behind, words } from "../std-table.js";
+import { common, HOLE, peel, type Ty } from "../types.js";
+
+export { behind, peel };
 
 export const UNKNOWN: Ty = { k: "unknown" };
 // The type of an expression that does not return. A branch of this type leaves the others to decide.
@@ -21,38 +23,22 @@ const CONTAINERS = words("Option Vec VecDeque array HashSet BTreeSet");
 export const SLICES = words("Vec array slice");
 const INTEGERS = words("u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize");
 
-export const peel = (t: Ty): Ty =>
-	t.k === "ref" || t.k === "maybeRef" ? peel(t.to) : t;
+const CLOSURE = "closure@";
 
-/** `t` behind references whose number is not known. */
-export function behind(t: Ty): Ty {
-	if (t.k === "ref") return behind(t.to);
-	return t.k === "maybeRef" || t.k === "unknown" ? t : { k: "maybeRef", to: t };
-}
+/** The type of the closure that starts at `start`, which no other closure has. The last of `signature` is its result. */
+export const closureType = (start: number, signature: Ty[]): Ty =>
+	std(`${CLOSURE}${start}`, ...signature);
+
+const isCallable = (t: Ty): t is Ty & { k: "std" } =>
+	t.k === "std" && (t.name === "fn" || t.name.startsWith(CLOSURE));
+
+/** What a function pointer or a closure takes, and behind that what it gives; empty for any other type. */
+export const fnParts = (t: Ty): Ty[] => (isCallable(t) ? t.args : []);
 
 export const argOf = (t: Ty, at = 0): Ty =>
 	t.k === "std" || t.k === "repo" ? (t.args[at] ?? UNKNOWN) : UNKNOWN;
 
 export const settled = (t: Ty): Ty => (t === NEVER ? UNKNOWN : t);
-
-function keyOf(t: Ty): string {
-	switch (t.k) {
-		case "repo":
-			return `${t.decl.key}<${t.args.map(keyOf)}>`;
-		case "std":
-			return `${t.name}<${t.args.map(keyOf)}>`;
-		case "ref":
-			return `&${t.mut ? "mut " : ""}${keyOf(t.to)}`;
-		case "maybeRef":
-			return `~${keyOf(t.to)}`;
-		case "outside":
-			return `::${t.name}<${t.args.map(keyOf)}>`;
-		case "bound":
-			return `dyn ${t.traits.map((d) => d.key)} ${t.outside} ${t.dyn} ${t.target && keyOf(t.target)}`;
-		case "unknown":
-			return "?";
-	}
-}
 
 /** `t` with what was left open now simply not known. */
 export function thaw(t: Ty): Ty {
@@ -77,20 +63,22 @@ function merge(a: Ty, b: Ty): Ty {
 	return join([a, b]);
 }
 
-export const mergeAll = (types: Ty[]): Ty =>
-	types.length === 0 ? UNKNOWN : types.reduce(merge);
+/** `merge` for whole values: two closures can only be one value as function pointers. */
+function mergeValues(a: Ty, b: Ty): Ty {
+	const differ = isCallable(a) && isCallable(b) && a.name !== b.name;
+	return differ
+		? merge(std("fn", ...a.args), std("fn", ...b.args))
+		: merge(a, b);
+}
 
-/** The type that all of `types` agree on. */
+export const mergeAll = (types: Ty[]): Ty =>
+	types.length === 0 ? UNKNOWN : types.reduce(mergeValues);
+
+/** What is certain of a value that has one of `types`. */
 export function join(types: Ty[]): Ty {
-	if (types.length === 1) return types[0];
+	if (types.length === 0) return UNKNOWN;
 	const live = types.filter((t) => t !== NEVER);
-	if (live.length === 0) return types.length > 0 ? NEVER : UNKNOWN;
-	const [first] = live;
-	if (live.every((t) => keyOf(t) === keyOf(first))) return first;
-	const base = keyOf(peel(first));
-	return live.every((t) => keyOf(peel(t)) === base)
-		? behind(peel(first))
-		: UNKNOWN;
+	return live.length === 0 ? NEVER : live.reduce(common);
 }
 
 /** The type of a value for which `cfg` picks one of `types`. */
@@ -104,7 +92,7 @@ export function mergeGated(entries: { gated: boolean }[], types: Ty[]): Ty {
 	const gated = types.filter((_, i) => entries[i].gated);
 	if (always.length === 0) return oneOf(gated);
 	const whole = mergeAll(always);
-	return oneOf([whole, ...gated.map((type) => merge(whole, type))]);
+	return oneOf([whole, ...gated.map((type) => mergeValues(whole, type))]);
 }
 
 /**

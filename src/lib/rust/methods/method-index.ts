@@ -21,7 +21,7 @@ import type { ModuleGraph, Scope } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
 import { STD_TRAITS } from "../std-names.js";
 import { words } from "../std-table.js";
-import { printTy, type SelfForm, type Ty, typeOf } from "../types.js";
+import { common, type SelfForm, type Ty, typeOf } from "../types.js";
 import {
 	type Aliases,
 	aliasesOf,
@@ -430,18 +430,17 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 		const generics = new Map(
 			[...header.params.keys()].map((n) => [n, parameterType(n)]),
 		);
-		// `cfg` may pick between several targets, and then they have to agree.
+		// `cfg` may pick between several targets.
 		const targets = impl.members
 			.filter((m) => m.kind === "type" && m.name === "Target")
 			.flatMap((m) => m.node.childForFieldName("type") ?? [])
 			.map((node) => typeOf(node, scope, header.target, generics, graph));
-		const agreed = new Set(targets.map(printTy)).size === 1;
 		addTraitImpl(index, {
 			...header,
 			trait,
 			unique: trait.k !== "unknown" && !hasTraitArgs(impl.trait),
 			written: byName,
-			derefTarget: targets.length === 0 ? null : agreed ? targets[0] : UNKNOWN,
+			derefTarget: targets.length === 0 ? null : targets.reduce(common),
 		});
 		for (const name of byName.keys()) nameTrait(index, name, trait);
 	}

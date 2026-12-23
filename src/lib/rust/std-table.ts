@@ -597,7 +597,7 @@ const UNKNOWN: Ty = { k: "unknown" };
 const std = (name: string, args: Ty[] = []): Ty => ({ k: "std", name, args });
 
 /** `t` behind references whose number is not known. */
-function behind(t: Ty): Ty {
+export function behind(t: Ty): Ty {
 	if (t.k === "ref") return behind(t.to);
 	return t.k === "maybeRef" || t.k === "unknown" ? t : { k: "maybeRef", to: t };
 }

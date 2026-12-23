@@ -1,5 +1,5 @@
 import { NOTHING_HELD } from "../conditions.js";
-import type { Ty } from "../types.js";
+import { common, type Ty } from "../types.js";
 import { type MethodIndex, UNKNOWN } from "./method-index.js";
 import { isOpen } from "./open.js";
 import { stdRef } from "./trait-refs.js";
@@ -16,7 +16,6 @@ import {
 	mayBeLoose,
 	newLookup,
 	substitute,
-	tyKey,
 } from "./traits.js";
 
 /** The type that a repo type dereferences to; null when it does not. */
@@ -34,8 +33,7 @@ function derefTarget(env: Env, type: Ty & { k: "repo" }): Ty | null {
 		const bound = new Map<string, Ty>();
 		match(impl.target, type, bound);
 		const next = substitute(impl.derefTarget, bound);
-		if (target && tyKey(target) !== tyKey(next)) return UNKNOWN;
-		target = next;
+		target = target ? common(target, next) : next;
 	}
 	if (target) return target;
 	const loose = (index.looseTraits.get("Deref") ?? []).some((impl) =>

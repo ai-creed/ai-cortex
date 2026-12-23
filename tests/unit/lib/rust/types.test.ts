@@ -29,7 +29,6 @@ import { parseRust } from "../../../../src/lib/rust/source.js";
 import {
 	boundOf,
 	bringsSized,
-	printTy,
 	type Ty,
 	typeOf,
 } from "../../../../src/lib/rust/types.js";
@@ -48,6 +47,30 @@ beforeAll(async () => {
 
 const UNKNOWN: Ty = { k: "unknown" };
 const std = (name: string, ...args: Ty[]): Ty => ({ k: "std", name, args });
+
+function printTy(t: Ty): string {
+	switch (t.k) {
+		case "repo":
+		case "std": {
+			const name = t.k === "repo" ? t.decl.name : t.name;
+			return t.args.length ? `${name}<${t.args.map(printTy).join()}>` : name;
+		}
+		case "bound": {
+			const names = t.traits.length
+				? t.traits.map((d) => d.name)
+				: t.outside.map((path) => path.at(-1));
+			return `dyn ${names.join("+")}`;
+		}
+		case "ref":
+			return `&${t.mut ? "mut " : ""}${printTy(t.to)}`;
+		case "maybeRef":
+			return `~${printTy(t.to)}`;
+		case "outside":
+			return "outside";
+		case "unknown":
+			return "?";
+	}
+}
 
 const PRELUDE = `
 use std::{cell::RefCell, collections::{BTreeMap, HashMap}, panic::AssertUnwindSafe, pin::Pin, rc::Rc};

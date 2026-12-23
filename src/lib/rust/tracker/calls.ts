@@ -49,6 +49,7 @@ import {
 	argOf,
 	behind,
 	fill,
+	fnParts,
 	FREE,
 	isInteger,
 	join,
@@ -456,10 +457,7 @@ export function pathCall(
 					),
 			};
 		if (named?.k === "variable") {
-			const signature =
-				named.type.k === "std" && named.type.name === "fn"
-					? named.type.args
-					: [];
+			const signature = fnParts(named.type);
 			return {
 				...localTarget,
 				takes: () => signature.slice(0, -1),
@@ -773,8 +771,7 @@ export function call(
 		!callee ||
 		(callee.type !== "identifier" && callee.type !== "scoped_identifier")
 	) {
-		const signature =
-			first.k === "std" && first.name === "fn" ? first.args : [];
+		const signature = fnParts(first);
 		walkArgs(() => signature.slice(0, -1));
 		return signature.at(-1) ?? UNKNOWN;
 	}

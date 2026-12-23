@@ -6,6 +6,7 @@ import { resolvePath, type Scope } from "./modules.js";
 import { PRIMITIVES, STD_CRATES } from "./prelude.js";
 import {
 	aliased,
+	behind,
 	DEP_ALIASES,
 	STD_TYPES,
 	versionFits,
@@ -25,6 +26,7 @@ export type Ty =
 			dyn: boolean;
 			target: Ty | null; // from `Deref<Target = X>`
 			generic?: string; // the name of a type parameter, whose type the caller of the function picks
+			place?: number; // where a parameter has its type `impl Trait`, which has no name
 			opaque?: true; // a returned `impl Trait`, whose traits have to be in scope
 			lossy?: true; // a bound has arguments, such as `Iterator<Item = u8>`, which are not kept
 	  }
@@ -475,9 +477,10 @@ function isReturned(node: Node): boolean {
 
 function implTrait(context: Context, node: Node): Ty {
 	const type = bounded(context, [node], false);
-	return type.k === "bound" && isReturned(node)
+	if (type.k !== "bound") return type;
+	return isReturned(node)
 		? { ...type, opaque: true }
-		: type;
+		: { ...type, place: node.startIndex };
 }
 
 function read(context: Context, node: Node): Ty {
@@ -620,26 +623,52 @@ export function boundOf(
 	return within(context, () => bounded(context, bounds, dyn));
 }
 
-export function printTy(t: Ty): string {
+/** All that is known of a type, as text. */
+export function tyKey(t: Ty): string {
 	switch (t.k) {
 		case "repo":
-		case "std": {
-			const name = t.k === "repo" ? t.decl.name : t.name;
-			return t.args.length ? `${name}<${t.args.map(printTy).join()}>` : name;
-		}
-		case "bound": {
-			const names = t.traits.length
-				? t.traits.map((d) => d.name)
-				: t.outside.map((path) => path.at(-1));
-			return `dyn ${names.join("+")}`;
-		}
+			return `${t.decl.key}<${t.args.map(tyKey)}>`;
+		case "std":
+			return `${t.name}<${t.args.map(tyKey)}>`;
 		case "ref":
-			return `&${t.mut ? "mut " : ""}${printTy(t.to)}`;
+			return `&${t.mut ? "mut " : ""}${tyKey(t.to)}`;
 		case "maybeRef":
-			return `~${printTy(t.to)}`;
+			return `~${tyKey(t.to)}`;
 		case "outside":
-			return "outside";
+			return `::${t.name}<${t.args.map(tyKey)}>`;
+		case "bound": {
+			const { dyn, sized, generic, place, opaque, lossy, target } = t;
+			const marks = [dyn, sized, generic, place, opaque, lossy].join();
+			return `dyn[${t.traits.map((d) => d.key)}][${t.outside.map((p) => p.join("::"))}]${marks}${target ? tyKey(target) : ""}`;
+		}
 		case "unknown":
 			return "?";
 	}
+}
+
+export const peel = (t: Ty): Ty =>
+	t.k === "ref" || t.k === "maybeRef" ? peel(t.to) : t;
+
+/** What is certain of a type that is either `a` or `b`: the parts in which they differ are not known. */
+export function common(a: Ty, b: Ty): Ty {
+	if (a === b) return a;
+	const args = (one: Ty[], other: Ty[]) =>
+		one.map((arg, i) => common(arg, other[i]));
+	if (a.k === "ref" && b.k === "ref" && a.mut === b.mut)
+		return { ...a, to: common(a.to, b.to) };
+	const pointers = ["ref", "maybeRef"];
+	if (pointers.includes(a.k) || pointers.includes(b.k))
+		return behind(common(peel(a), peel(b)));
+	if (a.k === "bound" && b.k === "bound")
+		return tyKey(a) === tyKey(b) ? a : UNKNOWN;
+	if (a.k === "repo" && b.k === "repo" && a.decl === b.decl)
+		return { ...a, args: args(a.args, b.args) };
+	if (
+		((a.k === "std" && b.k === "std") ||
+			(a.k === "outside" && b.k === "outside")) &&
+		a.name === b.name &&
+		a.args.length === b.args.length
+	)
+		return { ...a, args: args(a.args, b.args) };
+	return UNKNOWN;
 }

@@ -34,7 +34,9 @@ import {
 	awaited,
 	behind,
 	BOOL,
+	closureType,
 	fill,
+	fnParts,
 	FREE,
 	isInteger,
 	itemOf,
@@ -453,11 +455,8 @@ export function closure(
 ): Ty {
 	const local = newFrame(frame);
 	const parameters = positions(node.childForFieldName("parameters")!);
-	const signature = walk.expected.get(node.startIndex);
-	const expected =
-		signature?.k === "std" && signature.name === "fn"
-			? signature.args.slice(0, -1)
-			: [];
+	const signature = walk.expected.get(node.startIndex) ?? UNKNOWN;
+	const expected = fnParts(signature).slice(0, -1);
 	const types = parameters.map((parameter, i) => {
 		const annotation =
 			parameter.type === "parameter"
@@ -489,7 +488,7 @@ export function closure(
 			: inner;
 	if (node.children.some((c) => c?.type === "async"))
 		result = std("Future", result);
-	return std("fn", ...types, result);
+	return closureType(node.startIndex, [...types, result]);
 }
 
 /** Walks the condition of an `if`, `while` or guard, and binds what its `let` parts bind. */

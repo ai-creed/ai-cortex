@@ -2116,7 +2116,7 @@ it.each([
 	["two behind references", "<A, B>(w: W<&A, &B>)", "W.hit#2"],
 	["a parameter and a type", "<A>(w: W<A, u8>)", "W.hit#2"],
 	["one type twice", "(w: W<u8, u8>)", "W.hit#1"],
-	["two unnamed ones", "(w: W<impl Port, impl Port>)", "W.hit#0"],
+	["two unnamed ones", "(w: W<impl Port, impl Port>)", "W.hit#2"],
 	["arrays that may differ", "(w: W<[u8; 1], [u8; 2]>)", "W.hit#0"],
 	["two dyn types", "(w: W<Box<dyn Fn(u8)>, Box<dyn Fn(i8)>>)", "W.hit#0"],
 	["types of another crate", "(w: W<dep::V<u8>, dep::V<i8>>)", "W.hit#0"],

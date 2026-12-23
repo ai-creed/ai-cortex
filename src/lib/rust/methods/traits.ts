@@ -19,7 +19,7 @@ import {
 } from "../std-names.js";
 import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { mayBeAlias, POINTERS, words } from "../std-table.js";
-import { limited, type OwnTraits, type Ty, typeOf } from "../types.js";
+import { limited, type OwnTraits, type Ty, tyKey, typeOf } from "../types.js";
 import {
 	type ImplHeader,
 	isParameter,
@@ -147,25 +147,6 @@ const CHAINS: boolean[][] = [
 
 export const chainsOf = (t: Ty): Ty[] =>
 	CHAINS.map((muts) => muts.reduceRight<Ty>((to, mut) => ref(to, mut), t));
-
-export function tyKey(t: Ty): string {
-	switch (t.k) {
-		case "repo":
-			return `${t.decl.key}<${t.args.map(tyKey)}>`;
-		case "std":
-			return `${t.name}<${t.args.map(tyKey)}>`;
-		case "ref":
-			return `&${t.mut ? "mut " : ""}${tyKey(t.to)}`;
-		case "maybeRef":
-			return `~${tyKey(t.to)}`;
-		case "outside":
-			return `::${t.name}<${t.args.map(tyKey)}>`;
-		case "bound":
-			return `dyn[${t.traits.map((d) => d.key)}][${t.outside.map((p) => p.join("::"))}]${t.dyn}${t.sized}${t.generic}${t.opaque}${t.target ? tyKey(t.target) : ""}`;
-		case "unknown":
-			return "?";
-	}
-}
 
 // A blanket impl can lead to ever larger types, and the answer for one of these depends only on the question.
 const MAX_DEPTH = 16;
@@ -385,6 +366,10 @@ function haveSameTraits(a: Bound, b: Bound): Known {
 	return [...a.outside, ...b.outside].every(isOfStd) ? "no" : "maybe";
 }
 
+// The length of an array and the kind of a pointer are not kept, and `Iterator` and `Future` stand for any type that has
+// the trait.
+const NOT_WHOLE = words("array pointer Iterator Future");
+
 /** Whether two types that stand in one program are the same, as far as `Ty` tells. */
 function isSame(a: Ty, b: Ty): Known {
 	if (a.k === "unknown" || b.k === "unknown") return "maybe";
@@ -400,19 +385,19 @@ function isSame(a: Ty, b: Ty): Known {
 				: "no";
 		case "std": {
 			if (b.k !== "std" || a.name !== b.name) return "no";
-			// The length of an array and the kind of a pointer are not kept.
-			const rest = a.name === "array" || a.name === "pointer" ? "maybe" : "yes";
-			return least(rest, allOf(a.name, a.args, b.args, isSame));
+			const known = allOf(a.name, a.args, b.args, isSame);
+			return NOT_WHOLE.has(a.name) ? least(known, "maybe") : known;
 		}
 		case "ref":
 			return b.k === "ref" && a.mut === b.mut ? isSame(a.to, b.to) : "no";
 		case "bound":
 			if (b.k !== "bound" || a.dyn !== b.dyn) return "no";
-			if (a.generic && b.generic) return a.generic === b.generic ? "yes" : "no";
 			if (a.dyn) return haveSameTraits(a, b);
-			// `Self` of a trait and the `impl Trait` of a parameter have no name, but each is made once.
-			if (a === b && !a.opaque) return "yes";
-			return tyKey(a) === tyKey(b) ? "maybe" : "no";
+			if (a.opaque !== b.opaque) return "no";
+			// Two functions may return one type, and one function two.
+			if (a.opaque) return tyKey(a) === tyKey(b) ? "maybe" : "no";
+			// One without either is the `Self` of the trait around.
+			return a.generic === b.generic && a.place === b.place ? "yes" : "no";
 	}
 }
 
