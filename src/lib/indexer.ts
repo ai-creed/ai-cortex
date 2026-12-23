@@ -42,23 +42,23 @@ import { functionsFromSymbols } from "./symbols.js";
 
 type FileContentMap = Map<string, string>;
 
+/** The text of each file and the hash of its bytes, which the text of a file that is not UTF-8 does not give back. */
 function readFileContents(
 	worktreePath: string,
 	filePaths: string[],
-): FileContentMap {
+): { contentMap: FileContentMap; hashes: Map<string, string> } {
 	const map: FileContentMap = new Map();
+	const hashes = new Map<string, string>();
 	for (const filePath of filePaths) {
 		try {
-			const content = fs.readFileSync(
-				path.join(worktreePath, filePath),
-				"utf8",
-			);
-			map.set(filePath, content);
+			const bytes = fs.readFileSync(path.join(worktreePath, filePath));
+			map.set(filePath, bytes.toString("utf8"));
+			hashes.set(filePath, hashFileContent(worktreePath, filePath, bytes));
 		} catch {
 			// skip unreadable files
 		}
 	}
-	return map;
+	return { contentMap: map, hashes };
 }
 
 /** A tree whose state cannot be read counts as dirty, which only makes the next refresh compare every file. */
@@ -76,7 +76,10 @@ export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 		const fingerprint = await buildRepoFingerprint(identity.worktreePath);
 		const dirtyAtIndex = await mayBeDirty(identity.worktreePath);
 		const filePaths = await listIndexableFiles(identity.worktreePath);
-		const contentMap = readFileContents(identity.worktreePath, filePaths);
+		const { contentMap, hashes } = readFileContents(
+			identity.worktreePath,
+			filePaths,
+		);
 		const packageMeta = await readPackageMeta(identity.worktreePath);
 		const entryFiles = pickEntryFiles(filePaths, packageMeta);
 		const docs = loadDocs(identity.worktreePath, filePaths);
@@ -89,7 +92,8 @@ export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 		const files = filePaths.map((p) => ({
 			path: p,
 			kind: "file" as const,
-			contentHash: hashFileContent(identity.worktreePath, p, contentMap.get(p)),
+			// A file that could not be read is read again, which reports why.
+			contentHash: hashes.get(p) ?? hashFileContent(identity.worktreePath, p),
 		}));
 		const {
 			calls,

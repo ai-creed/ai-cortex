@@ -18,7 +18,7 @@ export type FilesDiff = {
 export function hashFileContent(
 	worktreePath: string,
 	filePath: string,
-	content?: string,
+	content?: string | Buffer,
 ): string {
 	const data =
 		content !== undefined

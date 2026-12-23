@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -19,6 +20,8 @@ import { indexFixture } from "../helpers/index-fixture.js";
 import { targets } from "../helpers/rust-analyze.js";
 
 const FIXTURE = new URL("../fixtures/rust-workspace", import.meta.url);
+const sha256 = (data: string | Buffer): string =>
+	createHash("sha256").update(data).digest("hex");
 
 let root: string;
 let dir: string;
@@ -620,4 +623,27 @@ it("records the functions that are passed by name", () => {
 		.map((r) => [r.from, r.to]);
 	expect(passed).toContainEqual([`${walk}::by_name`, `${walk}::pass`]);
 	expect(passed).toContainEqual([`${walk}::Config`, `${walk}::default_limit`]);
+});
+
+describe("the hash of a file that is not valid UTF-8", () => {
+	const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00]);
+	const TEXT = "// é𝄞\n";
+
+	it("is that of its bytes in a full index, as in a comparison", async () => {
+		const repo = initRepo(path.join(root, "bytes"), { "a.ts": TEXT });
+		fs.writeFileSync(path.join(repo, "a.png"), PNG);
+		const full = await indexRepo(repo);
+		const hashOf = (file: string): string | undefined =>
+			full.files.find((f) => f.path === file)?.contentHash;
+		expect(hashOf("a.png")).toBe(sha256(PNG));
+		expect(hashOf("a.ts")).toBe(sha256(TEXT));
+
+		const identity = resolveRepoIdentity(repo);
+		await resolveCacheWithFreshness(identity, {});
+		const next = await readCacheForWorktree(
+			identity.repoKey,
+			identity.worktreeKey,
+		);
+		expect(next?.contentFingerprint).toBe(full.contentFingerprint);
+	});
 });
