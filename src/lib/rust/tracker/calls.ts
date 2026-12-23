@@ -638,27 +638,6 @@ function isNoValue(node: Node): boolean {
 	);
 }
 
-/** Whether a `(` follows the name at `end`, behind its generic arguments if it has them. */
-function isBeforeParen(source: string, end: number): boolean {
-	const skip = /\s*/uy;
-	const past = (from: number): number => {
-		skip.lastIndex = from;
-		skip.exec(source);
-		return skip.lastIndex;
-	};
-	let at = past(end);
-	if (source.startsWith("::", at)) at = past(at + 2);
-	if (source[at] === "<") {
-		for (let depth = 0; at < source.length; at++) {
-			if (source[at] === "<") depth++;
-			else if (source[at] === ">" && source[at - 1] !== "-" && --depth === 0)
-				break;
-		}
-		at = past(at + 1);
-	}
-	return source[at] === "(";
-}
-
 /** Takes the `value` row of a name or path that stands as a value, if it can mean a repo function. */
 export function passedByName(
 	walk: Walk,
@@ -677,8 +656,8 @@ export function passedByName(
 	)
 		return;
 	const nameNode = path.childForFieldName("name") ?? path;
-	// Before a `(` it is a call that the grammar read as something else, which the sweep takes.
-	if (isBeforeParen(walk.file.source, nameNode.endIndex)) return;
+	// A call that the grammar read as something else is left to the sweep.
+	if (walk.called.has(nameNode.startIndex)) return;
 	walk.visited.add(nameNode.startIndex);
 	if (isNoValue(node)) return;
 	// A const parameter is a variable, also where a function has its name.

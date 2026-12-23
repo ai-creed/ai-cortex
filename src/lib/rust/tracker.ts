@@ -12,7 +12,8 @@ export type { TrackedCall } from "./tracker/state.js";
 
 /**
  * Walks every body of a file and tells what each call in it calls. `visited` gets the position of every name that was
- * looked at as a call, a constructor or a value, and `values` the `value` rows.
+ * looked at as a call, a constructor or a value, and `values` the `value` rows. `called` holds the positions of the
+ * names that the tokens show as called.
  */
 export function trackFile(
 	file: FileDecls,
@@ -20,11 +21,13 @@ export function trackFile(
 	index: MethodIndex,
 	visited: Set<number> = new Set(),
 	values: RefEdge[] = [],
+	called: ReadonlySet<number> = new Set(),
 ): TrackedCall[] {
 	const walk: Walk = {
 		file,
 		graph,
 		index,
+		called,
 		visited,
 		calls: [],
 		values,

@@ -156,6 +156,13 @@ fn r() -> fn() { parse }
 	]);
 });
 
+it("gives a value row to a function whose `::` before the generic arguments is missing", async () => {
+	const source = "fn parse() {}\nfn f() { let x = parse<u8>(1); }";
+	expect(await rows(source, "value", "call")).toEqual([
+		["parse", "parse", "f"],
+	]);
+});
+
 it("gives no value row to what is certainly no repo function", async () => {
 	const source = `
 pub struct W(u8);

@@ -4,7 +4,7 @@ import type { CallEdge, ModuleCall, RefEdge } from "../models.js";
 import { readCrates } from "./cargo.js";
 import { collectDeclarations, type FileDecls } from "./declarations.js";
 import { definitionNumbers, pickDefinition } from "./definitions.js";
-import { lexRust, repoMacroNames, type Token } from "./lexer.js";
+import { callTokens, lexRust, repoMacroNames, type Token } from "./lexer.js";
 import { buildMethodIndex, type Outcome, traitImplRows } from "./methods.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
 import { maskRust, parseRust } from "./source.js";
@@ -114,17 +114,19 @@ export function analyzeRust(
 			let calls: TrackedCall[] = [];
 			let values: RefEdge[] = [];
 			let isUnwalked = false;
+			const { tokens, strings } = lexedOf.get(file.file)!;
+			const called = callTokens(tokens);
+			const calledAt = new Set(called.map((call) => call.start));
 			try {
-				calls = trackFile(file, graph, index, visited, values);
+				calls = trackFile(file, graph, index, visited, values, calledAt);
 			} catch {
 				// The calls of the file are lost, so the sweeps have to see all of it again.
 				visited = new Set();
 				values = [];
 				isUnwalked = true;
 			}
-			const { tokens, strings } = lexedOf.get(file.file)!;
 			const rest = rowsOrNone("call sweep", file.file, () =>
-				sweepCalls(file, graph, tokens, visited, repoNames),
+				sweepCalls(file, graph, tokens, called, visited, repoNames),
 			);
 			const swept = rowsOrNone("value sweep", file.file, () =>
 				sweepValues(

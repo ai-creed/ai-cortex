@@ -700,6 +700,31 @@ it.each([
 		["f", "::u8"],
 	],
 	["a damaged path from the root", "fn new() { ::new( }", ["new", "::new"]],
+	[
+		"a comment before the arguments",
+		"fn default<T: Default>() -> T { T::default() }\nfn f() { let x = default::<u8> /* of T */ (); }",
+		["f", "::default"],
+	],
+	[
+		"a `>` in braces among the generic arguments",
+		"fn default<T: Default>() -> T { T::default() }\nfn f() { let x = default::<[u8; { 3 > 2 } as usize]>(); }",
+		["f", "::default"],
+	],
 ])("keeps a call that reads as something else: %s", async (_, source, row) => {
 	expect(await unproved(source)).toContainEqual(row);
 });
+
+it("spends no more time on comparisons than on other operators", async () => {
+	const time = async (operator: string): Promise<number> => {
+		const lines = Array.from(
+			{ length: 12_000 },
+			(_, i) => `fn f${i}(x: u8, y: u8) { if x ${operator} y { go(); } }\n`,
+		);
+		const started = performance.now();
+		await analyze({ [LIB]: `fn go() {}\n${lines.join("")}` });
+		return performance.now() - started;
+	};
+	await time("!=");
+	// A scan from each `<` to the end of the file takes about 8 times as long.
+	expect(await time("<")).toBeLessThan(4 * (await time("!=")));
+}, 60_000);

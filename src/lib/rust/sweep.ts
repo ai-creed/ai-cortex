@@ -2,7 +2,7 @@ import type { Node } from "web-tree-sitter";
 import type { Range } from "../models.js";
 import { type Decl, type FileDecls, isFunction } from "./declarations.js";
 import {
-	callTokens,
+	type CallToken,
 	isIdentifier,
 	KEYWORDS,
 	matchingBrackets,
@@ -247,13 +247,15 @@ export function callers(
 }
 
 /**
- * The calls to a repo name that the tracker did not look at, such as those in the body of a macro or in a region that
- * did not parse. What they call cannot be told, so each is unproved.
+ * Those of `calls`, the calls that the tokens show, that name a repo function and that the tracker did not look at, such
+ * as the ones in the body of a macro or in a region that did not parse. What they call cannot be told, so each is
+ * unproved.
  */
 export function sweepCalls(
 	file: FileDecls,
 	graph: ModuleGraph,
 	tokens: Token[],
+	calls: readonly CallToken[],
 	visited: ReadonlySet<number>,
 	repoNames: ReadonlySet<string>,
 ): TrackedCall[] {
@@ -307,7 +309,7 @@ export function sweepCalls(
 			? renamedAt(held, start, modPath)
 			: undefined;
 	};
-	for (const call of callTokens(tokens)) {
+	for (const call of calls) {
 		const { name, start, nameEnd, close, afterDot } = call;
 		const at = indexAt.get(start)!;
 		if (visited.has(start) || skipped.has(at) || KEYWORDS.has(tokens[at].text))
