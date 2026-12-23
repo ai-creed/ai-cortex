@@ -1,5 +1,5 @@
 import type { Crate } from "./cargo.js";
-import type { Decl, FileDecls } from "./declarations.js";
+import { type Decl, type FileDecls, isFunction } from "./declarations.js";
 import {
 	type ModuleGraph,
 	modulesAt,
@@ -86,6 +86,21 @@ export const mayName = (
 			t.kind === "module" ? declsNamed(graph, t.module, [], name) : [],
 		);
 	});
+
+/**
+ * The name of a repo function that a call by `path` may mean, whatever doubt there is about which: the first original
+ * behind an alias, else the written name when a function has it.
+ */
+export function mayCall(
+	graph: ModuleGraph,
+	scope: Scope,
+	path: readonly string[],
+): string | undefined {
+	const names = mayName(graph, scope, path)
+		.filter(isFunction)
+		.map((d) => d.name);
+	return names.find((name) => name !== path.at(-1)) ?? names[0];
+}
 
 function resolutionOf(targets: Target[]): Resolution {
 	const list = unique(targets);

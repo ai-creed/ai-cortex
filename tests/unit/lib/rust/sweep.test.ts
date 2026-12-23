@@ -602,6 +602,92 @@ ${snippet}
 	expect(await unproved(source)).toEqual(expected);
 });
 
+const PAIR =
+	"#[cfg(windows)] use winapi::create as p; #[cfg(unix)] use a::parse as p;";
+
+it.each([
+	["a plain call", `${PAIR} fn f() { p() }`, ["f", "::parse"]],
+	["lines in the body", `fn f() { ${PAIR} p() }`, ["f", "::parse"]],
+	[
+		"a call in a module below, through a glob",
+		`${PAIR} mod t { use super::*; fn f() { p() } }`,
+		["t.f", "::parse"],
+	],
+	[
+		"a call by a path",
+		`${PAIR} mod t { fn f() { crate::p() } }`,
+		["t.f", "::parse"],
+	],
+	["a call in a macro", `${PAIR} fn f() { custom!(p()) }`, ["f", "::parse"]],
+	[
+		"lines in a macro",
+		`cfg_if! { if #[cfg(x)] { ${PAIR} fn f() { p() } } }`,
+		[null, "::parse"],
+	],
+	[
+		"an original that is not found, by its name",
+		"macro_rules! mods { () => { mod sys; } } mods!(); #[cfg(windows)] use winapi::create as p; #[cfg(unix)] use sys::parse as p; fn f() { p() }",
+		["f", "::parse"],
+	],
+	[
+		"no original in the repo",
+		"#[cfg(windows)] use winapi::create as p; #[cfg(unix)] use libc::open as p; fn f() { p() }",
+		["f", "::create"],
+	],
+])(
+	"names the repo function of a cfg pair whose first original is outside: %s",
+	async (_, snippet, row) => {
+		const source = `mod a { pub fn parse() {} }\n${snippet}\n`;
+		expect(await unproved(source)).toEqual([row]);
+	},
+);
+
+it.each([
+	["a plain call", `${PAIR} fn f() { p() }`, ["f", "::parse"]],
+	["a call in a macro", `${PAIR} fn f() { custom!(p()) }`, ["f", "::parse"]],
+	[
+		"lines in a macro",
+		`cfg_if! { if #[cfg(x)] { ${PAIR} fn f() { p() } } }`,
+		[null, "::parse"],
+	],
+	[
+		"a plain call, where only the outside one is renamed",
+		"#[cfg(windows)] use winapi::create as parse; #[cfg(unix)] use a::parse; fn f() { parse() }",
+		["f", "::parse"],
+	],
+	[
+		"a call in a macro, where only the outside one is renamed",
+		"#[cfg(windows)] use winapi::create as parse; #[cfg(unix)] use a::parse; fn f() { custom!(parse()) }",
+		["f", "::parse"],
+	],
+	[
+		"a plain call, where the macro may declare the module of the other one",
+		"mods!(); #[cfg(windows)] use std::fs::create as p; #[cfg(unix)] use sys::parse as p; fn f() { p() }",
+		["f", "::parse"],
+	],
+	[
+		"a plain call, where both are outside",
+		"#[cfg(windows)] use std::fs::open as p; #[cfg(unix)] use std::fs::create as p; fn f() { p() }",
+		["f", "::open"],
+	],
+	[
+		"a struct literal, where both are outside",
+		"#[cfg(windows)] use std::fs::open as p; #[cfg(unix)] use std::fs::create as p; fn f() { p {} }",
+		["f", "::open"],
+	],
+	[
+		"a struct literal, next to a function of that name",
+		"fn p() {} fn f() { #[cfg(windows)] use std::fs::open as p; #[cfg(unix)] use std::fs::create as p; p {} }",
+		["f", "::open"],
+	],
+])(
+	"does not take a repo function for the outside one of its name: %s",
+	async (_, snippet, row) => {
+		const source = `mod a { pub fn parse() {} }\nmod b { pub fn create() {} }\n${snippet}\n`;
+		expect(await unproved(source)).toEqual([row]);
+	},
+);
+
 it.each([
 	[
 		"a bare function named like a trait",

@@ -10,6 +10,7 @@ import {
 	type Token,
 } from "./lexer.js";
 import {
+	mayCall,
 	mayName,
 	type ModuleGraph,
 	type Resolution,
@@ -651,6 +652,14 @@ export const mayNameAt = (
 	offset: number,
 	path: readonly string[],
 ): Decl[] => mayName(graph, regionAt(file, offset).scope, path);
+
+/** The name of a repo function that a call at `offset` may mean, whatever doubt there is about which. */
+export const mayCallAt = (
+	graph: ModuleGraph,
+	file: FileDecls,
+	offset: number,
+	path: readonly string[],
+): string | undefined => mayCall(graph, regionAt(file, offset).scope, path);
 
 /** What a path written at `offset` names, seen from the modules and blocks around it. */
 export function resolveAt(

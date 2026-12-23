@@ -1,7 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import { rangeFromNode } from "../../adapters/_range.js";
 import type { CallEdge } from "../../models.js";
-import type { Decl, FileDecls } from "../declarations.js";
+import { type Decl, type FileDecls, isFunction } from "../declarations.js";
 import { byEntry, byPlace, entriesOf, type Entry } from "../lists.js";
 import {
 	findFunction,
@@ -18,7 +18,7 @@ import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { STD_TRAIT_MODULES, STD_TRAITS } from "../std-names.js";
 import { stdMethod, words } from "../std-table.js";
 import { namedType, type Ty } from "../types.js";
-import { isFunction, repoNamesOf } from "../values.js";
+import { repoNamesOf } from "../values.js";
 import {
 	constructorOf,
 	declaredResult,
@@ -165,7 +165,6 @@ export function structLiteral(
 			segments && head !== "Self" && isReadable
 				? resolve(walk, segments, "type", frame, context)
 				: null;
-		const written = nameOf(walk, name);
 		outcome =
 			found?.kind === "outside"
 				? { kind: "outside" }
@@ -173,14 +172,9 @@ export function structLiteral(
 					? { kind: "local" }
 					: {
 							kind: "unproved",
-							name: originalName(
-								walk,
-								written,
-								found,
-								frame,
-								context,
-								segments?.length === 1,
-							),
+							name: segments
+								? originalName(walk, segments, "type", found, frame, context)
+								: nameOf(walk, name),
 						};
 	}
 	record(walk, name, node, "new", outcome, context);
@@ -234,14 +228,15 @@ const localTarget: Target = {
 function resolved(
 	walk: Walk,
 	found: Resolution,
-	name: string,
+	segments: readonly string[],
 	explicit: Ty[],
 	frame: Frame,
 	context: Context,
-	isBare = false, // the path is the one name
 ): Target {
 	const unproved = () =>
-		unprovedTarget(originalName(walk, name, found, frame, context, isBare));
+		unprovedTarget(
+			originalName(walk, segments, "value", found, frame, context),
+		);
 	if (found.kind === "outside") {
 		const last = found.path.at(-1)!;
 		const wrap = ["Some", "Ok", "Err"].includes(last) ? last : null;
@@ -271,7 +266,7 @@ function resolved(
 		candidates: decls,
 		traitDispatch: false,
 	};
-	if (first.kind === "function" || first.kind === "method")
+	if (isFunction(first))
 		return {
 			outcome: link,
 			kind: "call",
@@ -460,11 +455,10 @@ export function pathCall(
 		return resolved(
 			walk,
 			resolve(walk, segments, "value", frame, context),
-			name,
+			segments,
 			explicit,
 			frame,
 			context,
-			true,
 		);
 	}
 
@@ -478,7 +472,7 @@ export function pathCall(
 			return resolved(
 				walk,
 				{ kind: "decls", decls: variantsOf(walk, constructor.decl) },
-				name,
+				segments,
 				explicit,
 				frame,
 				context,
@@ -490,16 +484,7 @@ export function pathCall(
 		return segments.length === 2 ? onType(local.type) : unprovedTarget(name);
 	if (local && local.k !== "item") return unprovedTarget(name);
 	const found = resolve(walk, segments, "value", frame, context);
-	const whole = () =>
-		resolved(
-			walk,
-			found,
-			name,
-			explicit,
-			frame,
-			context,
-			segments.length === 1,
-		);
+	const whole = () => resolved(walk, found, segments, explicit, frame, context);
 	if (found.kind === "body") return whole();
 	if (found.kind === "decls" && found.decls[0].kind === "enum_member")
 		return whole();

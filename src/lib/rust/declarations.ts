@@ -90,6 +90,9 @@ export function attributesOf(node: Node): Node[] {
 	return found;
 }
 
+export const isFunction = (decl: Decl): boolean =>
+	decl.kind === "function" || decl.kind === "method";
+
 /** The trait around a method that it declares: a signature or a default body. */
 export const traitAround = ({ node }: { node: Node }): Node | null =>
 	node.parent?.parent?.type === "trait_item" ? node.parent.parent : null;

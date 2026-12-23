@@ -8,11 +8,13 @@ import { KEYWORD_SEGMENTS, segmentsIn } from "../module-graph.js";
 import {
 	type Brings,
 	innermostBrings,
+	mayCall,
 	type Resolution,
 	resolvePath,
 	type Scope,
 } from "../modules.js";
 import { type Names, type Ty, typeOf } from "../types.js";
+import { repoNamesOf } from "../values.js";
 import { boundIn, isLogging } from "./macro-bindings.js";
 import type { Context, Frame, Generics, Walk } from "./state.js";
 import { join, thaw, UNKNOWN } from "./types.js";
@@ -259,7 +261,7 @@ export function lookupName(
 
 export function resolve(
 	walk: Walk,
-	segments: string[],
+	segments: readonly string[],
 	ns: "value" | "type",
 	frame: Frame,
 	context: Context,
@@ -267,28 +269,40 @@ export function resolve(
 	return resolvePath(walk.graph, scopeOf(walk, frame, context), segments, ns);
 }
 
-/** The name that a call through an alias calls. */
+/**
+ * The name that a call or a struct literal through an alias means. One row is the limit, so where `cfg` picks between
+ * renames it is the first original, for a call the first that is a repo function if there is one.
+ */
 export function originalName(
 	walk: Walk,
-	name: string,
+	segments: readonly string[],
+	ns: "value" | "type",
 	found: Resolution | null,
 	frame: Frame,
 	context: Context,
-	isBare: boolean,
 ): string {
+	const name = segments.at(-1)!;
 	if (found?.kind === "decls") {
 		const [first] = found.decls;
 		if (found.decls.every((d) => d.name === first.name)) return first.name;
 	}
+	const isCall = ns === "value";
+	const meant =
+		isCall && mayCall(walk.graph, scopeOf(walk, frame, context), segments);
+	if (meant) return meant;
 	// The last name of a longer path is not looked up where the aliases of this module are.
-	if (!isBare) return name;
+	if (segments.length > 1) return name;
 	const here = context.modPath.join(".");
-	// Where `cfg` picks between renames, the first one in the file counts, as for a swept call.
-	const first = [
+	const originals = [
 		...frame.locals.flatMap(({ uses }) => uses.map(({ use }) => use)),
 		...walk.file.uses.filter((u) => u.modPath.join(".") === here),
-	].find((u) => u.alias === name);
-	return first?.path.at(-1) ?? name;
+	].flatMap((u) => (u.alias === name ? [u.path] : []));
+	const { any } = repoNamesOf(walk.graph);
+	const mayBeOurs = (path: readonly string[]): boolean =>
+		isCall &&
+		any.has(path.at(-1)!) &&
+		resolve(walk, path, "value", frame, context).kind !== "outside";
+	return (originals.find(mayBeOurs) ?? originals[0])?.at(-1) ?? name;
 }
 
 export function record(

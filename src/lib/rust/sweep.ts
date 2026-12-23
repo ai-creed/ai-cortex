@@ -1,6 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import type { Range } from "../models.js";
-import type { Decl, FileDecls } from "./declarations.js";
+import { type Decl, type FileDecls, isFunction } from "./declarations.js";
 import {
 	callTokens,
 	isIdentifier,
@@ -9,7 +9,13 @@ import {
 	type Token,
 } from "./lexer.js";
 import type { ModuleGraph, Resolution } from "./modules.js";
-import { macroUses, modPathAt, pathAt, resolveAt } from "./token-paths.js";
+import {
+	macroUses,
+	mayCallAt,
+	modPathAt,
+	pathAt,
+	resolveAt,
+} from "./token-paths.js";
 import type { TrackedCall } from "./tracker.js";
 
 // What stands in these is read by the compiler and its tools, never run.
@@ -185,10 +191,7 @@ const holds = (rename: Rename, offset: number, modPath: string): boolean =>
 function functionName(found: Resolution): string | undefined {
 	if (found.kind !== "decls") return undefined;
 	const [first] = found.decls;
-	return found.decls.every(
-		(d) =>
-			(d.kind === "function" || d.kind === "method") && d.name === first.name,
-	)
+	return found.decls.every((d) => isFunction(d) && d.name === first.name)
 		? first.name
 		: undefined;
 }
@@ -268,25 +271,30 @@ export function sweepCalls(
 		name: string,
 	): string | undefined => {
 		const path = pathAt(tokens, at);
-		// One row is the limit, so the first of the lines that `cfg` picks between.
-		const brought = usedInMacro(at, path[0]).paths?.[0];
+		const brought = usedInMacro(at, path[0]).paths;
 		if (brought) {
-			const written = [...brought, ...path.slice(1)];
-			const last = written.at(-1)!;
-			const found = resolveAt(graph, file, start, written, "value");
-			// Where the path is in doubt, a `use` elsewhere in the file may still tell what an alias stands for.
-			const elsewhere =
-				found.kind === "unknown" && !repoNames.has(last) && renamed.get(last);
-			const original =
-				functionName(found) ??
-				(elsewhere
+			const all = brought.map((from) => {
+				const written = [...from, ...path.slice(1)];
+				const found = resolveAt(graph, file, start, written, "value");
+				return { last: written.at(-1)!, found };
+			});
+			const guess = ({ last, found }: (typeof all)[number]): string => {
+				// Where the path is in doubt, a `use` elsewhere in the file may still tell what an alias stands for.
+				const elsewhere =
+					found.kind === "unknown" && !repoNames.has(last) && renamed.get(last);
+				return elsewhere
 					? renamedAt(elsewhere, start, modPathAt(file, start))
-					: last);
-			return original !== name && repoNames.has(original)
-				? original
-				: undefined;
+					: last;
+			};
+			// One row is the limit, so the first of the lines that `cfg` picks between and that brings a repo function.
+			const original =
+				all.map(({ found }) => functionName(found)).find(Boolean) ??
+				all.map(guess).find((o) => repoNames.has(o));
+			return original === name ? undefined : original;
 		}
-		const named = functionName(resolveAt(graph, file, start, path, "value"));
+		const named =
+			functionName(resolveAt(graph, file, start, path, "value")) ??
+			mayCallAt(graph, file, start, path);
 		if (named !== undefined) return named === name ? undefined : named;
 		const list = renamed.get(name);
 		if (!list) return undefined;

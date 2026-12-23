@@ -1,6 +1,6 @@
 // The functions that are named without being called, in the code that the tracker does not walk.
 import type { RefEdge } from "../models.js";
-import { type Decl, type FileDecls, stringValue } from "./declarations.js";
+import { type FileDecls, isFunction, stringValue } from "./declarations.js";
 import {
 	afterGenerics,
 	isIdentifier,
@@ -43,9 +43,6 @@ export function repoNamesOf(graph: ModuleGraph): RepoNames {
 	}
 	return found;
 }
-
-export const isFunction = (decl: Decl): boolean =>
-	decl.kind === "function" || decl.kind === "method";
 
 // Built-in attributes that take strings which are never paths.
 const PLAIN_STRINGS = new Set(
