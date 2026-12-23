@@ -1,4 +1,6 @@
 export type Token = { start: number; end: number; text: string }; // offsets are JS string indices
+/** How much was read of one or more sources. Reading stops when `tokens` passes `most`. */
+export type LexedSize = { tokens: number; most: number };
 export type CallToken = {
 	name: string;
 	start: number;
@@ -52,50 +54,94 @@ export function blockCommentEnd(source: string, at: number): number {
 	return i;
 }
 
-/** `hashes` is undefined for a string that has escapes, and the run of `#` for a raw one. */
-function stringEnd(
+/**
+ * `hashes` is undefined for a string that has escapes, and the run of `#` for a raw one. `end` is behind the end of the
+ * source when the string never closes.
+ */
+function readString(
 	source: string,
 	from: number,
 	hashes: string | undefined,
-): number {
+): { end: number; escapes: number } {
 	if (hashes !== undefined) {
 		const quote = source.indexOf(`"${hashes}`, from);
-		return quote < 0 ? source.length : quote + 1 + hashes.length;
+		const close = quote < 0 ? source.length : quote + hashes.length;
+		return { end: close + 1, escapes: 0 };
 	}
 	let i = from;
-	while (i < source.length && source[i] !== '"')
-		i += source[i] === "\\" ? 2 : 1;
-	return i + 1;
+	let escapes = 0;
+	while (i < source.length && source[i] !== '"') {
+		if (source[i] === "\\") {
+			escapes++;
+			i++;
+		}
+		i++;
+	}
+	return { end: i + 1, escapes };
 }
+
+/** Whether a bracket behind `tokens` opens a macro call, or the body of a `macro_rules!`. */
+const followsBang = (tokens: Token[]): boolean =>
+	tokens.at(-1)?.text === "!" || tokens.at(-3)?.text === "macro_rules";
+
+// What the grammar makes of a comment (its mark, the kind of a doc comment, its text) and of a string (two quotes and
+// its text).
+const PARTS = 3;
 
 /**
  * Comments, strings and char literals give no token. A lifetime or label gives its name as `text`, with `start` on the
  * quote, so that it cannot be taken for an identifier. `strings` gets the string literals, when a list is given.
+ *
+ * `size` counts at least as many tokens as the parser will make, which are what its memory goes to.
  */
-export function lexRust(source: string, strings?: Token[]): Token[] {
+export function lexRust(
+	source: string,
+	strings?: Token[],
+	size: LexedSize = { tokens: 0, most: Infinity },
+): Token[] {
 	const tokens: Token[] = [];
 	let i = 0;
+	let macroDepth = 0;
+	// In a macro the parser takes about twice the memory for each token.
+	const countOne = (): void => {
+		size.tokens += macroDepth > 0 ? 2 : 1;
+	};
 	const push = (end: number, text = source.slice(i, end)): void => {
+		const isOpener = text === "(" || text === "[" || text === "{";
+		const isCloser = text === ")" || text === "]" || text === "}";
+		if (isOpener && (macroDepth > 0 || followsBang(tokens))) macroDepth++;
+		countOne();
+		if (isCloser && macroDepth > 0) macroDepth--;
 		tokens.push({ start: i, end, text });
 		i = end;
 	};
-	while (i < source.length) {
+	while (i < source.length && size.tokens <= size.most) {
 		let match: RegExpExecArray | null;
 		if (matchAt(SPACE, source, i)) {
 			i = SPACE.lastIndex;
 		} else if (source.startsWith("//", i)) {
 			const newline = source.indexOf("\n", i);
 			i = newline < 0 ? source.length : newline;
+			size.tokens += PARTS;
 		} else if (source.startsWith("/*", i)) {
 			i = blockCommentEnd(source, i);
+			size.tokens += PARTS;
 		} else if ((match = matchAt(STRING_OPEN, source, i))) {
-			const end = stringEnd(source, STRING_OPEN.lastIndex, match[1]);
+			const { end, escapes } = readString(
+				source,
+				STRING_OPEN.lastIndex,
+				match[1],
+			);
 			strings?.push({ start: i, end, text: source.slice(i, end) });
+			// Behind a quote that never closes the parser reads the rest as code. Text can follow each escape.
+			size.tokens += end > source.length ? end - i : PARTS + 2 * escapes;
 			i = end;
 		} else if (matchAt(CHAR, source, i)) {
 			i = CHAR.lastIndex;
+			countOne();
 		} else if (source[i] === "'") {
 			const name = matchAt(IDENTIFIER, source, i + 1);
+			countOne();
 			if (name) push(IDENTIFIER.lastIndex, name[0]);
 			else i++;
 		} else if (

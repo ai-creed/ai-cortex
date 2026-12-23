@@ -1,5 +1,5 @@
 import type { Parser, Tree } from "web-tree-sitter";
-import type { RepoAnalysis } from "../lang-adapter.js";
+import { emptyAnalysis, type RepoAnalysis } from "../lang-adapter.js";
 import type { CallEdge, ModuleCall, RefEdge } from "../models.js";
 import { readCrates } from "./cargo.js";
 import { collectDeclarations, type FileDecls } from "./declarations.js";
@@ -27,30 +27,57 @@ function rowsOrNone<T>(name: string, file: string, step: () => T[]): T[] {
 	}
 }
 
+type LexedFile = {
+	file: string;
+	source: string;
+	tokens: Token[];
+	strings: Token[];
+};
+
+// The trees of all files are held at once, in the 2 GB of memory of a parser that all languages share: when it runs
+// out, every later index of the process comes out empty. That memory follows the tokens, of which code without spaces
+// has many in few bytes. Just below the limits, code and tables of numbers leave half of it free, and a third of the
+// default heap.
+export const rustLimit = { bytes: 15_000_000, tokens: 4_000_000 };
+
+/** The `.rs` files in tokens. Above a limit there are none, and a line on stderr says so. */
+function lexFiles(contents: ReadonlyMap<string, string>): LexedFile[] {
+	const skip = (held: string, limit: number): LexedFile[] => {
+		process.stderr.write(
+			`ai-cortex: Rust is not indexed: the .rs files hold ${held}, above the limit of ${limit}\n`,
+		);
+		return [];
+	};
+	const sources = [...contents].filter(([file]) => file.endsWith(".rs"));
+	let bytes = 0;
+	for (const [, source] of sources) bytes += Buffer.byteLength(source);
+	if (bytes > rustLimit.bytes) return skip(`${bytes} bytes`, rustLimit.bytes);
+
+	const lexed: LexedFile[] = [];
+	const size = { tokens: 0, most: rustLimit.tokens };
+	for (const [file, source] of sources) {
+		try {
+			const strings: Token[] = [];
+			const tokens = lexRust(source, strings, size);
+			lexed.push({ file, source, tokens, strings });
+		} catch {
+			continue;
+		}
+		if (size.tokens > size.most)
+			return skip(`at least ${size.tokens} tokens`, size.most);
+	}
+	return lexed;
+}
+
 /** `contents` holds the `.rs`, `Cargo.toml` and `Cargo.lock` files of one repo, by repo-relative path. */
 export function analyzeRust(
 	parser: Parser,
 	contents: ReadonlyMap<string, string>,
 ): RepoAnalysis {
-	const lexed: {
-		file: string;
-		source: string;
-		tokens: Token[];
-		strings: Token[];
-	}[] = [];
+	const lexed = lexFiles(contents);
+	if (lexed.length === 0) return emptyAnalysis();
 	// A repo macro with a listed name switches masking off everywhere, so all names come before the first mask.
-	const repoMacros = new Set<string>();
-	for (const [file, source] of contents) {
-		if (!file.endsWith(".rs")) continue;
-		try {
-			const strings: Token[] = [];
-			const tokens = lexRust(source, strings);
-			for (const name of repoMacroNames(tokens)) repoMacros.add(name);
-			lexed.push({ file, source, tokens, strings });
-		} catch {
-			continue;
-		}
-	}
+	const repoMacros = new Set(lexed.flatMap((l) => repoMacroNames(l.tokens)));
 
 	const trees: Tree[] = [];
 	const files: FileDecls[] = [];

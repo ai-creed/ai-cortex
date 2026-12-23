@@ -2,11 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import type { Parser } from "web-tree-sitter";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+	afterAll,
+	beforeAll,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import { extractCallGraph } from "../../../../src/lib/call-graph.js";
 import type { RepoAnalysis } from "../../../../src/lib/lang-adapter.js";
 import type { SymbolNode } from "../../../../src/lib/models.js";
-import { analyzeRust } from "../../../../src/lib/rust/analyze.js";
+import { analyzeRust, rustLimit } from "../../../../src/lib/rust/analyze.js";
 import { collectDeclarations } from "../../../../src/lib/rust/declarations.js";
 import { makeTempRoot } from "../../../helpers/git-repos.js";
 import { analyze } from "../../../helpers/rust-analyze.js";
@@ -446,4 +454,36 @@ describe("Rust analysis of a repo", () => {
 		);
 		expect(out.symbols.map((s) => s.name)).toEqual(["b"]);
 	});
+
+	it.each([
+		["bytes", { bytes: 29 }, "30 bytes, above the limit of 29"],
+		["tokens", { tokens: 15 }, "at least 16 tokens, above the limit of 15"],
+	])(
+		"parses no file when all together are above the limit of %s",
+		(_, limit, held) => {
+			const before = { ...rustLimit };
+			Object.assign(rustLimit, limit);
+			const written = vi
+				.spyOn(process.stderr, "write")
+				.mockImplementation(() => true);
+			onTestFinished(() => {
+				Object.assign(rustLimit, before);
+				written.mockRestore();
+			});
+			const parse = vi.fn(() => null);
+			const out = analyzeRust(
+				{ parse } as unknown as Parser,
+				new Map([
+					["Cargo.toml", '[package]\nname = "a"\nversion = "0.1.0"\n'],
+					["src/lib.rs", "mod b; fn a() {}"],
+					["src/b.rs", "fn b() { a() }"],
+				]),
+			);
+			expect(parse).not.toHaveBeenCalled();
+			expect(Object.values(out).flat()).toEqual([]);
+			expect(written.mock.calls.map(([line]) => line)).toEqual([
+				`ai-cortex: Rust is not indexed: the .rs files hold ${held}\n`,
+			]);
+		},
+	);
 });

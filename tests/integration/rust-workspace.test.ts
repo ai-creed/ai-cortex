@@ -12,9 +12,10 @@ import {
 	buildIndex,
 	indexRepo,
 } from "../../src/lib/indexer.js";
-import { rustLimit } from "../../src/lib/call-graph.js";
 import type { RepoCache } from "../../src/lib/models.js";
 import { resolveRepoIdentity } from "../../src/lib/repo-identity.js";
+import { rustLimit } from "../../src/lib/rust/analyze.js";
+import { lexRust } from "../../src/lib/rust/lexer.js";
 import { suggestRepo } from "../../src/lib/suggest.js";
 import { initRepo, makeTempRoot } from "../helpers/git-repos.js";
 import { indexFixture } from "../helpers/index-fixture.js";
@@ -325,67 +326,97 @@ it.each<[string, (repo: string) => void, Setup?]>([
 	},
 );
 
-const rustBytes = (repo: string, rows: RepoCache): number =>
-	rows.files
-		.filter((f) => f.path.endsWith(".rs"))
-		.reduce((sum, f) => sum + fs.statSync(path.join(repo, f.path)).size, 0);
+type RustSize = typeof rustLimit;
+
+/** How much Rust a repo holds, as the limits count it. */
+function rustSize(repo: string, rows: RepoCache): RustSize {
+	const read = { tokens: 0, most: Infinity };
+	let bytes = 0;
+	for (const { path: file } of rows.files) {
+		if (!file.endsWith(".rs")) continue;
+		const source = fs.readFileSync(path.join(repo, file), "utf8");
+		bytes += Buffer.byteLength(source);
+		lexRust(source, [], read);
+	}
+	return { bytes, tokens: read.tokens };
+}
 
 const rustCount = (c: RepoCache): number =>
 	Object.values(rustRows(c)).flat().length;
 
-async function withLimit<T>(bytes: number, run: () => Promise<T>): Promise<T> {
-	const before = rustLimit.bytes;
-	rustLimit.bytes = bytes;
+async function withLimit<T>(
+	limit: Partial<RustSize>,
+	run: () => Promise<T>,
+): Promise<T> {
+	const before = { ...rustLimit };
+	Object.assign(rustLimit, limit);
 	try {
 		return await run();
 	} finally {
-		rustLimit.bytes = before;
+		Object.assign(rustLimit, before);
 	}
 }
 
-it("leaves Rust out above the size limit and keeps the other languages", async () => {
-	const repo = freshCopy({ "web/a.ts": "export function a() { a(); }\n" });
-	const identity = resolveRepoIdentity(repo);
-	const all = await buildIndex(identity);
-	const size = rustBytes(repo, all);
-	const lines: string[] = [];
-	const spy = vi.spyOn(process.stderr, "write").mockImplementation((line) => {
-		lines.push(String(line));
-		return true;
-	});
-	try {
-		const kept = await withLimit(size, () => buildIndex(identity));
-		expect(sortedRows(kept)).toEqual(sortedRows(all));
-		expect(lines).toEqual([]);
-		const skipped = await withLimit(size - 1, () => buildIndex(identity));
-		expect(rustCount(skipped)).toBe(0);
-		const others = (c: RepoCache) =>
-			c.calls.filter((e) => !e.from.split("::")[0].endsWith(".rs"));
-		expect(others(skipped)).toEqual(others(all));
-		expect(others(skipped).map((e) => e.from)).toContain("web/a.ts::a");
-		expect(lines).toEqual([
-			`ai-cortex: Rust is not indexed: the .rs files hold ${size} bytes, above the limit of ${size - 1}\n`,
-		]);
-	} finally {
-		spy.mockRestore();
-	}
-});
+it.each<[keyof RustSize, string]>([
+	["bytes", ""],
+	["tokens", "at least "],
+])(
+	"leaves Rust out above the limit of %s and keeps the other languages",
+	async (unit, about) => {
+		const repo = freshCopy({ "web/a.ts": "export function a() { a(); }\n" });
+		const identity = resolveRepoIdentity(repo);
+		const all = await buildIndex(identity);
+		const size = rustSize(repo, all)[unit];
+		const lines: string[] = [];
+		const spy = vi.spyOn(process.stderr, "write").mockImplementation((line) => {
+			lines.push(String(line));
+			return true;
+		});
+		try {
+			const kept = await withLimit({ [unit]: size }, () =>
+				buildIndex(identity),
+			);
+			expect(sortedRows(kept)).toEqual(sortedRows(all));
+			expect(lines).toEqual([]);
+			const skipped = await withLimit({ [unit]: size - 1 }, () =>
+				buildIndex(identity),
+			);
+			expect(rustCount(skipped)).toBe(0);
+			const others = (c: RepoCache) =>
+				c.calls.filter((e) => !e.from.split("::")[0].endsWith(".rs"));
+			expect(others(skipped)).toEqual(others(all));
+			expect(others(skipped).map((e) => e.from)).toContain("web/a.ts::a");
+			expect(lines).toEqual([
+				`ai-cortex: Rust is not indexed: the .rs files hold ${about}${size} ${unit}, above the limit of ${size - 1}\n`,
+			]);
+		} finally {
+			spy.mockRestore();
+		}
+	},
+);
 
-it.each(["above", "below"])(
-	"an incremental build equals a full one when the Rust size goes %s the limit",
-	async (side) => {
-		const filler = `//${"x".repeat(100_000)}\n`;
+it.each<[string, keyof RustSize]>([
+	["above", "bytes"],
+	["below", "bytes"],
+	["above", "tokens"],
+	["below", "tokens"],
+])(
+	"an incremental build equals a full one when the Rust size goes %s the limit of %s",
+	async (side, unit) => {
+		const filler = ";".repeat(5000);
 		const big = "crates/core/src/big.rs";
 		const probe = freshCopy();
-		const size = rustBytes(probe, await buildIndex(resolveRepoIdentity(probe)));
-		const { before, next, full } = await withLimit(size + 1000, () =>
-			refresh(
-				(repo) =>
-					side === "above"
-						? write(repo, big, filler)
-						: fs.rmSync(path.join(repo, big)),
-				side === "above" ? {} : { extra: { [big]: filler } },
-			),
+		const size = rustSize(probe, await buildIndex(resolveRepoIdentity(probe)));
+		const { before, next, full } = await withLimit(
+			{ [unit]: size[unit] + 1000 },
+			() =>
+				refresh(
+					(repo) =>
+						side === "above"
+							? write(repo, big, filler)
+							: fs.rmSync(path.join(repo, big)),
+					side === "above" ? {} : { extra: { [big]: filler } },
+				),
 		);
 		expect(sortedRows(next)).toEqual(sortedRows(full));
 		expect(rustCount(side === "above" ? before : next)).toBeGreaterThan(0);

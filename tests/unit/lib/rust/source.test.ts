@@ -370,6 +370,60 @@ describe("lexRust", () => {
 			expect(source.slice(token.start, token.end)).toBe(token.text);
 		expect(texts(source)).toEqual(["\u00e9t\u00e9", "::", "x"]);
 	});
+
+	const sizeOf = (source: string): number => {
+		const size = { tokens: 0, most: Infinity };
+		lexRust(source, [], size);
+		return size.tokens;
+	};
+	const leavesOf = (node: Node): number =>
+		node.childCount === 0
+			? 1
+			: node.children.reduce((sum, child) => sum + leavesOf(child!), 0);
+
+	it("counts one for each token and char literal, and nothing for blanks", () => {
+		expect(sizeOf("fn  f(\n)\t{ 'a' '\\n' }\n\n")).toBe(8);
+	});
+
+	it.each([
+		["numbers", "static T: [u8; 3] = [0,7,4];"],
+		["strings", 'static T: [&str; 3] = ["","a",r#"b"#,b"c"];'],
+		["escapes", 'static T: &str = "\\n\\na\\u{41}b\\\\\\"\\x41";'],
+		["char literals", "static T: [char; 3] = ['a','\\'','\\u{41}'];"],
+		["line comments", "//\n// a\n//// b\nfn f() {}"],
+		["doc comments", "///\n/// a\n//! b\nfn f() {}"],
+		["block comments", "/**//* a *//** b *//*! c *//* /* d */ */fn f() {}"],
+		["strings in a macro", 'm! { "a" "\\n\\n" \'a\' /**/ /// b\n }'],
+		["lifetimes", "fn f<'a,'b>(x: &'a u8, y: &'b u8) {}"],
+		["a string that never closes", 'fn f() {} " 0,7,4,1,0,7,4,1'],
+		["one that never closes behind another", 'f("a, "0,7,4,1", "0,7,4,1");'],
+		["a raw string that never closes", 'fn f() {} r#" 0,7,4,1,0,7,4,1"'],
+		["a comment that never closes", "fn f() {} /* 0,7,4,1,0,7,4,1"],
+		["one behind an error", "fn f( { let = = /* /* 0,7,4,1,0,7,4,1 */"],
+	])("counts at least what the parser makes of %s", (_, source) => {
+		const leaves = leavesOf(parse(source).rootNode);
+		expect(leaves).toBeGreaterThan(3);
+		expect(sizeOf(source)).toBeGreaterThanOrEqual(leaves);
+	});
+
+	it.each([
+		["a call", "m!{0,'a',(1)} f()", 2 + 9 * 2 + 3],
+		["a call in a call", "a!(b![0], 1) f()", 2 + 9 * 2 + 3],
+		["a definition", "macro_rules! m { () => {} } f()", 3 + 7 * 2 + 3],
+	])(
+		"counts twice what stands in a macro, which takes the parser twice the memory: %s",
+		(_, source, tokens) => {
+			expect(sizeOf(source)).toBe(tokens);
+		},
+	);
+
+	it("stops above the most that is wanted, over several sources", () => {
+		const size = { tokens: 0, most: 10 };
+		expect(lexRust("a b c d e f", [], size)).toHaveLength(6);
+		expect(lexRust("a ".repeat(1000), [], size)).toHaveLength(5);
+		expect(size.tokens).toBe(11);
+		expect(lexRust("a ".repeat(1000), [], size)).toEqual([]);
+	});
 });
 
 describe("callTokens", () => {
@@ -486,6 +540,31 @@ it.each([
 		.rootNode.descendantsOfType("call_expression")
 		.map((node) => node!.text);
 	expect(calls).toEqual(["g()"]);
+});
+
+it.each([
+	["the first text is the best", "fn f(S::<u8> { a }: S) { g(); }"],
+	["a later one is", "fn p() { let x: Vec::<Vec::<Vec::<S>>> = y; g(); }"],
+])("holds one tree at a time when %s", (_, source) => {
+	let held = 0;
+	const heldBefore: number[] = [];
+	const counting = {
+		parse(text: string) {
+			heldBefore.push(held++);
+			const tree = parser.parse(text)!;
+			const free = tree.delete.bind(tree);
+			tree.delete = () => {
+				held--;
+				free();
+			};
+			return tree;
+		},
+	} as unknown as Parser;
+	const tree = parseRust(counting, source)!;
+	expect(tree.rootNode.endIndex).toBe(source.length);
+	expect(heldBefore.length).toBeGreaterThan(1);
+	expect(heldBefore).toEqual(heldBefore.map(() => 0));
+	expect(held).toBe(1);
 });
 
 it("does not take quadratic time over many separators", () => {

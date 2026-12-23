@@ -283,18 +283,19 @@ const MAX_PASSES = 4;
 /**
  * Parses masked text. The grammar does not know `Vec::<T>` where a type is written, so a `::` that it could not read
  * is blanked and the text parsed again. An expression, which needs the `::`, parses and is left as it is. Where the
- * blank makes it worse, as in a turbofish in a pattern, the first tree stays.
+ * blank makes it worse, as in a turbofish in a pattern, the first text stays.
  */
 export function parseRust(parser: Parser, text: string): Tree | null {
-	const first = parser.parse(text);
-	if (!first?.rootNode.hasError) return first;
-	let best = first;
-	let bestLength: number | undefined;
-	let tree = first;
+	let tree = parser.parse(text);
+	if (!tree?.rootNode.hasError) return tree;
+	let parsed = text;
+	let best = { text, length: Infinity };
 	const out = text.split("");
-	for (let pass = 0; pass < MAX_PASSES && tree.rootNode.hasError; pass++) {
+	for (let pass = 0; tree; pass++) {
 		const errors = tree.rootNode.descendantsOfType("ERROR");
-		bestLength ??= errorLength(errors);
+		const length = errorLength(errors);
+		if (length < best.length) best = { text: parsed, length };
+		if (pass === MAX_PASSES || !tree.rootNode.hasError) break;
 		const separators = errors.flatMap((error) =>
 			refusedSeparators(text, error!),
 		);
@@ -305,17 +306,12 @@ export function parseRust(parser: Parser, text: string): Tree | null {
 			blanked = true;
 		}
 		if (!blanked) break;
-		const next = parser.parse(out.join(""));
-		if (!next) break;
-		if (tree !== best) tree.delete();
-		tree = next;
-		const length = errorLength(next.rootNode.descendantsOfType("ERROR"));
-		if (length < bestLength) {
-			if (best !== tree) best.delete();
-			best = tree;
-			bestLength = length;
-		}
+		// Two trees of a large file at once would not fit in the parser's memory.
+		tree.delete();
+		parsed = out.join("");
+		tree = parser.parse(parsed);
 	}
-	if (tree !== best) tree.delete();
-	return best;
+	if (parsed === best.text) return tree;
+	tree?.delete();
+	return parser.parse(best.text);
 }

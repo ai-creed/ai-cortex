@@ -78,6 +78,15 @@ export type RepoAnalysis = {
 	moduleCalls: ModuleCall[];
 };
 
+export const emptyAnalysis = (): RepoAnalysis => ({
+	symbols: [],
+	calls: [],
+	refs: [],
+	imports: [],
+	traitImpls: [],
+	moduleCalls: [],
+});
+
 export type LanguageAdapter = {
 	extensions: string[];
 	capabilities: AdapterCapabilities;
