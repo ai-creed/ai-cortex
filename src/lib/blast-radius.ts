@@ -48,7 +48,10 @@ export type Implementation = { qualifiedName: string; file: string };
 
 type RustAnswer = ReturnType<typeof rustFromDb>;
 
-/** `full` says that nothing is open: no site, path or outside caller that the lists leave out. */
+/**
+ * For a Rust target `full` says that nothing is open: no site, path or outside caller that the lists leave out. For
+ * other languages it says only that there is no unproved caller, and many of their calls are in no list at all.
+ */
 const confidenceOf = (
 	unresolvedEdges: number,
 	rust: RustAnswer | undefined,
