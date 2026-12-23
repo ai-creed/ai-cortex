@@ -126,16 +126,43 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   `mod name;`. The edge points at the module named in the path, not at the file
   behind a re-export. A file never has an edge to itself.
 - All `cfg` branches are read. No platform or feature is assumed. What stands
-  under a `cfg` gives a name for certain only to code under the same `cfg`, or
-  where the branches cover every configuration. Elsewhere it competes with all
-  that could give the name without it: globs of dependencies and of `std`
-  included, crates, the prelude, primitive types and macros. If one of them could,
-  the name is not known. The conditions of the modules around count for both
-  sides. A `cfg` that `cfg_attr` adds and one at the start of a file or module are
-  read too, and a feature brings those that its line in `Cargo.toml` turns on.
+  under a `cfg` gives a name for certain in two cases: where the conditions of the
+  code that uses it imply its own, and where the branches that give the name cover
+  every configuration that this code can be in. The conditions of the modules
+  around count for both sides. A `cfg` that `cfg_attr` adds and one at the start of
+  a file or module are read too. Conditions are compared by what they mean, not by
+  how they are written.
+- Elsewhere the name competes with all that could give it there: other branches,
+  globs of dependencies and of `std` included, crates, the prelude, primitive
+  types and macros. Any doubt leaves the call unproved. A meaning is ignored only
+  when it certainly names nothing for this code: the module that the path leads to
+  has no item of the name, or the `cfg` of the meaning and that of the code exclude
+  each other. A module that is not found, an import that cannot be followed and a
+  macro that may define the name are doubts.
+- A condition belongs to whoever decides it. `unix`, `windows`, `target_*`,
+  `panic` and `miri` come from the target and mean the same in every crate.
+  `test`, `doc`, `doctest` and `proc_macro` belong to the crate. `feature`,
+  `debug_assertions` and every other name belong to the package, so a `cfg(x)` of
+  one package says nothing about the `cfg(x)` of another.
+- Some facts about conditions are known. A target has one value for keys such as
+  `target_os` and `target_arch`, `windows` is the same as `target_os = "windows"`,
+  and `unix` excludes it. A feature brings those that its line in `Cargo.toml`
+  turns on, also in another package of the repo (`util/fast`, `util?/fast`, a
+  renamed dependency). That line counts from the package of the caller to that of
+  the callee and never the other way round. Crates in `tests/` and `benches/` are
+  built with `test`, the library that they use is not.
+- A function under the `#[test]` or `#[bench]` of `std` is code under
+  `cfg(test)`. Attribute macros such as `#[tokio::test]` are not read, so a
+  function under one of them does not count as such code.
+- An import may bring a type or module, a function and a macro of one name. Each
+  is judged on its own: that a line certainly brings a module does not tell that
+  it brings no function.
+- A variable or an item of a body under a `cfg` hides what the name means outside
+  the body only where the `cfg` holds. A call is unproved beside it, unless nothing
+  outside the body has the name.
 - One file can belong to several crates, which is common for shared test
-  helpers. Crates where a path does not resolve are ignored. If two crates give
-  two different targets, the result is ambiguous and therefore unproved.
+  helpers. Crates where a path certainly names nothing are ignored. If one of the
+  others gives another target, or leaves a doubt, the result is unproved.
 - One file can also be many modules of one crate, through `#[path]`. The first 64
   are read. Past them the `imports` edge is still recorded, and what a path means
   that leaves the file through its parent module is not known, so such a call is
@@ -188,6 +215,19 @@ that an unproved call through an alias can have several, as described below:
   nowhere else, since rustc wants both in the type. Two `impl` blocks of one trait
   never overlap in Rust, so beside one that fits for certain, another one that
   may fit does not count, unless the trait takes type arguments.
+- Two types count as one only when nothing in them differs. Each closure has a type
+  of its own, and so has each parameter of the type `impl Trait`, each range of
+  `std::ops` and a raw borrow (`&raw const x`), which is a pointer. Where a `cfg`
+  picks between two types, what they have in common is known and the rest is not:
+  `W<A, u8>` or `W<A, u16>` still has the methods of `impl<T> W<A, T>`.
+- An `impl` counts for each trait that its path may name, under the `cfg` of that
+  meaning. So the methods of `impl Default for X` are known also where a feature
+  picks between `std::default::Default` and `core::default::Default`. The paths of
+  one item through `std`, `core` and `alloc` are one trait. Where a trait is
+  written by a macro, the macro tells which methods may have a default body.
+- A `cfg` on a method, on its `impl` or trait, and on the modules around them
+  counts as in section 2. That includes the default method of a trait that an
+  `impl` inherits.
 - `Type::name()` on a type from outside the repo is outside only when no `impl` of
   the repo that has a function of that name may be for the type.
 - A type argument that a call of a standard method writes, as in `.map::<B, _>(f)`,
@@ -213,40 +253,67 @@ that an unproved call through an alias can have several, as described below:
   in `calls` or `module_calls` for each distinct original name, so that it is
   listed under each function it may call. It keeps one `refs` row, with the
   written name.
+- A name can also come from a macro: from a `use` line or a `mod` in the call or in
+  the rules of one, as in `cfg_if! { ... use a::go as run; }`. The module tree has
+  no path to what is behind it. An unproved call through such a name has one row
+  for each function that the `use` lines of the repo give the last name of the
+  path. More than 64 of them leave only the written name.
 
 **Macros.** The arguments of these macros are read as normal code, nested uses
 included, with source positions unchanged: the `assert` and `debug_assert`
 families, `format`, the `print` and `write` families, `panic`, `todo`,
 `unimplemented`, `unreachable`, `dbg`, `vec`, `anyhow`, `bail`, `ensure`, and
-the first argument of `matches`. A repo macro with one of these names is treated
-as an unknown macro. In every other macro call, and in `macro_rules!` bodies,
-each `name(` whose name is a repo function or method becomes an unproved call,
-with kind `method` when it follows a `.` **(my call)**. Its range runs from the
-name to the closing parenthesis. Inside a symbol it gets rows in `calls` and
-`refs`. At module scope it gets rows in `module_calls` and `refs`: `custom!(parse())`
-with a repo `parse` gives `module_calls.to_key = '::parse'`, a `refs` row with
-`to_key` NULL, and no `calls` row.
+the first argument of `matches`, which ends at the first comma that is neither in
+brackets nor between the parameters of a closure. The `!` may stand apart from the
+name. A repo macro with one of these names is treated as an unknown macro. In
+every other macro call, and in `macro_rules!` bodies, each `name(` whose name is a
+repo function or method becomes an unproved call, with kind `method` when it
+follows a `.` **(my call)**. Its range runs from the name to the closing
+parenthesis. Inside a symbol it gets rows in `calls` and `refs`. At module scope it
+gets rows in `module_calls` and `refs`: `custom!(parse())` with a repo `parse`
+gives `module_calls.to_key = '::parse'`, a `refs` row with `to_key` NULL, and no
+`calls` row.
 
-A macro may also give a name another meaning. For a `macro_rules!` of the repo its
-rules tell which names it may define or bind:
+A macro may also give a name another meaning. A `macro_rules!` of the repo is read
+as tokens. Its rules are tried against the arguments in their order, and the first
+one that certainly fits tells which names the call may define or bind. Where an
+earlier rule may fit and that cannot be told, each name in the arguments counts,
+and so does each name that one of the rules may write. For the rule that is taken:
 
 - An item, such as a `fn`, `mod`, `struct`, `const` or `use`, holds in the whole
-  block or module of the call, also before the call. Each name that a rule may
+  block or module of the call, also before the call. Each name that the rule may
   define there is unknown, whether the rule writes it or the call gives it, and
-  also as the first or a middle part of a path. If a rule may define any name, as
+  also as the first or a middle part of a path. If the rule may define any name, as
   through a glob, all names are. Names that the call gives only inside of a path
   count when the macro may take the path apart or import it.
 - A `let` holds from the call on. A later use of a name that it may bind is
-  unproved.
+  unproved. So is one behind a pattern with a macro in it, as in
+  `let bind!(run) = f;`, for each name in the arguments of that macro.
 - A metavariable behind another one that may be a keyword, as in `$k $i`, may
   define or bind. So may a macro that the rules call and that is not known.
-- A macro that only reads its arguments changes nothing.
+- What a rule only hands to an expression or a type defines nothing. Neither do the
+  macros of `std` and the logging macros of `log` and `tracing`, except
+  `thread_local!`, which defines the names behind `static`.
 
-The rules of macros from outside the repo are not read. In a function body the
-place of a name in the arguments decides, such as behind `let` or `fn` or in the
-parameters of a closure, and a name that such a macro defines without being given
-it is not seen. At module scope, a name that only a glob brings is unknown beside
-such a macro. What an attribute macro or a derive defines is not seen.
+Macros that hand names to one another are followed through the repo until nothing
+changes. There is one budget for that, 2^20 names for the whole repo. When it is
+used up, every macro of the repo may define any name, so that the result does not
+depend on the order of the files. Of 49 real repos, the one that needs most uses
+2 percent of it.
+
+The rules of macros from outside the repo are not read, only what the call gives
+them:
+
+- In a function body the place of a name in the arguments decides: behind `let` or
+  `fn`, in the parameters of a closure, or alone between two separators. A name
+  that such a macro defines without being given it is not seen.
+- At module scope, beside such a macro, a name is unknown that only a glob brings
+  or that is there only under a `cfg`. An import and an item without a `cfg` are
+  certain, since rustc rejects a second one of the same name.
+- One case is an exception, to keep noise low: beside an import under a `cfg` that
+  brings a type from outside the repo, such a macro counts only when the call gives
+  it the name of the type.
+- What an attribute macro or a derive defines is not seen.
 
 ### 4. Index contract 3.3
 
@@ -398,7 +465,8 @@ the target.
 - `callSite` keeps the contract's range, which starts at the receiver. `text` is
   the line inside that range that holds the called name, trimmed and cut at 160
   characters. It is left out when the file is gone or the name is no longer
-  there.
+  there, and when the name stands in the range more than once and the text does
+  not tell for certain which one is called.
 - Rust call sites count only for Rust targets, and other languages' call sites
   only for non-Rust targets. `x.name()` never counts for a Rust function that is
   not a method. An associated function without `self` counts as a method here.

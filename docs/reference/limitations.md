@@ -88,8 +88,15 @@ In Rust:
 - Uses of macros, constants, statics, enums, traits, types, fields and modules are not recorded as calls, so such a target answers `partial`.
 - A function that only `#[serde(with = "..")]` uses, the `serialize` or `deserialize` of the named module, can show no callers and `full`.
 - A call that a macro builds from a bare name is not seen, such as `make!(a, save)` where the macro body writes `value.$name()`.
-- A name that an attribute macro, a derive or a macro of another crate defines without being given it is not seen. A call of it can be listed for another function of the same name, such as one that a glob brings.
-- A call through a rename that stands inside a macro, such as `custom! { use a::parse as p; }`, may be missing for `parse`. So may a call through a rename whose path the index cannot follow, and a call where `cfg` or a macro arranges names in unusual ways.
+- A name that an attribute macro, a derive or a macro of another crate defines without being given it is not seen. A call of it can be listed for another function of the same name. The same goes for methods: a trait or an `impl` that such a macro writes without a word of it in the arguments is not seen.
+- Attribute macros such as `#[tokio::test]` are not read. A function under one of them does not count as code under `cfg(test)`, so some of its calls are unproved where `#[test]` would settle them.
+- A macro of another crate that has the name of one from `std`, such as `pretty_assertions::assert_eq!`, is read like that one. The same goes for `derive`: `derive(dep::Clone)` counts as the derive of `std`.
+- A name in CamelCase that a dependency gives counts as a type, unless the repo has a type of that name in reach. A function with such a name is taken for a constructor from outside.
+- A macro of another crate at the top level of a module may define a type. It is not counted as a rival of an import under a `cfg`: beside `dep::other! { x }` and `#[cfg(not(x))] use dep::P;`, a call `P::new()` counts as one from outside.
+- A call through a rename that stands inside a macro, such as `custom! { use a::parse as p; }`, is listed as unproved under `parse`. It is missing there when the macro makes the rename from its arguments, as in `rename!(a::parse, p)`, or pastes the name together, as `paste!` does. When such lines give one name to more than 64 functions, the calls are under the written name only.
+- A call through a rename whose path the index cannot follow may be missing. So may a call where `cfg` or a macro arranges names in unusual ways.
+- When the `macro_rules!` of a repo hand more than about a million names (2^20) to one another, each of them counts as one that may define any name. More calls are unproved then. Of 49 repos that were measured, the one with the most uses 2 percent of that.
+- A type that is declared twice, once for each side of a `cfg`, is not followed. Method calls on it are unproved.
 - A type of more than 256 parts, such as a tuple of 300 fields, is not followed. Method calls on it are unproved.
 - Code that stands in more than 128 blocks or lists of type arguments is not read. Calls in it are unproved, and what it declares is not in the index.
 - A file that one crate includes as more than 64 modules, through `#[path]`, is not followed out of the file through its parent module. Calls by such a path are unproved.

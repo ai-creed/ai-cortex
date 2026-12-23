@@ -143,7 +143,7 @@ What is proved, and so linked:
 
 What is shown as unproved:
 
-- A call that may be meant for the repo but cannot be settled has `to_key` `::name`. This covers two or more candidates, a receiver of unknown type, a type or trait that a macro may add methods to, a name that a macro in the same block or module may define or bind, a name that only some `cfg` configurations take from the repo, and names used in macros that are not read as code. A call through an alias has the original name there. Where `cfg` picks between renames of different functions, it has one row for each of them, so `blast_radius` lists the site under each.
+- A call that may be meant for the repo but cannot be settled has `to_key` `::name`. This covers two or more candidates, a receiver of unknown type, a type or trait that a macro may add methods to, a name that a macro in the same block or module may give another meaning, a name that only some `cfg` configurations take from the repo, and names used in macros that are not read as code. A call through an alias has the original name there. Where the alias can stand for several functions, because `cfg` picks between renames or because the rename stands in a macro, the call has one row for each of them, so `blast_radius` lists the site under each.
 - A call that is certainly outside the repo has no `calls` row, and neither has a call of a closure, a local `fn`, a function parameter or a function stored in a field. Where such a call has a `refs` row, the row stays unresolved.
 
 Matching by name alone never creates a link.
@@ -159,10 +159,11 @@ Known limits:
 - External crates are not read, and there is no type inference beyond what the source writes.
 - Method calls near an import from a dependency that is not in the table below, or in a repo without `Cargo.lock`, are often unproved, because that dependency may add methods through a trait. The table covers these crates, for the listed version and older versions that Cargo counts as compatible with it: `anyhow` 1.0.105, `chrono` 0.4.45, `clap` 4.6.10, `serde` 1.0.230, `serde_json` 1.0.157, `tempfile` 3.27.0, `thiserror` 2.0.21, `toml` 0.8.23, `uuid` 1.29.3, `wait-timeout` 0.2.1.
 - The tables of standard library methods describe Rust 1.100.1.
-- All `cfg` branches are read; no platform or feature is assumed. A call that means a repo function in one configuration and may mean something else in another is unproved, unless the call stands under the same `cfg`.
-- What a `macro_rules!` of the repo may define is read from its rules. Of a macro of another crate that is called in a function, only the arguments are looked at: a name counts by where it stands, such as behind `let` or `fn`. A name that such a macro defines on its own is not seen, and neither is one that an attribute macro or a derive adds. A call of that name can then be linked to another function that the source shows.
+- All `cfg` branches are read; no platform or feature is assumed. A call that means a repo function in one configuration and may mean something else in another is unproved, unless the `cfg` of the call rules the other meaning out. A feature counts for its own package and for those that its line in `Cargo.toml` names.
+- Code under `#[test]`, and all code in `tests/` and `benches/`, counts as code under `cfg(test)`. Attribute macros such as `#[tokio::test]` are not read, so a function under one of them does not. In it, a name that has one meaning under `cfg(test)` and another one without it is unproved, unless a module around the function has that `cfg` too.
+- What a call of a `macro_rules!` of the repo may define is read from the first rule that fits it. Of a macro of another crate that is called in a function, only the arguments are looked at: a name counts by where it stands, such as behind `let` or `fn`. A name that such a macro defines on its own is not seen, and neither is one that an attribute macro or a derive adds. A call of that name can then be linked to another function that the source shows.
 - `mod name;` inside an item macro such as `cfg_if!` is not followed.
-- A renaming `use` inside such a macro is not seen by code outside the macro.
+- A name that a `use` line in a macro gives has no proved calls. They are unproved, under each function that the `use` lines of the repo give that name.
 - A call that a macro builds from a bare name, as in `make!(a, save)`, is not seen.
 - A call through a rename whose path the index cannot follow may be missed.
 - Items inside function bodies are not listed, and a call to one has no `calls` row.

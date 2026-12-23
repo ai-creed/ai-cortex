@@ -133,12 +133,13 @@ For one Rust call site, `refs.to_key` equals the `to_key` in `calls` or
 
 `original` is set only on an unresolved Rust `value` row whose name is an alias.
 After `use a::parse as p`, a `p` that is passed by name and cannot be linked has
-`name = 'p'` and `original = 'parse'`. Where `cfg` picks between renames of
-functions with different names, the position has one row for each distinct
-original name. In every other row, and always for other languages, `original` is
-NULL and `name` is the name to match. To find the unresolved values that may mean
-a function `parse`, match `original = 'parse'`, or `name = 'parse'` where
-`original` is NULL.
+`name = 'p'` and `original = 'parse'`. Where the alias can stand for functions
+with different names, because `cfg` picks between renames or because a `use` line
+in a macro gives the name, the position has one row for each distinct original
+name (section 8 names the limit). In every other row, and always for other
+languages, `original` is NULL and `name` is the name to match. To find the
+unresolved values that may mean a function `parse`, match `original = 'parse'`, or
+`name = 'parse'` where `original` is NULL.
 
 ### `calls` columns added in 3.3
 
@@ -358,10 +359,12 @@ Rust does not follow these rules everywhere:
 - A call to a local `fn`, a closure, a function parameter or a function stored
   in a field has no `calls` row.
 - An unresolved call through an alias has the original name in `to_key`:
-  `::parse` after `use a::parse as p`. Where `cfg` picks between renames of
-  functions with different names, one site has one row in `calls` or
-  `module_calls` for each distinct original name. It still has one `refs` row,
-  with the written name.
+  `::parse` after `use a::parse as p`. Where the alias can stand for functions
+  with different names, one site has one row in `calls` or `module_calls` for
+  each distinct original name. That is so where `cfg` picks between renames, and
+  where a `use` line in a macro gives the name: then each function counts to
+  which the `use` lines of the repo give it. More than 64 of those leave only the
+  written name. The site still has one `refs` row, with the written name.
 
 Invariants and limits consumers should rely on:
 
