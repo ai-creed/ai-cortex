@@ -43,7 +43,7 @@ The structural index supports more than one language, but call graph quality var
 | Rust | File index, imports, functions, methods, types, call graph of proved links ([details](./language-support.md#rust)) |
 | Other languages | No parser-backed structural analysis |
 
-Rust is analyzed only up to 15,000,000 bytes of `.rs` files in a repo ([details](./language-support.md#rust)).
+Rust is analyzed only up to 15,000,000 bytes and 4,000,000 tokens of `.rs` files in a repo ([details](./language-support.md#rust)).
 
 Python limitations:
 

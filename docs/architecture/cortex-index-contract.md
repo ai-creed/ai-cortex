@@ -277,7 +277,8 @@ absent they fall back to `functions`.
   The default and namespace forms have no imported-name token, so their row
   names the local binding.
 
-  Rust forms. A `pub use` gives an `export` row, any other line an `import` row:
+  Rust forms. A `use` or `extern crate` line with any `pub` before it, such as
+  `pub(crate) use`, gives an `export` row, any other line an `import` row:
 
   | Form | `name` | range | resolves to |
   |---|---|---|---|
@@ -289,7 +290,9 @@ absent they fall back to `functions`.
   | `use a::*;` | no row | | |
   | `mod m;` | no row | | |
 
-  The row is also `NULL` where the line brings more than one item.
+  The row is also `NULL` where the line brings items with different keys. Items
+  with one key, such as a function that is declared once per `cfg` branch, are
+  linked to that key.
 - A declaration's own name is not a ref.
 - The row set is deterministic for a given file content.
 

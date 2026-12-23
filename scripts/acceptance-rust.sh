@@ -8,6 +8,9 @@
 #   cd <clone> && rust-analyzer scip .        # writes index.scip
 #
 # That command runs the project's build scripts and proc macros, so use it only on a repo you trust.
+#
+# The gate needs a repo whose .rs files with calls all belong to a crate that is built on this machine: rust-analyzer
+# has no answers for the others, and the gate fails on a file without answers.
 set -euo pipefail
 
 REPO="${1:-}"
