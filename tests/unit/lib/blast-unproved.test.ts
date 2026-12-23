@@ -7,6 +7,7 @@ import {
 } from "../../../src/lib/blast-radius.js";
 import { getCacheDbFilePath } from "../../../src/lib/cache-store.js";
 import { indexRepo } from "../../../src/lib/indexer.js";
+import { cpuTimer } from "../../helpers/cpu-time.js";
 import { initRepo, makeTempRoot } from "../../helpers/git-repos.js";
 
 let root: string;
@@ -350,9 +351,9 @@ it("finds the name of a very long call in one pass", async () => {
 	const { blast } = await indexed({
 		[LIB]: `${METHOD}pub fn f<T>(p: T) {\n\tp.save(|| {\n${line.repeat(2000)}\t});\n}\n`,
 	});
-	const started = performance.now();
+	const spent = cpuTimer();
 	const { entries } = blast("S.save").unprovedCallers!;
-	expect(performance.now() - started).toBeLessThan(2000);
+	expect(spent()).toBeLessThan(2000);
 	expect(entries.map((e) => e.text)).toEqual(["p.save(|| {"]);
 });
 

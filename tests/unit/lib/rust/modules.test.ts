@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { Language, Parser } from "web-tree-sitter";
 import { beforeAll, describe, expect, it } from "vitest";
+import { cpuTimer } from "../../../helpers/cpu-time.js";
 import { analyze, targets } from "../../../helpers/rust-analyze.js";
 import { blocksAround } from "../../../../src/lib/rust/blocks.js";
 import { readCrates } from "../../../../src/lib/rust/cargo.js";
@@ -402,11 +403,11 @@ it("resolves a body with many use lines quickly", () => {
 	let modules = "pub mod m29 { pub fn f() {} }";
 	for (let n = 28; n >= 0; n--)
 		modules += `pub mod m${n} { pub use crate::m${n + 1} as next; }`;
-	const started = performance.now();
+	const spent = cpuTimer();
 	expect(inBody(`${modules} fn t() { ${uses} }`, "a29::f")).toBe(
 		"src/lib.rs::m29.f",
 	);
-	expect(performance.now() - started).toBeLessThan(2000);
+	expect(spent()).toBeLessThan(2000);
 });
 
 it("stops on aliases that stand for each other", () => {
@@ -1271,7 +1272,7 @@ describe("performance", () => {
 				`use crate::*; use std::fmt; pub fn f${n}() {} pub struct S${n}; impl S${n} { pub fn go() {} }`;
 		}
 		const { graph } = build(files);
-		const started = performance.now();
+		const spent = cpuTimer();
 		for (let n = 0; n < 200; n++)
 			expect(
 				print(
@@ -1283,7 +1284,7 @@ describe("performance", () => {
 					),
 				),
 			).toBe(`src/m${(n + 1) % 200}.rs::S${(n + 1) % 200}.go`);
-		expect(performance.now() - started).toBeLessThan(3000);
+		expect(spent()).toBeLessThan(3000);
 	});
 });
 

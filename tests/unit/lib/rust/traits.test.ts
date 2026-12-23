@@ -15,6 +15,7 @@ import {
 import { buildModules } from "../../../../src/lib/rust/modules.js";
 import { parseRust } from "../../../../src/lib/rust/source.js";
 import type { Ty } from "../../../../src/lib/rust/types.js";
+import { cpuTimer } from "../../../helpers/cpu-time.js";
 import { analyze, targets } from "../../../helpers/rust-analyze.js";
 
 type Files = Record<string, string>;
@@ -1997,9 +1998,9 @@ impl<T: Ser> Ext for T {}
 impl<T> Ser for T where Box<T>: Ser, Vec<T>: Ser, Option<T>: Ser {}
 pub fn call(f: Foo) { f.go(); }
 `;
-	const started = Date.now();
+	const spent = cpuTimer();
 	expect(await calls(source, "go")).toEqual(["Foo.go"]);
-	expect(Date.now() - started).toBeLessThan(10_000);
+	expect(spent()).toBeLessThan(10_000);
 }, 30_000);
 
 const BASE = `
@@ -2036,9 +2037,9 @@ it("reads many impls in function bodies without scanning the file for each", asy
 			(_, i) =>
 				`fn f${i}() {\n\ttrait L${i} { fn go${i}(&self) {} }\n\timpl L${i} for A {}\n${"\tlet _ = (1, 2);\n".repeat(10)}}\n`,
 		).join("");
-	const started = Date.now();
+	const spent = cpuTimer();
 	await analyze({ [LIB]: source });
-	expect(Date.now() - started).toBeLessThan(5_000);
+	expect(spent()).toBeLessThan(5_000);
 }, 60_000);
 
 it("asks anew for a field after a lookup that ran out of questions", async () => {

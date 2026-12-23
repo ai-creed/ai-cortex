@@ -12,6 +12,7 @@ import {
 	repoMacroNames,
 } from "../../../../src/lib/rust/lexer.js";
 import { maskRust, parseRust } from "../../../../src/lib/rust/source.js";
+import { cpuTimer } from "../../../helpers/cpu-time.js";
 import { analyze, targets } from "../../../helpers/rust-analyze.js";
 
 const FIXTURE = fileURLToPath(
@@ -287,10 +288,10 @@ enum E<const N: usize = { size() }> where [(); N]: Sized { parse(u8) }
 
 it("reads many enum words in one macro in a short time", async () => {
 	const words = "enum ".repeat(100_000);
-	const started = performance.now();
+	const spent = cpuTimer();
 	await analyze({ [LIB]: `fn parse() {}\ncustom!(${words});` });
 	// A scan from each word to the end of the macro takes 15 s, and one scan takes 0.2 s.
-	expect(performance.now() - started).toBeLessThan(5_000);
+	expect(spent()).toBeLessThan(5_000);
 }, 60_000);
 
 it("applies a rename after `::` only behind self, super or crate", async () => {
@@ -769,9 +770,9 @@ it("spends no more time on comparisons than on other operators", async () => {
 			{ length: 12_000 },
 			(_, i) => `fn f${i}(x: u8, y: u8) { if x ${operator} y { go(); } }\n`,
 		);
-		const started = performance.now();
+		const spent = cpuTimer();
 		await analyze({ [LIB]: `fn go() {}\n${lines.join("")}` });
-		return performance.now() - started;
+		return spent();
 	};
 	await time("!=");
 	// A scan from each `<` to the end of the file takes about 8 times as long.

@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import type { Node, Parser } from "web-tree-sitter";
 import { beforeAll, describe, expect, it } from "vitest";
+import { cpuTimer } from "../../../helpers/cpu-time.js";
 import {
 	callTokens,
 	lexRust,
@@ -571,7 +572,7 @@ it.each([
 
 it("does not take quadratic time over many separators", () => {
 	const source = `fn p() { ${"let x: std::vec::Vec::<u8> = y;\n".repeat(30_000)}}`;
-	const start = performance.now();
+	const spent = cpuTimer();
 	expect(parseRust(parser, source)!.rootNode.hasError).toBe(false);
-	expect(performance.now() - start).toBeLessThan(4000);
+	expect(spent()).toBeLessThan(4000);
 });
