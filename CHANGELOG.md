@@ -36,7 +36,8 @@ This release adds Rust. Before it, a `.rs` file was only a path: no functions, n
 
 ### Known limitations
 - **Large Rust repos get no Rust analysis.** Above 15,000,000 bytes or 4,000,000 tokens of `.rs` files, only the other languages are indexed.
-- **Macros hide code.** Code that a macro generates is not seen, and a call that a macro builds from a bare name, as in `make!(a, save)`, appears in no list.
+- **Macros hide code.** Code that a macro generates is not seen, and a call that a macro builds from a bare name, as in `make!(a, save)`, appears in no list. The rules of the repo's own `macro_rules!` are read to find the names that they may define, and calls of those names are unproved. A name that an attribute macro, a derive or a macro of another crate defines on its own is not seen, so a call of it can be linked to another function of that name.
+- **Conditional code can stay unproved.** No platform or feature is assumed, so a call that means a repo function in one `cfg` configuration and may mean something else in another is unproved.
 - **Some renames may be missed.** A call through a rename that stands inside a macro, or whose path the index cannot follow, may be in no list of the function behind it.
 - **Outside traits.** Calls through a trait from outside the repo, such as `.into()`, `?` or `==`, are mostly not listed, even those in the repo.
 - **Module scope.** In Rust, a call outside every function to a caller above the target, and a place that passes such a caller by name, are not listed.

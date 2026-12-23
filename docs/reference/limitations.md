@@ -88,6 +88,7 @@ In Rust:
 - Uses of macros, constants, statics, enums, traits, types, fields and modules are not recorded as calls, so such a target answers `partial`.
 - A function that only `#[serde(with = "..")]` uses, the `serialize` or `deserialize` of the named module, can show no callers and `full`.
 - A call that a macro builds from a bare name is not seen, such as `make!(a, save)` where the macro body writes `value.$name()`.
+- A name that an attribute macro, a derive or a macro of another crate defines without being given it is not seen. A call of it can be listed for another function of the same name, such as one that a glob brings.
 - A call through a rename that stands inside a macro, such as `custom! { use a::parse as p; }`, may be missing for `parse`. So may a call through a rename whose path the index cannot follow, and a call where `cfg` or a macro arranges names in unusual ways.
 - A type of more than 256 parts, such as a tuple of 300 fields, is not followed. Method calls on it are unproved.
 - Code that stands in more than 128 blocks or lists of type arguments is not read. Calls in it are unproved, and what it declares is not in the index.

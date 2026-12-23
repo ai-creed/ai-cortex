@@ -125,7 +125,14 @@ A new adapter handles `.rs` using the WASM grammar shipped in
 - `imports` gets one edge per distinct repo file that a file reaches by `use` or
   `mod name;`. The edge points at the module named in the path, not at the file
   behind a re-export. A file never has an edge to itself.
-- All `cfg` branches are read. No platform or feature is assumed.
+- All `cfg` branches are read. No platform or feature is assumed. What stands
+  under a `cfg` gives a name for certain only to code under the same `cfg`, or
+  where the branches cover every configuration. Elsewhere it competes with all
+  that could give the name without it: globs of dependencies and of `std`
+  included, crates, the prelude, primitive types and macros. If one of them could,
+  the name is not known. The conditions of the modules around count for both
+  sides. A `cfg` that `cfg_attr` adds and one at the start of a file or module are
+  read too, and a feature brings those that its line in `Cargo.toml` turns on.
 - One file can belong to several crates, which is common for shared test
   helpers. Crates where a path does not resolve are ignored. If two crates give
   two different targets, the result is ambiguous and therefore unproved.
@@ -173,6 +180,17 @@ that an unproved call through an alias can have several, as described below:
   `into`. Otherwise it is unproved. That includes methods from third-party
   derives.
 - Matching by name alone never creates a link.
+- An `impl` header rules a receiver out only when both types are read completely
+  and differ. The number of type arguments and of function parameters counts. A
+  type that a macro writes, a projection such as `<T as Tr>::Out` and a name from
+  another crate, which may be an alias, may fit. Two `impl` blocks of one trait
+  never overlap in Rust, so beside one that fits for certain, another one that
+  may fit does not count, unless the trait takes type arguments.
+- `Type::name()` on a type from outside the repo is outside only when no `impl` of
+  the repo that has a function of that name may be for the type.
+- A type argument that a call of a standard method writes, as in `.map::<B, _>(f)`,
+  decides over the type of the closure. If the argument cannot be read, the result
+  is unknown.
 - When the linked key has several definitions, the tracker records which one the
   call reaches if the source shows it. It does when the path names the trait
   (`<X as Storage>::save(x)`), when only one definition can be called (a field
@@ -207,12 +225,26 @@ name to the closing parenthesis. Inside a symbol it gets rows in `calls` and
 with a repo `parse` gives `module_calls.to_key = '::parse'`, a `refs` row with
 `to_key` NULL, and no `calls` row.
 
-A macro may also bind a name that it is given, and the name then means something
-else in the rest of the block. For a `macro_rules!` of the repo its rules tell.
-If one of them may bind a metavariable, or hands its tokens to a macro that is not
-known, a later use of any name in the arguments is unproved. If the macro only
-reads its arguments, nothing changes. For other macros the place of the name
-decides, such as behind `let` or in the parameters of a closure.
+A macro may also give a name another meaning. For a `macro_rules!` of the repo its
+rules tell which names it may define or bind:
+
+- An item, such as a `fn`, `mod`, `struct`, `const` or `use`, holds in the whole
+  block or module of the call, also before the call. Each name that a rule may
+  define there is unknown, whether the rule writes it or the call gives it, and
+  also as the first or a middle part of a path. If a rule may define any name, as
+  through a glob, all names are. Names that the call gives only inside of a path
+  count when the macro may take the path apart or import it.
+- A `let` holds from the call on. A later use of a name that it may bind is
+  unproved.
+- A metavariable behind another one that may be a keyword, as in `$k $i`, may
+  define or bind. So may a macro that the rules call and that is not known.
+- A macro that only reads its arguments changes nothing.
+
+The rules of macros from outside the repo are not read. In a function body the
+place of a name in the arguments decides, such as behind `let` or `fn` or in the
+parameters of a closure, and a name that such a macro defines without being given
+it is not seen. At module scope, a name that only a glob brings is unknown beside
+such a macro. What an attribute macro or a derive defines is not seen.
 
 ### 4. Index contract 3.3
 
