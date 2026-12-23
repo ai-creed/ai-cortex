@@ -9,17 +9,19 @@ import {
 } from "./repo-decls.js";
 import {
 	childrenOf,
+	hideByPattern,
 	isConstant,
+	joinBound,
 	nameOf,
 	newFrame,
 	positions,
 	scopeOf,
 } from "./scopes.js";
 import type { Constructor, Context, Frame, Walk } from "./state.js";
+import { valuesInTypes } from "./type-values.js";
 import {
 	argOf,
 	behind,
-	join,
 	peel,
 	settled,
 	SLICES,
@@ -135,6 +137,7 @@ export function bindPattern(
 		}
 		case "tuple_struct_pattern": {
 			const path = node.childForFieldName("type")!;
+			valuesInTypes(walk, path, frame, context);
 			const constructor = constructorOf(walk, path, "value", frame, context);
 			const last =
 				path.type === "scoped_identifier"
@@ -156,6 +159,7 @@ export function bindPattern(
 		}
 		case "struct_pattern": {
 			const path = node.childForFieldName("type")!;
+			valuesInTypes(walk, path, frame, context);
 			const constructor = constructorOf(walk, path, "type", frame, context);
 			for (const field of childrenOf(node)) {
 				if (field.type !== "field_pattern") continue;
@@ -182,13 +186,23 @@ export function bindPattern(
 				return local.vars;
 			});
 			const names = new Set(alternatives.flatMap((vars) => [...vars.keys()]));
-			for (const name of names)
-				frame.vars.set(
-					name,
-					join(alternatives.map((vars) => vars.get(name) ?? UNKNOWN)),
-				);
+			for (const name of names) {
+				const type = joinBound(alternatives.map((vars) => vars.get(name)));
+				if (type) frame.vars.set(name, type);
+			}
 			return;
 		}
+		case "macro_invocation": {
+			const given = childrenOf(node).find((c) => c.type === "token_tree");
+			if (given) hideByPattern(walk, given, frame, context);
+			return;
+		}
+		case "ERROR":
+			hideByPattern(walk, node, frame, context);
+			return;
+		default:
+			// Such as a constant with type arguments, or a range that ends in one.
+			valuesInTypes(walk, node, frame, context);
 	}
 
 	/** Binds the patterns of a list, where `..` may leave out any number in the middle. */

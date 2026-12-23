@@ -472,6 +472,42 @@ export function namesOf(outcome: Outcome): readonly string[] | undefined {
 		: undefined;
 }
 
+/** What `names` were before may no longer hold from here on, since something that is not read may bind them. */
+function hideNames(
+	walk: Walk,
+	names: Iterable<string>,
+	frame: Frame,
+	context: Context,
+): void {
+	for (const name of names) {
+		if (isConstant(walk, name, frame, context)) continue;
+		const { before, isKnown } = meaning(walk, name, frame, context);
+		if (before?.k === "variable") frame.vars.set(name, UNKNOWN);
+		else if (isKnown) frame.vars.set(name, MAYBE_VARIABLE);
+	}
+}
+
+/** Hides the names in a part of a pattern that is not read. */
+export const hideByPattern = (
+	walk: Walk,
+	node: Node,
+	frame: Frame,
+	context: Context,
+): void => hideNames(walk, namesIn(textOf(walk, node)), frame, context);
+
+/**
+ * The type of a variable, given what each part of an `|` pattern binds under its name; undefined when it is none. rustc
+ * wants the same names in all parts, so where one binds it for certain, or one does not have it, the others do so too.
+ */
+export function joinBound(types: readonly (Ty | undefined)[]): Ty | undefined {
+	const known = types.filter((type) => type !== MAYBE_VARIABLE);
+	if (known.length === 0) return MAYBE_VARIABLE;
+	if (known.every((type) => type === undefined)) return undefined;
+	return known.length < types.length
+		? UNKNOWN
+		: join(types.map((type) => type ?? UNKNOWN));
+}
+
 /** What the names that a macro may bind were before no longer holds in the rest of the block. */
 export function hideByMacro(
 	walk: Walk,
@@ -494,10 +530,6 @@ export function hideByMacro(
 			for (const name of at.vars.keys()) frame.vars.set(name, UNKNOWN);
 		return;
 	}
-	for (const name of effect === "any" ? namesIn(text) : boundIn(text)) {
-		if (isConstant(walk, name, frame, context)) continue;
-		const { before, isKnown } = meaning(walk, name, frame, context);
-		if (before?.k === "variable") frame.vars.set(name, UNKNOWN);
-		else if (isKnown) frame.vars.set(name, MAYBE_VARIABLE);
-	}
+	const names = effect === "any" ? namesIn(text) : boundIn(text);
+	hideNames(walk, names, frame, context);
 }

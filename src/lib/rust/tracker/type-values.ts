@@ -30,7 +30,11 @@ export function valuesInTypes(
 		const own = walk.decls.get(at.startIndex);
 		const held = own?.node.id === at.id ? { ...around, from: own } : around;
 		const code = codeIn(at);
+		// The code in the pattern of a parameter is walked where that is bound.
+		const pattern =
+			at.type === "parameter" ? at.childForFieldName("pattern") : null;
 		for (const child of childrenOf(at)) {
+			if (child.id === pattern?.id) continue;
 			if (child.type === "block" || child.id === code?.id)
 				walk.expression(walk, child, inside, held);
 			else if (mayHoldCode(walk, child)) visit(child, held);
