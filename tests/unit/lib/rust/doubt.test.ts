@@ -528,6 +528,46 @@ describe("a name of the module under cfg, beside a glob", () => {
 		]);
 	});
 
+	// What is found under one `cfg` may come another way under the rest.
+	it.each([
+		[
+			"a glob",
+			"mod b { pub fn free() {} } #[cfg(x)] use b::free; #[cfg(y)] use dep::free; use dep::*;",
+			"free",
+			"::free",
+		],
+		[
+			"the globs of another module",
+			"mod b { pub fn free() {} } mod a { #[cfg(x)] pub use crate::b::free; #[cfg(y)] pub use dep::free; pub use dep::*; }",
+			"a::free",
+			"::free",
+		],
+		[
+			"the prelude",
+			"mod b { pub fn free() {} } #[cfg(x)] use b::free as drop; #[cfg(y)] use std::mem::drop;",
+			"drop",
+			"::free",
+		],
+		[
+			"nothing else",
+			"mod b { pub fn free() {} } #[cfg(x)] use b::free; #[cfg(y)] use dep::free;",
+			"free",
+			"src/lib.rs::b.free",
+		],
+	])(
+		"counts what comes by %s though an import has it under another cfg",
+		async (_n, items, path, want) => {
+			const files = {
+				"src/lib.rs": `${items} #[cfg(not(y))] fn run() { ${path}(1); }`,
+				"Cargo.toml": DEP,
+			};
+			const { calls } = await analyze(files);
+			expect(
+				calls.filter((c) => c.from.endsWith("::run")).map((c) => c.to),
+			).toEqual([want]);
+		},
+	);
+
 	const ERROR = "pub struct Error; impl Error { pub fn free() {} }";
 
 	// `use dep::Error;` may bring no more than a derive macro, and then the type is another one.

@@ -714,18 +714,19 @@ function orElsewhere(
 	const isOutside = (targets: Target[]): boolean =>
 		leavesRepo(targets.filter((t) => !isMadeByAny(t)));
 	if (!gated || !(found.some(isOurs) || isOutside(found))) return found;
-	const known = unique(found);
-	const all: Target[] = [
-		...known,
+	const more: Target[] = [
 		...others(),
 		...outside.map((path) => ({ kind: "outside" as const, path })),
 		...(unresolved ? [UNKNOWN] : []),
 	];
-	const more = unique(all).slice(known.length);
 	if (more.length === 0 || oneHolds(module.held, ways)) return found;
 	// What is outside the repo is alike here: none of it gives a link.
-	if (isOutside(all)) return forAll(found);
-	return [...known, ...more.map((t) => ({ ...t, unless: ways }))];
+	if (isOutside([...found, ...more])) return forAll(found);
+	const known = unique(found);
+	// What is found under a `cfg` alone may be among the rest too, and then it is there without that `cfg` as well.
+	return unique([...known, ...more]).map((t, i) =>
+		i < known.length ? t : { ...t, unless: ways },
+	);
 }
 
 /** `targets` without the conditions under which alone each of them is there. */
