@@ -26,7 +26,11 @@ const NUMBER =
 const TUPLE_INDEX = /\d\w*/y;
 const PUNCTUATION = /::|->|=>|\.\.\.|\.\.=|\.\./y;
 const IDENTIFIER_START = /^(?:r#)?[_\p{XID_Start}]/u;
-const OPENERS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+const OPENERS = new Map([
+	[")", "("],
+	["]", "["],
+	["}", "{"],
+]);
 
 function matchAt(
 	pattern: RegExp,
@@ -183,21 +187,54 @@ function plainName(text: string): string {
 export function matchingBrackets(tokens: Token[]): Map<number, number> {
 	const pairs = new Map<number, number>();
 	const open: number[] = [];
+	// How many of each opener are open: a closer that has none is not looked for among all of them.
+	const count: Record<string, number> = { "(": 0, "[": 0, "{": 0 };
 	tokens.forEach(({ text }, i) => {
 		if (text === "(" || text === "[" || text === "{") {
 			open.push(i);
+			count[text]++;
 			return;
 		}
-		if (!(text in OPENERS)) return;
-		for (let depth = open.length - 1; depth >= 0; depth--) {
-			if (tokens[open[depth]].text !== OPENERS[text]) continue;
-			pairs.set(open[depth], i);
-			open.length = depth;
-			return;
-		}
+		const opener = OPENERS.get(text);
+		if (!opener || count[opener] === 0) return;
+		let at: number;
+		do {
+			at = open.pop()!;
+			count[tokens[at].text]--;
+		} while (tokens[at].text !== opener);
+		pairs.set(at, i);
 	});
 	return pairs;
 }
+
+/** Token index of each `<` that a `>` between the same brackets closes, mapped to the index of that `>`. */
+function matchingAngles(
+	tokens: Token[],
+	pairs: Map<number, number>,
+): Map<number, number> {
+	const found = new Map<number, number>();
+	const around: { end: number; open: number[] }[] = [];
+	let here = { end: tokens.length, open: [] as number[] };
+	tokens.forEach(({ text }, i) => {
+		const close = pairs.get(i);
+		if (i === here.end) {
+			here = around.pop()!;
+		} else if (close !== undefined) {
+			around.push(here);
+			here = { end: close, open: [] };
+		} else if (text === "<") {
+			here.open.push(i);
+		} else if (text === ">") {
+			const from = here.open.pop();
+			if (from !== undefined) found.set(from, i);
+		} else if (text === ";" || OPENERS.has(text)) {
+			here.open = [];
+		}
+	});
+	return found;
+}
+
+const angles = new WeakMap<Map<number, number>, Map<number, number>>();
 
 /** Index of the token after the generic arguments that open at `from`. */
 export function afterGenerics(
@@ -205,21 +242,13 @@ export function afterGenerics(
 	from: number,
 	pairs: Map<number, number>,
 ): number {
-	let depth = 0;
-	for (let i = from; i < tokens.length; i++) {
-		const { text } = tokens[i];
-		const close = pairs.get(i);
-		if (close !== undefined) {
-			i = close;
-		} else if (text === "<") {
-			depth++;
-		} else if (text === ">") {
-			if (--depth === 0) return i + 1;
-		} else if (text === ";" || text in OPENERS) {
-			break;
-		}
+	let known = angles.get(pairs);
+	if (!known) {
+		known = matchingAngles(tokens, pairs);
+		angles.set(pairs, known);
 	}
-	return tokens.length;
+	const close = known.get(from);
+	return close === undefined ? tokens.length : close + 1;
 }
 
 export function callTokens(tokens: Token[]): CallToken[] {

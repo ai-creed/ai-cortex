@@ -441,6 +441,42 @@ describe("callTokens", () => {
 		).toEqual(["a", "b", "c", "d", "new"]);
 	});
 
+	it.each([
+		["a::<[u8; 3]>()", ["a"]],
+		["a::<b; c>()", []],
+		["{ a::<b } c>()", []],
+		["(a::<b, c::<d>>())", ["a"]],
+		["a::<b::<c>()", ["b"]],
+		["a > b::<c>()", ["b"]],
+		["a::<{ b < c }>()", ["a"]],
+		["a::<{ b > c }, d::<e>>()", ["a"]],
+		["a::<b ) c>()", []],
+		["a::<b { c>()", ["a"]],
+	])("finds the end of type arguments in %s", (source, expected) => {
+		expect(names(source)).toEqual(expected);
+	});
+
+	it.each(["constructor", "valueOf", "__proto__"])(
+		"reads %s as a name like any other",
+		(name) => {
+			const source = `a([${name}, b::<${name}>()]); ${name}::<u8>()`;
+			const calls = callTokens(lexRust(source));
+			expect(calls.map((c) => [c.name, c.close])).toEqual([
+				["a", source.indexOf(");")],
+				["b", source.indexOf(")]")],
+				[name, source.length - 1],
+			]);
+		},
+	);
+
+	it("pairs brackets past closers that close nothing", () => {
+		const source = "a(b} ], c(d} [e)f)";
+		expect(callTokens(lexRust(source)).map((c) => [c.name, c.close])).toEqual([
+			["a", source.length - 1],
+			["c", source.length - 3],
+		]);
+	});
+
 	it("skips definitions, fragments, macros and lifetimes", () => {
 		expect(names("fn a() {} $b() c!() x: &'d (u8, u8) e::<u8>::F")).toEqual([]);
 	});

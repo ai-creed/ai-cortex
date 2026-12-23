@@ -29,6 +29,7 @@ import {
 	UNKNOWN,
 } from "./module-graph.js";
 import { around, nest, type Nested } from "./nested.js";
+import { heldBy, isTooDeep } from "./source.js";
 
 // A file that several `mod` lines name is one module for each; more than this is not real code.
 const MAX_MODULES_PER_FILE = 4;
@@ -163,7 +164,7 @@ function unlistedNames(
 		} else if (item?.type === "macro_invocation") {
 			names ??= new Set();
 			const called = item.childForFieldName("macro");
-			const given = item.namedChildren.find((c) => c?.type === "token_tree");
+			const given = heldBy(item);
 			const queue = given ? wordsIn(textIn(source, given)) : [];
 			for (const word of queue) names.add(word);
 			if (called) queue.push(...wordsIn(textIn(source, called)).slice(-1));
@@ -234,9 +235,10 @@ function mayImport(
 			child?.type === "expression_statement" ? child.namedChildren[0] : child;
 		if (item?.type === "ERROR") return true;
 		if (item?.type !== "macro_invocation") return false;
+		if (isTooDeep(item)) return true;
 		const called = item.childForFieldName("macro");
 		const name = called ? wordsIn(textIn(source, called)).at(-1)! : "";
-		const given = item.namedChildren.find((c) => c?.type === "token_tree");
+		const given = heldBy(item);
 		const texts = given ? [textIn(source, given)] : [];
 		const body = bodies.get(name);
 		if (!body) return !NO_IMPORT_MACROS.has(name);

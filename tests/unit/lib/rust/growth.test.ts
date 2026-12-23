@@ -11,6 +11,21 @@ it.each<[string, number, (n: number) => string]>([
 		4000,
 		(n) => `fn g(x: u8) {} fn f() { ${rep(n, "g(")}`,
 	],
+	[
+		"brackets that close nothing",
+		2000,
+		(n) => `fn f() {} ${rep(n, "(")}${rep(n, "]")}`,
+	],
+	[
+		"type arguments in type arguments",
+		1000,
+		(n) => `fn g() {} fn f() { m!(${rep(n, "g::<")}u8${rep(n, ">()")}); }`,
+	],
+	[
+		"paths behind type arguments",
+		1000,
+		(n) => `fn g() {} fn f() { m!(${rep(n, "a::<")}u8${rep(n, ">::g()")}); }`,
+	],
 ])(
 	"takes time in line with the size for %s",
 	async (_, size, source) => {

@@ -285,9 +285,12 @@ const MAX_PASSES = 4;
  * is blanked and the text parsed again. An expression, which needs the `::`, parses and is left as it is. Where the
  * blank makes it worse, as in a turbofish in a pattern, the first text stays.
  */
-export function parseRust(parser: Parser, text: string): Tree | null {
+function parseSeparators(
+	parser: Parser,
+	text: string,
+): { tree: Tree | null; text: string } {
 	let tree = parser.parse(text);
-	if (!tree?.rootNode.hasError) return tree;
+	if (!tree?.rootNode.hasError) return { tree, text };
 	let parsed = text;
 	let best = { text, length: Infinity };
 	const out = text.split("");
@@ -311,7 +314,64 @@ export function parseRust(parser: Parser, text: string): Tree | null {
 		parsed = out.join("");
 		tree = parser.parse(parsed);
 	}
-	if (parsed === best.text) return tree;
+	if (parsed === best.text) return { tree, text: parsed };
 	tree?.delete();
-	return parser.parse(best.text);
+	return { tree: parser.parse(best.text), text: best.text };
+}
+
+/**
+ * How many blocks and lists of type arguments may stand in each other. What stands in one costs time for each one around
+ * it. Code written by hand stays below 20, and generated types reach 64.
+ */
+export const MAX_NESTING = 128;
+
+/** Those with exactly as many others around them as there may be. */
+function tooDeep(tree: Tree): { from: number; to: number }[] {
+	const found: { from: number; to: number }[] = [];
+	const ends: number[] = [];
+	for (const node of tree.rootNode.descendantsOfType([
+		"block",
+		"declaration_list",
+		"type_arguments",
+	])) {
+		if (!node) continue;
+		while (ends.length > 0 && ends[ends.length - 1] <= node.startIndex)
+			ends.pop();
+		ends.push(node.endIndex);
+		if (ends.length === MAX_NESTING + 1)
+			found.push({ from: node.startIndex, to: node.endIndex });
+	}
+	return found;
+}
+
+const OPENING = `${MARK}!{`;
+
+/** Whether a macro call stands for code that is too deep. */
+export const isTooDeep = (macro: Node): boolean =>
+	macro.childForFieldName("macro")?.text === MARK;
+
+/** The code that a macro call holds: its arguments, or all of it when it stands for code that is too deep. */
+export const heldBy = (macro: Node): Node | null =>
+	isTooDeep(macro)
+		? macro
+		: (macro.namedChildren.find((c) => c?.type === "token_tree") ?? null);
+
+/** Parses masked text. Code that is too deep comes out as the call of an unknown macro. */
+export function parseRust(parser: Parser, masked: string): Tree | null {
+	const { tree, text } = parseSeparators(parser, masked);
+	const deep = tree ? tooDeep(tree) : [];
+	if (deep.length === 0) return tree;
+	const out = text.split("");
+	for (const { from, to } of deep) {
+		const end = /[}>]/u.test(text[to - 1]) ? to - 1 : to;
+		const free: number[] = [];
+		for (let i = from + 1; i < end; i++)
+			if (out[i] !== "\n" && out[i] !== "\r") free.push(i);
+		// Less than that has no room for the macro call, nor for much that could be too deep.
+		if (free.length <= OPENING.length) continue;
+		free.forEach((at, i) => (out[at] = OPENING[i] ?? " "));
+		out[free.at(-1)!] = "}";
+	}
+	tree!.delete();
+	return parser.parse(out.join(""));
 }

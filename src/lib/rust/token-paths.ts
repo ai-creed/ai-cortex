@@ -18,16 +18,17 @@ import {
 	type Scope,
 } from "./modules.js";
 import { around, nest, type Nested } from "./nested.js";
+import { MAX_NESTING } from "./source.js";
 
 // Stands for a part of a path that is no name, so that the path resolves to nothing.
 const NO_NAME = "<";
 
 const plain = (text: string): string => text.replace(/^r#/u, "");
 
-/** The `<` of the generic arguments or qualified type that the `>` at `close` ends. */
+/** The `<` of the generic arguments or qualified type that the `>` at `close` ends, if they are not too deep. */
 function openerOf(tokens: Token[], close: number): number | null {
 	let depth = 0;
-	for (let i = close; i >= 0; i--) {
+	for (let i = close; i >= 0 && depth <= MAX_NESTING; i--) {
 		const { text } = tokens[i];
 		if (text === ">") depth++;
 		else if (text === "<" && --depth === 0) return i;

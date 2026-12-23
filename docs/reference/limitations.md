@@ -90,6 +90,7 @@ In Rust:
 - A call that a macro builds from a bare name is not seen, such as `make!(a, save)` where the macro body writes `value.$name()`.
 - A call through a name that another file renames, or that a `use` inside a macro brings in, may be missing. So may a call where `cfg` or a macro arranges names in unusual ways.
 - A type of more than 256 parts, such as a tuple of 300 fields, is not followed. Method calls on it are unproved.
+- Code that stands in more than 128 blocks or lists of type arguments is not read. Calls in it are unproved, and what it declares is not in the index.
 - A repo above the [size limits](./language-support.md#rust) gets no Rust analysis. A query on a Rust target then answers with empty lists and `partial`.
 
 ## File Discovery

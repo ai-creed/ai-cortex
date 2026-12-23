@@ -10,6 +10,7 @@ import {
 	type Token,
 } from "./lexer.js";
 import type { ModuleGraph, Resolution } from "./modules.js";
+import { heldBy } from "./source.js";
 import { callers, notCalls, rangesIn } from "./sweep.js";
 import {
 	type Brought,
@@ -165,10 +166,7 @@ function unwalked(file: FileDecls): Span[] {
 				: (node?.namedChildren ?? []).filter((c) => c?.type === "block"),
 		);
 	return [...nodes, ...inTypes].flatMap((node) => {
-		const part =
-			node?.type === "macro_invocation"
-				? node.namedChildren.find((c) => c?.type === "token_tree")
-				: node;
+		const part = node?.type === "macro_invocation" ? heldBy(node) : node;
 		return part ? [{ from: part.startIndex, to: part.endIndex }] : [];
 	});
 }

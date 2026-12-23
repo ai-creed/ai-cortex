@@ -2,6 +2,7 @@ import type { Node } from "web-tree-sitter";
 import { attributesOf, type Decl, type FileDecls } from "../declarations.js";
 import { isIdentifier, lexRust } from "../lexer.js";
 import { implTypes } from "../module-lookup.js";
+import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
 import type { MethodIndex } from "./method-index.js";
 
@@ -93,11 +94,12 @@ function namesGiven(file: FileDecls, ownMacros: ReadonlySet<string>): string[] {
 			found.push(...namesIn(textIn(file.source, node)));
 			continue;
 		}
-		if (isInFunction(node)) continue;
+		// An `impl` in a body holds everywhere, and nothing else tells of one that is too deep.
+		if (!isTooDeep(node) && isInFunction(node)) continue;
 		const called = node.childForFieldName("macro");
 		const name = called ? namesIn(textIn(file.source, called)).at(-1) : "";
 		if (name && PLAIN_MACROS.has(name) && !ownMacros.has(name)) continue;
-		const given = node.namedChildren.find((c) => c?.type === "token_tree");
+		const given = heldBy(node);
 		if (given) found.push(...namesIn(textIn(file.source, given)));
 	}
 	return found;
