@@ -684,6 +684,43 @@ describe("targets as Cargo infers them", () => {
 		).toEqual(["bin app src/main.rs"]);
 	});
 
+	it.each([
+		["2015", ["2018"], "in/a/src/engine.rs"],
+		["2021", ["2015"], undefined],
+	])(
+		"falls back to the 2015 path of a library that inherits edition %s from its own workspace",
+		(edition, [other], root) => {
+			const workspace = (members: string, own: string): string =>
+				`[workspace]\nmembers = [${members}]\n[workspace.package]\nedition = "${own}"\n`;
+			const all = crates(
+				{
+					"in/Cargo.toml": workspace('"a", "b"', edition),
+					"in/a/Cargo.toml": pkg(
+						"a",
+						'edition.workspace = true\n[lib]\nname = "engine"\n',
+					),
+					"in/b/Cargo.toml": pkg(
+						"b",
+						'[dependencies]\na = { path = "../a" }\n',
+					),
+					"out/Cargo.toml": workspace('"c"', other),
+					"out/c/Cargo.toml": pkg(
+						"c",
+						'edition.workspace = true\n[dependencies]\na = { path = "../../in/a" }\n',
+					),
+				},
+				["in/a/src/engine.rs", "in/b/src/lib.rs", "out/c/src/lib.rs"],
+			);
+			for (const user of ["in/b/src/lib.rs", "out/c/src/lib.rs"])
+				expect([...crateAt(all, user).names.values()]).toEqual(
+					root ? [root] : [],
+				);
+			expect(all.map((c) => c.root).includes("in/a/src/engine.rs")).toBe(
+				root !== undefined,
+			);
+		},
+	);
+
 	it("skips hidden files and roots that are not repo files", () => {
 		const all = crates(
 			{

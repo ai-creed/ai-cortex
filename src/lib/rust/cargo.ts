@@ -22,6 +22,8 @@ type Repo = {
 	files: ReadonlySet<string>;
 	/** By package folder, "" for the repo root. A folder with a broken manifest has no entry. */
 	parsed: ReadonlyMap<string, Table>;
+	/** The member folders of a workspace by its folder, filled as they are asked for. */
+	members: Map<string, Set<string>>;
 };
 
 type Workspace = { dir: string; table: Table };
@@ -216,6 +218,27 @@ function workspaceMembers(repo: Repo, root: Workspace): Set<string> {
 	return members;
 }
 
+/** The workspace that a package is a member of. */
+function rootOf(repo: Repo, dir: string): Workspace | undefined {
+	const root = findRoot(repo, dir);
+	if (!root) return undefined;
+	let members = repo.members.get(root.dir);
+	if (!members) {
+		members = workspaceMembers(repo, root);
+		repo.members.set(root.dir, members);
+	}
+	return members.has(dir) ? root : undefined;
+}
+
+function editionOf(repo: Repo, dir: string): string {
+	const { edition } = packageTable(repo.parsed.get(dir)!);
+	const inherited = (): string | undefined =>
+		table(edition).workspace === true
+			? text(table(table(rootOf(repo, dir)?.table.workspace).package).edition)
+			: undefined;
+	return text(edition) ?? inherited() ?? "2015";
+}
+
 const CRATES_IO = new Set([
 	"registry+https://github.com/rust-lang/crates.io-index",
 	"sparse+https://index.crates.io/",
@@ -253,12 +276,11 @@ function libraryOf(repo: Repo, dir: string): Library | undefined {
 	if (!lib && pkg.autolib === false) return undefined;
 	const name = crateName(text(lib?.name) ?? packageName);
 	let relative = text(lib?.path) ?? "src/lib.rs";
-	const is2015 = pkg.edition === undefined || pkg.edition === "2015";
 	if (
 		lib &&
 		lib.path === undefined &&
-		is2015 &&
-		!repo.files.has(join(dir, relative))
+		!repo.files.has(join(dir, relative)) &&
+		editionOf(repo, dir) === "2015"
 	) {
 		relative = `src/${text(lib.name) ?? packageName}.rs`;
 	}
@@ -402,20 +424,11 @@ function inferredTargets(
 	return [...found, ...inFolder];
 }
 
-function declaredTargets(
-	repo: Repo,
-	dir: string,
-	root: Workspace | undefined,
-): Target[] {
+function declaredTargets(repo: Repo, dir: string): Target[] {
 	const manifest = repo.parsed.get(dir)!;
 	const pkg = packageTable(manifest);
 	const packageName = text(pkg.name)!;
-	const edition =
-		text(pkg.edition) ??
-		(table(pkg.edition).workspace === true
-			? text(table(table(root?.table.workspace).package).edition)
-			: undefined) ??
-		"2015";
+	const edition = editionOf(repo, dir);
 	const targets: Target[] = [];
 	const add = (
 		kind: Crate["kind"],
@@ -500,21 +513,12 @@ export function readCrates(
 		const dir = path.posix.dirname(file);
 		if (manifest) parsed.set(dir === "." ? "" : dir, manifest);
 	}
-	const repo: Repo = { manifests, files, parsed };
-	const members = new Map<string, Set<string>>();
+	const repo: Repo = { manifests, files, parsed, members: new Map() };
 
 	const crates: Crate[] = [];
 	for (const [dir, manifest] of parsed) {
 		if (text(packageTable(manifest).name) === undefined) continue;
-		let root = findRoot(repo, dir);
-		if (root) {
-			let all = members.get(root.dir);
-			if (!all) {
-				all = workspaceMembers(repo, root);
-				members.set(root.dir, all);
-			}
-			if (!all.has(dir)) root = undefined;
-		}
+		const root = rootOf(repo, dir);
 		const { normal, dev, build } = dependenciesOf(repo, dir, root);
 		const versions = lockedVersions(repo, root?.dir ?? dir);
 		const library = libraryOf(repo, dir);
@@ -536,7 +540,7 @@ export function readCrates(
 		const forLibrary = usableNames([...normal, ...dev], versions);
 		const forOthers = usableNames([...normal, ...dev, ...own], versions);
 		const forBuild = usableNames(build, versions);
-		for (const target of declaredTargets(repo, dir, root)) {
+		for (const target of declaredTargets(repo, dir)) {
 			const usable =
 				target.kind === "lib"
 					? forLibrary
