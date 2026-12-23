@@ -8,7 +8,7 @@ export type Resolution =
 	| { kind: "decls"; decls: Decl[] } // more than one key = ambiguous
 	| { kind: "module"; file: string }
 	| { kind: "outside"; path: readonly string[] } // certainly not in the repo; the full path, such as std::fmt::Display
-	| { kind: "body" } // an item of a function body
+	| { kind: "body"; items: Node[] } // an item of a function body
 	| { kind: "unknown" };
 
 /** The declarations of a body that share a name: more than one when `cfg` picks between them. */

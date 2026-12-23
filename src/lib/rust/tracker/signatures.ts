@@ -7,7 +7,7 @@ import { type Ty, typeOf } from "../types.js";
 import { keptFor, resultOfAll, signatureNames } from "./repo-decls.js";
 import { childrenOf } from "./scopes.js";
 import type { Walk } from "./state.js";
-import { FREE, join, std, UNIT, UNKNOWN } from "./types.js";
+import { fill, FREE, join, std, UNIT, UNKNOWN } from "./types.js";
 
 const WRAPPERS = words("Box Rc Arc Mutex RwLock RefCell Cell");
 const BUILDERS = words(
@@ -114,7 +114,10 @@ export function parametersOfAll(
 	);
 }
 
-/** What the result of a call to a function on a std or repo type is. */
+/**
+ * What the result of a call to a function on a std or repo type is. `isOpen`: the arguments of the call decide what is
+ * not known of `type`.
+ */
 export function functionResult(
 	walk: Walk,
 	found: Found,
@@ -122,6 +125,7 @@ export function functionResult(
 	name: string,
 	explicit: Ty[],
 	args: Ty[],
+	isOpen: () => boolean,
 ): Ty {
 	const { outcome } = found;
 	if (outcome.kind === "linked")
@@ -138,7 +142,7 @@ export function functionResult(
 	if (type.k === "repo") return name === "default" ? type : UNKNOWN;
 	if (type.k !== "std") return UNKNOWN;
 	if (WRAPPERS.has(type.name) && name === "new")
-		return std(type.name, first ?? UNKNOWN);
+		return isOpen() ? fill(type, std(type.name, first ?? UNKNOWN)) : type;
 	if (!BUILDERS.has(type.name) || !BUILDS.has(name)) return UNKNOWN;
 	// What goes into a new collection is for what happens to it later to show.
 	const slots = type.name.endsWith("Map")

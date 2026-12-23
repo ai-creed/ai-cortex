@@ -9,11 +9,10 @@ import {
 } from "./repo-decls.js";
 import {
 	childrenOf,
-	lookupName,
+	isConstant,
 	nameOf,
 	newFrame,
 	positions,
-	resolve,
 	scopeOf,
 } from "./scopes.js";
 import type { Constructor, Context, Frame, Walk } from "./state.js";
@@ -29,18 +28,15 @@ import {
 	UNKNOWN,
 } from "./types.js";
 
-/** Whether a capitalised name in a pattern is a constant or a variant, which binds nothing. */
-function isConstant(
-	walk: Walk,
-	name: string,
-	frame: Frame,
-	context: Context,
-): boolean {
-	if (!/^[A-Z]/u.test(name)) return false;
-	if (lookupName(walk, frame, name, "value", context)?.k === "item")
-		return true;
-	const found = resolve(walk, [name], "value", frame, context);
-	return ["outside", "decls", "body"].includes(found.kind);
+/** The name that a pattern of a list gives to the rest, as in `ref rest @ ..`. */
+function restName(pattern: Node): Node | undefined {
+	const [first, second] = positions(pattern);
+	if (pattern.type === "ref_pattern" || pattern.type === "mut_pattern")
+		return first && restName(first);
+	return pattern.type === "captured_pattern" &&
+		second?.type === "remaining_field_pattern"
+		? first
+		: undefined;
 }
 
 /** The type of a field of the constructor in a pattern, given the value that is matched. */
@@ -99,14 +95,7 @@ export function bindPattern(
 		case "captured_pattern": {
 			const [name, pattern] = positions(node);
 			bindName(name, whole ? value : behind(value));
-			if (pattern?.type === "remaining_field_pattern") {
-				const base = peel(value);
-				const sliced =
-					base.k === "std" && SLICES.has(base.name)
-						? behind(std("slice", argOf(base)))
-						: UNKNOWN;
-				bindName(name, sliced);
-			} else if (pattern) inner(pattern, value);
+			if (pattern) inner(pattern, value);
 			return;
 		}
 		case "reference_pattern": {
@@ -131,21 +120,16 @@ export function bindPattern(
 		}
 		case "slice_pattern": {
 			const base = peel(value);
-			const item =
-				base.k === "std" && SLICES.has(base.name) ? argOf(base) : UNKNOWN;
+			const list = base.k === "std" && SLICES.has(base.name) ? base : null;
+			const item = list ? argOf(list) : UNKNOWN;
+			// The rest of an array is a shorter array.
+			const rest = list
+				? behind(std(list.name === "array" ? "array" : "slice", item))
+				: UNKNOWN;
 			for (const pattern of positions(node)) {
-				if (
-					pattern.type === "captured_pattern" &&
-					pattern.namedChildren.some(
-						(c) => c?.type === "remaining_field_pattern",
-					)
-				) {
-					const [name] = positions(pattern);
-					bindName(
-						name,
-						item.k === "unknown" ? item : behind(std("slice", item)),
-					);
-				} else inner(pattern, item);
+				const name = restName(pattern);
+				if (name) bindName(name, rest);
+				else inner(pattern, item);
 			}
 			return;
 		}

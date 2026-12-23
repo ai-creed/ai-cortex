@@ -2,7 +2,7 @@ import type { Node } from "web-tree-sitter";
 import { rangeFromNode } from "../../adapters/_range.js";
 import type { CallEdge } from "../../models.js";
 import { blockAt } from "../blocks.js";
-import type { Decl, FileDecls } from "../declarations.js";
+import { type Decl, type FileDecls, isFunction } from "../declarations.js";
 import { genericsIn } from "../lists.js";
 import type { Outcome } from "../methods.js";
 import { KEYWORD_SEGMENTS, segmentsIn } from "../module-graph.js";
@@ -41,6 +41,13 @@ export const textOf = (walk: Walk, node: Node): string =>
 
 export const nameOf = (walk: Walk, node: Node): string =>
 	textOf(walk, node).replace(/^r#/u, "");
+
+/**
+ * Whether written types leave a part open with `_`. Only that is taken from the value: a type that is not known may
+ * convert the value into another one.
+ */
+export const hasHole = (walk: Walk, node: Node): boolean =>
+	/(^|[<([,&;\s])_($|[>)\],;\s])/u.test(textOf(walk, node));
 
 /** Whether `node` stands where the arguments of the listed macro `name!` stood. */
 export function followsMacro(walk: Walk, node: Node, name: string): boolean {
@@ -269,6 +276,35 @@ export function resolve(
 	context: Context,
 ): Resolution {
 	return resolvePath(walk.graph, scopeOf(walk, frame, context), segments, ns);
+}
+
+/**
+ * Whether a capitalised name in a pattern is a constant, a unit struct or a variant, which binds nothing. A variable may
+ * take the place of a function.
+ */
+export function isConstant(
+	walk: Walk,
+	name: string,
+	frame: Frame,
+	context: Context,
+): boolean {
+	if (!/^[A-Z]/u.test(name)) return false;
+	const isNoFunction = (item: Node): boolean =>
+		!["function_item", "function_signature_item"].includes(item.type);
+	const named = lookupName(walk, frame, name, "value", context);
+	if (named?.k === "variable") return false;
+	if (named?.k === "item") return named.nodes.every(isNoFunction);
+	const found = resolve(walk, [name], "value", frame, context);
+	switch (found.kind) {
+		case "outside":
+			return true;
+		case "decls":
+			return !found.decls.some(isFunction);
+		case "body":
+			return found.items.every(isNoFunction);
+		default:
+			return false;
+	}
 }
 
 /**

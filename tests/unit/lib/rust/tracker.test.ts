@@ -1383,6 +1383,155 @@ it.each([
 	expect(await probe(INNER, "", body, "hit")).toEqual(want);
 });
 
+const CAPITALS = `${PRELUDE}
+pub fn Run() {}
+${ON} pub fn Gated() {}
+pub mod far { pub fn Away() {} pub const Fixed: crate::Store = crate::Store; }
+pub const K: Store = Store;
+`;
+const RUN = "src/lib.rs::Run";
+
+it.each([
+	["a parameter", "Run: fn()", "Run();", ["none"]],
+	["a parameter of a pair", "(Run, _): (fn(), u8)", "Run();", ["none"]],
+	["a let", "f: fn()", "let Run = f; Run();", ["none"]],
+	["a mut let", "f: fn()", "let mut Run = f; Run();", ["none"]],
+	["a closure parameter", "", "let c = |Run: fn()| Run();", ["none"]],
+	["a match arm", "f: fn()", "match f { Run => Run() }", ["none"]],
+	["an if let", "o: Option<fn()>", "if let Some(Run) = o { Run(); }", ["none"]],
+	["a for loop", "l: Vec<fn()>", "for Run in l { Run(); }", ["none"]],
+	["a loop, not after it", "l: Vec<fn()>", "for Run in l {} Run();", [RUN]],
+	["a captured pattern", "f: fn()", "match f { Run @ _ => Run() }", ["none"]],
+	["an item", "f: fn()", "fn Run() {} { let Run = f; Run() }", ["none"]],
+	[
+		"a foreign item",
+		"f: fn()",
+		'extern "C" { fn Run(); } { let Run = f; Run() }',
+		["none"],
+	],
+	[
+		"an imported function of the body",
+		"f: fn()",
+		"fn Go() {} { use Go as Run; let Run = f; Run(); }",
+		["none"],
+	],
+	["a lower case name", "run: fn()", "run(); Run();", [RUN]],
+])(
+	"takes a capitalised name for a variable where only a function has it: %s",
+	async (_n, params, body, want) => {
+		expect(await probe(CAPITALS, params, body, "Run")).toEqual(want);
+	},
+);
+
+it.each([
+	["a function under cfg", "", "let Gated = f; Gated();", "Gated"],
+	["an imported function", "use far::Away;", "let Away = f; Away();", "Away"],
+	["a renamed function", "use far::Away as Go;", "let Go = f; Go();", "Go"],
+])("and where it is %s", async (_n, items, body, name) => {
+	const code = `${CAPITALS}${items}`;
+	expect(await probe(code, "f: fn()", body, name)).toEqual(["none"]);
+});
+
+it.each([
+	["a constant", "match s { K => K.hit(), _ => {} }"],
+	["a unit struct", "match s { Store => Store.hit() }"],
+	["an imported constant", "use far::Fixed; match s { Fixed => Fixed.hit() }"],
+	["a const of the body", "const C: Store = Store; match s { C => C.hit() }"],
+])("binds nothing in a pattern that names %s", async (_n, body) => {
+	expect(await probe(CAPITALS, "s: Decoy", body, "hit")).toEqual([HIT]);
+});
+
+const RESTS = `${PRELUDE}
+pub trait Hit { fn hit(&self); }
+impl Hit for [Store] { fn hit(&self) {} }
+impl Hit for [Store; 2] { fn hit(&self) {} }
+`;
+const DEEP = `${RESTS}impl Hit for [Vec<Store>] { fn hit(&self) {} }`;
+const SLICE = "src/lib.rs::slice.hit";
+
+it.each([
+	["an array", "a: [Store; 3]", "let [_, rest @ ..] = a;", MISS],
+	["a referenced array", "a: &[Store; 3]", "let [_, rest @ ..] = a;", MISS],
+	["one behind two", "a: &&[Store; 3]", "let [_, rest @ ..] = a;", MISS],
+	["an array by ref", "a: [Store; 3]", "let [_, ref rest @ ..] = a;", MISS],
+	["an array by mut", "a: [Store; 3]", "let [_, mut rest @ ..] = a;", MISS],
+	["a slice", "a: &[Store]", "let [_, rest @ ..] = a else { return };", SLICE],
+	[
+		"a slice by ref",
+		"a: &[Store]",
+		"let &[_, ref rest @ ..] = a else { return };",
+		SLICE,
+	],
+])("knows the rest of %s", async (_n, params, body, want) => {
+	const code = `${body} rest.hit();`;
+	expect(await probe(RESTS, params, code, "hit")).toEqual([want]);
+});
+
+it.each([
+	["an array", "a: [Vec<Store>; 3]"],
+	["a slice", "a: &[Vec<Store>]"],
+])("does not take the rest of %s for one of its items", async (_n, params) => {
+	const body = "let [_, ref rest @ ..] = a; rest[0][0].hit(); rest.hit();";
+	expect(await probe(DEEP, params, body, "hit")).toEqual([HIT, `${SLICE}#2`]);
+});
+
+it("links the rest of an array to the one impl for every length", async () => {
+	const items = `${PRELUDE}
+pub trait Hit { fn hit(&self); }
+impl<T, const N: usize> Hit for [T; N] { fn hit(&self) {} }`;
+	const body = "let [_, rest @ ..] = a; rest.hit(); rest[0].hit();";
+	expect(await probe(items, "a: [Store; 3]", body, "hit")).toEqual([
+		"src/lib.rs::array.hit",
+		HIT,
+	]);
+});
+
+const COERCED = `
+use std::ops::Deref;
+use std::rc::Rc;
+pub struct A(B);
+pub struct B;
+impl Deref for A { type Target = B; fn deref(&self) -> &B { &self.0 } }
+impl A { pub fn hit(&self) {} }
+impl B { pub fn hit(&self) {} }
+pub type Held<'a> = Box<&'a B>;
+pub type Any<T> = Box<T>;
+pub type Lost<'a> = Box<&'a gone::B>;
+`;
+const IN_A = "src/lib.rs::A.hit";
+const IN_B = "src/lib.rs::B.hit";
+
+it.each([
+	["Box::<&B>::new(a).hit()", IN_B],
+	["Rc::<&B>::new(a).hit()", IN_B],
+	["std::boxed::Box::<&B>::new(a).hit()", IN_B],
+	["<Box<&B>>::new(a).hit()", IN_B],
+	["Held::new(a).hit()", IN_B],
+	["Any::<&B>::new(a).hit()", IN_B],
+	["Some::<&B>(a).unwrap().hit()", IN_B],
+	["Option::<&B>::Some(a).unwrap().hit()", IN_B],
+	["Ok::<&B, ()>(a).unwrap().hit()", IN_B],
+	["Ok::<&B, _>(a).unwrap().hit()", IN_B],
+	["Result::<&B, ()>::Ok(a).unwrap().hit()", IN_B],
+	["Err::<(), &B>(a).unwrap_err().hit()", IN_B],
+	["Err::<A, &B>(a).unwrap().hit()", IN_A],
+	["Box::<&gone::B>::new(a).hit()", MISS],
+	["Some::<&gone::B>(a).unwrap().hit()", MISS],
+	["Lost::new(a).hit()", MISS],
+	["Box::new(a).hit()", IN_A],
+	["Any::new(a).hit()", IN_A],
+	["Box::<_>::new(a).hit()", IN_A],
+	["Box::<&_>::new(a).hit()", IN_A],
+	["<Box<_>>::new(a).hit()", IN_A],
+	["Some(a).unwrap().hit()", IN_A],
+	["Some::<_>(a).unwrap().hit()", IN_A],
+	["Ok::<_, ()>(a).unwrap().hit()", IN_A],
+	["Err::<(), _>(a).unwrap_err().hit()", IN_A],
+	["Box::<Rc<_>>::new(Rc::new(a)).hit()", IN_A],
+])("takes the written type argument over the value: %s", async (code, want) => {
+	expect(await probe(COERCED, "a: &A", `${code};`, "hit")).toEqual([want]);
+});
+
 /** Adds the file to the keys of a list, except to "none" and to an unproved name. */
 const keys = (...names: string[]): string[] =>
 	names.map((name) =>

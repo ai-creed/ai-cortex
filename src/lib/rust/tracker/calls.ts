@@ -29,6 +29,7 @@ import {
 } from "./repo-decls.js";
 import {
 	childrenOf,
+	hasHole,
 	lookupName,
 	nameOf,
 	originalName,
@@ -46,6 +47,7 @@ import { functionResult, parametersOfAll } from "./signatures.js";
 import {
 	argOf,
 	behind,
+	fill,
 	FREE,
 	isInteger,
 	join,
@@ -69,6 +71,7 @@ const DIVERGING = words(
 );
 // The calls that hand on to their argument the type that is expected of them.
 const HANDS_ON = words("Box::new Rc::new Arc::new Some");
+const WRAPPING = words("Some Ok Err");
 
 /** Tells the closures in `node` what type is written where they stand. `read` gives that type; few calls need it. */
 export function expect(walk: Walk, node: Node | null, read: () => Ty): void {
@@ -224,12 +227,34 @@ const localTarget: Target = {
 	kind: "call",
 };
 
+/** The type arguments that a call writes. `isOpen`: one of them is `_`, or there are none. */
+type Explicit = { types: Ty[]; isOpen: boolean };
+
+const NOT_WRITTEN: Explicit = { types: [], isOpen: true };
+
+/** What `Some`, `Ok` or `Err` makes of a value. */
+function wrapped(constructor: string, value: Ty, explicit: Explicit): Ty {
+	const isErr = constructor === "Err";
+	const own = isErr ? 1 : 0;
+	const args = constructor === "Some" ? [value] : [FREE, FREE];
+	args[own] = value;
+	const { types, isOpen } = explicit;
+	return std(
+		constructor === "Some" ? "Option" : "Result",
+		...args.map((arg, i) => {
+			const type = types[i];
+			if (!type) return arg;
+			return isOpen ? fill(type, arg) : type;
+		}),
+	);
+}
+
 /** What a path that the module tree resolves calls. */
 function resolved(
 	walk: Walk,
 	found: Resolution,
 	segments: readonly string[],
-	explicit: Ty[],
+	explicit: Explicit,
 	frame: Frame,
 	context: Context,
 ): Target {
@@ -239,7 +264,6 @@ function resolved(
 		);
 	if (found.kind === "outside") {
 		const last = found.path.at(-1)!;
-		const wrap = ["Some", "Ok", "Err"].includes(last) ? last : null;
 		return {
 			outcome: { kind: "outside" },
 			kind: /^[A-Z]/u.test(last) ? "new" : "call",
@@ -247,11 +271,7 @@ function resolved(
 			type: ([arg = UNKNOWN]) => {
 				if (!STD_CRATES.has(found.path[0])) return UNKNOWN;
 				if (DIVERGING.has(found.path.slice(-2).join("::"))) return NEVER;
-				if (!wrap) return UNKNOWN;
-				if (wrap === "Some") return std("Option", arg);
-				return wrap === "Ok"
-					? std("Result", arg, FREE)
-					: std("Result", FREE, arg);
+				return WRAPPING.has(last) ? wrapped(last, arg, explicit) : UNKNOWN;
 			},
 		};
 	}
@@ -271,7 +291,7 @@ function resolved(
 			outcome: link,
 			kind: "call",
 			takes: () => parametersOfAll(walk, decls, null, false),
-			type: () => resultOfAll(walk, decls, null, explicit),
+			type: () => resultOfAll(walk, decls, null, explicit.types),
 		};
 	if (first.kind === "struct" || first.kind === "enum_member")
 		return {
@@ -321,7 +341,7 @@ function traitCall(
 	trait: TraitRef,
 	name: string,
 	self: Ty | undefined,
-	explicit: Ty[],
+	explicit: Explicit,
 	frame: Frame,
 	context: Context,
 ): Target {
@@ -345,17 +365,42 @@ function traitCall(
 				outcome: found.outcome,
 				kind: "call",
 				takes: () => [],
-				type: (args) => functionResult(walk, found, type, name, explicit, args),
+				type: (args) =>
+					functionResult(
+						walk,
+						found,
+						type,
+						name,
+						explicit.types,
+						args,
+						() => false,
+					),
 			};
 		},
 	};
+}
+
+/** Whether the type that a path starts with has arguments that it does not write. */
+function leavesOpen(
+	walk: Walk,
+	type: Node,
+	frame: Frame,
+	context: Context,
+): boolean {
+	if (type.childForFieldName("type_arguments")) return hasHole(walk, type);
+	const segments = segmentsOf(walk, type);
+	const found = segments && resolve(walk, segments, "type", frame, context);
+	return (
+		found?.kind !== "decls" ||
+		found.decls.every((decl) => decl.node.childForFieldName("type_parameters"))
+	);
 }
 
 /** What a call of a name or path calls. */
 export function pathCall(
 	walk: Walk,
 	callee: Node,
-	explicit: Ty[],
+	explicit: Explicit,
 	frame: Frame,
 	context: Context,
 ): Target {
@@ -363,7 +408,11 @@ export function pathCall(
 	const name = nameOf(walk, nameNode);
 	const prefix = callee.childForFieldName("path");
 	const scope = scopeOf(walk, frame, context);
-	const onType = (type: Ty, owner?: string): Target => {
+	const onType = (
+		type: Ty,
+		isOpen: () => boolean = () => false,
+		owner?: string,
+	): Target => {
 		const found = findFunction(
 			walk.index,
 			type,
@@ -380,7 +429,8 @@ export function pathCall(
 				outcome.kind === "linked"
 					? parametersOfAll(walk, outcome.candidates, found.owner, false)
 					: [],
-			type: (args) => functionResult(walk, found, type, name, explicit, args),
+			type: (args) =>
+				functionResult(walk, found, type, name, explicit.types, args, isOpen),
 		};
 	};
 
@@ -388,7 +438,9 @@ export function pathCall(
 		const [inner] = childrenOf(prefix);
 		if (!inner) return unprovedTarget(name);
 		if (inner.type !== "qualified_type")
-			return onType(written(walk, inner, frame, context));
+			return onType(written(walk, inner, frame, context), () =>
+				hasHole(walk, inner),
+			);
 		const type = inner.childForFieldName("type");
 		const alias = inner.childForFieldName("alias");
 		const segments = alias && segmentsOf(walk, alias);
@@ -484,11 +536,19 @@ export function pathCall(
 		return segments.length === 2 ? onType(local.type) : unprovedTarget(name);
 	if (local && local.k !== "item") return unprovedTarget(name);
 	const found = resolve(walk, segments, "value", frame, context);
-	const whole = () => resolved(walk, found, segments, explicit, frame, context);
+	const whole = () => {
+		// `Option::<T>::Some` and `Option::Some::<T>` are the same.
+		const ofType = prefix?.childForFieldName("type_arguments") ?? null;
+		const given = ofType
+			? typeArguments(walk, ofType, frame, context)
+			: explicit;
+		return resolved(walk, found, segments, given, frame, context);
+	};
 	if (found.kind === "body") return whole();
 	if (found.kind === "decls" && found.decls[0].kind === "enum_member")
 		return whole();
-	if (!prefix) return whole();
+	if (!prefix || (found.kind === "outside" && WRAPPING.has(name)))
+		return whole();
 	const trait = traitNamed(
 		resolve(walk, segments.slice(0, -1), "type", frame, context),
 	);
@@ -496,7 +556,12 @@ export function pathCall(
 		return traitCall(walk, trait, name, undefined, explicit, frame, context);
 
 	const named = namedType(prefix, scope, context.self, names, walk.graph);
-	if (named.k !== "unknown") return onType(named, segments.at(-2));
+	if (named.k !== "unknown")
+		return onType(
+			named,
+			() => leavesOpen(walk, prefix, frame, context),
+			segments.at(-2),
+		);
 	const owner = resolve(walk, segments.slice(0, -1), "type", frame, context);
 	if (owner.kind === "decls") return unprovedTarget(name);
 	// A trait's method named under an owner that is not known may run as the method of an `impl`.
@@ -509,6 +574,7 @@ export function pathCall(
 	)
 		return onType(
 			{ k: "outside", name: owner.path.join("::") },
+			undefined,
 			segments.at(-2),
 		);
 	return whole();
@@ -604,7 +670,7 @@ function methodCall(
 			walk,
 			outcome.candidates,
 			found.owner,
-			typeArguments(walk, turbofish, frame, context),
+			typeArguments(walk, turbofish, frame, context).types,
 		);
 	if (outcome.kind !== "outside") return UNKNOWN;
 	const [index, type] = certain ? [args[0]?.node, types[0]] : [];
@@ -666,7 +732,7 @@ export function passedByName(
 		lookupName(walk, frame, nameOf(walk, nameNode), "value", context)?.k ===
 			"generic";
 	if (isConst) return;
-	const { outcome } = pathCall(walk, path, [], frame, context);
+	const { outcome } = pathCall(walk, path, NOT_WRITTEN, frame, context);
 	let to: string | undefined;
 	if (outcome.kind === "linked") {
 		if (!outcome.candidates.every(isFunction)) return;
@@ -751,7 +817,12 @@ const typeArguments = (
 	turbofish: Node | null,
 	frame: Frame,
 	context: Context,
-): Ty[] =>
-	childrenOf(turbofish)
-		.filter((child) => !["lifetime", "type_binding"].includes(child.type))
-		.map((child) => written(walk, child, frame, context));
+): Explicit =>
+	turbofish
+		? {
+				types: childrenOf(turbofish)
+					.filter((child) => !["lifetime", "type_binding"].includes(child.type))
+					.map((child) => written(walk, child, frame, context)),
+				isOpen: hasHole(walk, turbofish),
+			}
+		: NOT_WRITTEN;

@@ -116,7 +116,8 @@ function resolutionOf(targets: Target[]): Resolution {
 		return { kind: "module", file: first.module.file };
 	if (first?.kind === "outside" && list.length === 1)
 		return { kind: "outside", path: first.path };
-	if (first && list.every((t) => t.kind === "body")) return { kind: "body" };
+	if (first && list.every((t) => t.kind === "body"))
+		return { kind: "body", items: list.map((t) => t.item) };
 	return { kind: "unknown" };
 }
 

@@ -19,6 +19,7 @@ import {
 	blockFrame,
 	childrenOf,
 	followsMacro,
+	hasHole,
 	hideByMacro,
 	lookupName,
 	nameOf,
@@ -567,10 +568,7 @@ function letStatement(
 	if (alternative) block(walk, alternative, frame, context);
 	let type = thaw(settled(value));
 	if (annotation)
-		// Only a `_` is taken from the value: a type that is not known may convert the value into another one.
-		type = /(^|[<([,&;\s])_($|[>)\],;\s])/u.test(textOf(walk, annotation))
-			? fill(declared, type)
-			: declared;
+		type = hasHole(walk, annotation) ? fill(declared, type) : declared;
 	const pattern = node.childForFieldName("pattern");
 	if (pattern) bindPattern(walk, pattern, type, true, frame, context);
 	return value === NEVER ? NEVER : UNIT;
