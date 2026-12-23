@@ -9,7 +9,7 @@ import {
 } from "../std-names.js";
 import { STD_CRATES } from "../prelude.js";
 import { mayBeAlias, POINTERS, words } from "../std-table.js";
-import { limited, type Ty, typeOf } from "../types.js";
+import { limited, type OwnTraits, type Ty, typeOf } from "../types.js";
 import {
 	type ImplHeader,
 	isParameter,
@@ -518,6 +518,12 @@ export function core(t: Ty): Ty {
 	return isPointer(t) ? core(t.args[0] ?? UNKNOWN) : t;
 }
 
+/** Whether the source shows what an `impl` is for. Else its header may be another name of the type. */
+export function isRead({ target }: ImplHeader): boolean {
+	const { k } = core(target);
+	return k !== "unknown" && k !== "outside";
+}
+
 /** Whether the source shows that the type does not have the trait, when nothing shows that it does. */
 function isRuledOut(env: Env, type: Ty, trait: TraitRef): boolean {
 	const { index } = env;
@@ -628,8 +634,8 @@ export function hasTraitRef(
 
 const UNSIZED_GIVEN = words("Borrow BorrowMut Any ToString");
 
-/** What std gives the trait for without an `impl` in the repo: derives, bounds, pointers and blanket impls. */
-function fromStd(env: Env, type: Ty, trait: TraitRef): Known {
+/** Whether a bound or a derive gives the type the trait. */
+function byHeader(env: Env, type: Ty, trait: TraitRef): Known {
 	let known: Known = "no";
 	if (type.k === "bound") {
 		const closure = closureOf(env.index, type);
@@ -655,17 +661,44 @@ function fromStd(env: Env, type: Ty, trait: TraitRef): Known {
 			known = most(known, each);
 		}
 	}
-	const own =
-		type.k === "ref"
-			? OWN_TRAITS.get(type.mut ? "&mut" : "&")
-			: isPointer(type)
-				? OWN_TRAITS.get(type.name)
-				: undefined;
+	return known;
+}
+
+/** What std gives a reference or pointer, and what that leads to. */
+function pointerTraits(type: Ty): { own?: OwnTraits; inner: Ty } {
+	if (type.k === "ref")
+		return { own: OWN_TRAITS.get(type.mut ? "&mut" : "&"), inner: type.to };
+	return isPointer(type)
+		? { own: OWN_TRAITS.get(type.name), inner: type.args[0] ?? UNKNOWN }
+		: { inner: UNKNOWN };
+}
+
+/** Whether the source shows where a type gets the trait from, if the bounds there hold. */
+export function isShown(env: Env, type: Ty, trait: TraitRef): boolean {
+	if (byHeader(env, type, trait) !== "no") return true;
+	const hasImpl = implsFor(env, trait, type).some(
+		(impl) => isRead(impl) && fits(env, impl, type) !== "no",
+	);
+	if (hasImpl) return true;
+	if (trait.k !== "std") return false;
+	const { name } = trait;
+	const { own, inner } = pointerTraits(type);
+	if (own?.always.includes(name) || own?.maybe.includes(name)) return true;
+	if (own?.whenInner.includes(name) && isShown(env, inner, trait)) return true;
+	return [...BLANKET_TRAITS].some(
+		([premise, given]) =>
+			given.includes(name) &&
+			(premise === "*" || isShown(env, type, stdRef(premise))),
+	);
+}
+
+/** What std gives the trait for without an `impl` in the repo: derives, bounds, pointers and blanket impls. */
+function fromStd(env: Env, type: Ty, trait: TraitRef): Known {
+	let known = byHeader(env, type, trait);
+	if (trait.k !== "std") return known;
+	const { name } = trait;
+	const { own, inner } = pointerTraits(type);
 	if (own) {
-		const inner =
-			type.k === "ref"
-				? type.to
-				: ((type as Ty & { k: "std" }).args[0] ?? UNKNOWN);
 		if (own.always.includes(name)) known = "yes";
 		else if (own.maybe.includes(name)) known = most(known, "maybe");
 		else if (own.whenInner.includes(name)) {

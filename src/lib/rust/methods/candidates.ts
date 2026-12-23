@@ -37,6 +37,8 @@ import {
 	implsFor,
 	match,
 	isPointer,
+	isRead,
+	isShown,
 	type Known,
 	least,
 	mayBeLoose,
@@ -50,6 +52,7 @@ export type Candidate = {
 	inherent: boolean;
 	trait: string | null; // the id of the trait, for a trait method
 	std: boolean; // std is the source of it
+	shown: boolean; // the source shows that the type has the trait, as far as its bounds hold
 	// A method that the source does not show, and what may have it.
 	unseen?: "dependency" | "macro" | "std";
 	receiver: Ty; // the type that has the method
@@ -189,17 +192,26 @@ type Found = Pick<Candidate, "target" | "inherent" | "unseen"> & {
 	sure?: boolean;
 	dispatch?: boolean;
 	std?: boolean;
+	shown?: boolean;
 	trait?: string;
 };
 
 const candidate = (
 	receiver: Ty,
-	{ sure = false, dispatch = false, std = false, trait, ...found }: Found,
+	{
+		sure = false,
+		dispatch = false,
+		std = false,
+		shown = true,
+		trait,
+		...found
+	}: Found,
 ): Candidate => ({
 	...found,
 	known: knownOf(sure),
 	dispatch,
 	std,
+	shown,
 	trait: trait ?? null,
 	receiver,
 });
@@ -566,6 +578,7 @@ export function traitCandidates(
 				inherent: false,
 				trait: trait.id,
 				std: std && isDefault,
+				shown: isRead(impl),
 			});
 			if (impl.unique && fit !== "yes") unsure.add(made);
 			found.push(made);
@@ -590,6 +603,7 @@ export function traitCandidates(
 			inherent: false,
 			trait: trait.id,
 			std,
+			shown: has === "yes" || isShown(env, type, trait),
 			dispatch: trait.k === "repo" && type.k === "bound",
 		}),
 	);

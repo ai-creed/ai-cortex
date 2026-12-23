@@ -38,6 +38,7 @@ const pathCandidate = (
 	known: "maybe",
 	trait: null,
 	std: false,
+	shown: true,
 	dispatch: false,
 	...rest,
 	receiver,

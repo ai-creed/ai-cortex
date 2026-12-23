@@ -294,6 +294,58 @@ describe("the number of type arguments", () => {
 	});
 });
 
+describe("a method that std gives to a type of the repo", () => {
+	// A macro writes the trait, so its methods are not known.
+	const EXT = `use std::io::Read;
+		macro_rules! io { ($($i:item)*) => { $($i)* } }
+		mod ext { io! { pub trait Ext { fn read_exact(&mut self, b: &mut [u8]) {} } } impl<T> Ext for T {} }
+		`;
+	const read = (target: string, generics = ""): string =>
+		`impl${generics} Read for ${target} { fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { todo!() } }\n`;
+
+	it.each([
+		["a type that a macro makes", `dep::mock! { File }\n${read("MockFile")}`],
+		["a type of another crate", read("dep::File")],
+		["a macro", read("bytes!()")],
+		["a projection", read("<u8 as Own>::Out")],
+	])("is not shown by an impl for %s", async (_n, items) => {
+		const all = `${EXT} use ext::Ext; ${items}`;
+		const types = ["T", "&mut T", "Box<T>", "&mut (dyn Make2 + Unpin)"];
+		for (const type of types) {
+			const calls = await probe(
+				`${all} pub trait Make2 { fn other(&self); }`,
+				`mut x: ${type}, b: &mut [u8]`,
+				"x.read_exact(b);",
+				"read_exact",
+			);
+			expect(calls, type).toEqual(["::read_exact"]);
+		}
+	});
+
+	it.each([
+		["for the type", read("T"), "T"],
+		["for what a reference leads to", read("T"), "&mut T"],
+		["for what is in a box", read("T"), "Box<T>"],
+		["with a bound", read("W<A, u8>", "<A: Read>"), "W<dep::Y, u8>"],
+	])("is shown by an impl %s", async (_n, items, type) => {
+		const params = `mut x: ${type}, b: &mut [u8]`;
+		const calls = await probe(
+			EXT + items,
+			params,
+			"x.read_exact(b);",
+			"read_exact",
+		);
+		expect(calls).toEqual(["none"]);
+	});
+
+	it("is shown by a derive on a type with arguments", async () => {
+		const items = `#[derive(Clone)] pub struct G<A>(A); ${read("dep::File")}`;
+		expect(await probe(items, "x: G<dep::Y>", "x.clone();", "clone")).toEqual([
+			"none",
+		]);
+	});
+});
+
 describe("a function of a type through another name", () => {
 	const make = (target: string): string =>
 		`impl Make for ${target} { fn make() {} }`;

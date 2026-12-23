@@ -152,7 +152,7 @@ export function decide(
 	passed: Passed,
 	here: Candidate[],
 ): Found | null {
-	passed.proof ||= here.some((c) => c.std);
+	passed.proof ||= here.some((c) => c.std && c.shown);
 	const inherent = here.filter((c) => c.inherent && c.known === "yes");
 	if (inherent.length > 0) return settle(query, passed, inherent, passed.maybe);
 	const sure = here.filter((c) => !c.inherent && c.known === "yes");
