@@ -70,12 +70,21 @@ The cache includes:
 - imports
 - functions
 - call edges
+- symbols and references
 
-## `getCachedIndex(repoPath)`
+## `getCachedIndex(repoPath, options?)`
 
-Load an existing cached index when available.
+Load an existing cached index when available. Returns `Promise<RepoCache | null>`: the same data that `indexRepo` returned, or `null` when nothing is stored for the current commit. Uncommitted changes since then are not noticed.
 
 Use this when you explicitly want cached structural data and do not need a fresh index.
+
+Options:
+
+```ts
+type ReadOptions = {
+	nav?: boolean; // false leaves `symbols`, `refs` and `reexports` empty, which is faster; true by default
+};
+```
 
 ## `rehydrateRepo(repoPath, options?)`
 
@@ -107,6 +116,8 @@ type RehydrateResult = {
 	cache: RepoCache;
 };
 ```
+
+When the status is `fresh` or `stale`, `symbols`, `refs` and `reexports` of this `cache` are empty, because the briefing does not need them. Use `getCachedIndex` for a cache that has them.
 
 ## `suggestRepo(repoPath, task, options?)`
 
@@ -167,7 +178,7 @@ console.log(result.confidence);
 console.log(result.unprovedCallers?.entries);
 ```
 
-`extra` is optional, and a `RepoCache` can be passed as it is:
+`extra` is optional, and the `RepoCache` from `indexRepo` or `getCachedIndex` can be passed as it is. A cache whose `symbols` and `refs` were left out, such as the one from `rehydrateRepo`, misses callers:
 
 ```ts
 type BlastExtra = Pick<RepoCache, "symbols" | "refs" | "imports" | "traitImpls" | "moduleCalls"> & {
@@ -190,7 +201,12 @@ Returns:
 
 ```ts
 type BlastRadiusResult = {
-	target: { qualifiedName: string; file: string; exported: boolean };
+	target: {
+		qualifiedName: string;
+		file: string;
+		exported: boolean;
+		range?: Range; // with `extra`, for a Rust target that is no function or method
+	};
 	totalAffected: number;
 	unresolvedEdges: number;
 	confidence: "full" | "partial";
@@ -236,13 +252,15 @@ Most consumers should use `indexRepo` and then inspect `cache.calls` and `cache.
 
 ```ts
 type RepoCache = {
-	schemaVersion: number;
+	schemaVersion: string;
 	repoKey: string;
 	worktreeKey: string;
 	worktreePath: string;
 	indexedAt: string;
 	fingerprint: string;
 	dirtyAtIndex?: boolean;
+	indexSeq: number;
+	contentFingerprint: string;
 	packageMeta: PackageMeta;
 	entryFiles: string[];
 	files: FileNode[];
@@ -250,8 +268,9 @@ type RepoCache = {
 	imports: ImportEdge[];
 	calls: CallEdge[];
 	functions: FunctionNode[];
-	symbols: SymbolNode[];
-	refs: RefEdge[];
+	symbols: SymbolNode[]; // empty in a cache that was read without them
+	refs: RefEdge[]; // the same
+	reexports: ReexportRow[]; // the same
 	traitImpls?: TraitImplRow[]; // Rust only
 	moduleCalls?: ModuleCall[]; // Rust only
 };

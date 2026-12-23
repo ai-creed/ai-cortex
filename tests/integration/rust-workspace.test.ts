@@ -20,6 +20,7 @@ import { diffChangedFiles } from "../../src/lib/diff-files.js";
 import {
 	buildIncrementalIndex,
 	buildIndex,
+	getCachedIndex,
 	indexRepo,
 } from "../../src/lib/indexer.js";
 import type { RepoCache } from "../../src/lib/models.js";
@@ -1510,6 +1511,20 @@ describe("blast_radius says what it cannot see", () => {
 			exported: true,
 			range: { line: 2 },
 		});
+	});
+
+	it("the cached index answers like the one that was just built", async () => {
+		const cached = (await getCachedIndex(dir))!;
+		expect(
+			inMemory(W, "pass", cached).unprovedCallers!.entries.map((e) => [
+				e.qualifiedName,
+				e.reason,
+			]),
+		).toEqual([["by_name", "passed by name"]]);
+		for (const { file, qualifiedName } of cache.functions)
+			expect(inMemory(file, qualifiedName, cached)).toEqual(
+				inMemory(file, qualifiedName),
+			);
 	});
 
 	it("both versions agree for every Rust definition", () => {

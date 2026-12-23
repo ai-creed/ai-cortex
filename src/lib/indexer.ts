@@ -8,6 +8,7 @@ import {
 	readCacheForWorktree,
 	writeCache,
 } from "./cache-store.js";
+import type { ReadOptions } from "./cache-store-sqlite.js";
 import {
 	analyzeRustRepo,
 	CARGO_FILES,
@@ -397,15 +398,16 @@ function sweepStaleKeys(
 	return { refs: sweptRefs, calls: sweptCalls };
 }
 
+/** The stored index, or null when there is none for the current commit. */
 export async function getCachedIndex(
 	repoPath: string,
+	options: ReadOptions = {},
 ): Promise<RepoCache | null> {
 	const identity = resolveRepoIdentity(repoPath);
-	// `index` on a fresh store only reports counts and meta; skip the nav tables.
 	const cached = await readCacheForWorktree(
 		identity.repoKey,
 		identity.worktreeKey,
-		{ nav: false },
+		options,
 	);
 	if (!cached) return null;
 	const currentFingerprint = await buildRepoFingerprint(identity.worktreePath);
