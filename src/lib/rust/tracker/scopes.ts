@@ -297,12 +297,17 @@ export function originalName(
 		...frame.locals.flatMap(({ uses }) => uses.map(({ use }) => use)),
 		...walk.file.uses.filter((u) => u.modPath.join(".") === here),
 	].flatMap((u) => (u.alias === name ? [u.path] : []));
-	const { any } = repoNamesOf(walk.graph);
-	const mayBeOurs = (path: readonly string[]): boolean =>
-		isCall &&
-		any.has(path.at(-1)!) &&
-		resolve(walk, path, "value", frame, context).kind !== "outside";
-	return (originals.find(mayBeOurs) ?? originals[0])?.at(-1) ?? name;
+	const { any, made } = repoNamesOf(walk.graph);
+	const isOurs = (own: string): boolean =>
+		made.has(own) || (isCall && any.has(own));
+	const meantByUse = originals.find(
+		(path) =>
+			isOurs(path.at(-1)!) &&
+			resolve(walk, path, ns, frame, context).kind !== "outside",
+	);
+	if (meantByUse) return meantByUse.at(-1)!;
+	// A macro may bring the repo item of the written name, where no `use` line shows it.
+	return isOurs(name) ? name : (originals[0]?.at(-1) ?? name);
 }
 
 export function record(

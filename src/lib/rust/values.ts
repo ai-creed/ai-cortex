@@ -23,6 +23,7 @@ import {
 export type RepoNames = {
 	any: ReadonlySet<string>; // of functions and methods
 	free: ReadonlySet<string>; // of functions, which a plain name can reach
+	made: ReadonlySet<string>; // of structs and variants, which a call or a literal can make
 };
 
 const names = new WeakMap<ModuleGraph, RepoNames>();
@@ -32,13 +33,16 @@ export function repoNamesOf(graph: ModuleGraph): RepoNames {
 	if (!found) {
 		const any = new Set<string>();
 		const free = new Set<string>();
+		const made = new Set<string>();
 		for (const file of graph.files.values())
 			for (const decl of file.decls) {
+				if (decl.kind === "struct" || decl.kind === "enum_member")
+					made.add(decl.name);
 				if (!isFunction(decl)) continue;
 				any.add(decl.name);
 				if (decl.kind === "function") free.add(decl.name);
 			}
-		found = { any, free };
+		found = { any, free, made };
 		names.set(graph, found);
 	}
 	return found;

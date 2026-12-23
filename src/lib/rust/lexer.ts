@@ -80,9 +80,14 @@ function readString(
 	return { end: i + 1, escapes };
 }
 
-/** Whether a bracket behind `tokens` opens a macro call, or the body of a `macro_rules!`. */
-const followsBang = (tokens: Token[]): boolean =>
-	tokens.at(-1)?.text === "!" || tokens.at(-3)?.text === "macro_rules";
+/**
+ * Whether `bracket` behind `tokens` holds a token tree: it opens a macro call, the body of a `macro_rules!` or an
+ * attribute.
+ */
+const opensTokenTree = (tokens: Token[], bracket: string): boolean =>
+	tokens.at(-1)?.text === "!" ||
+	tokens.at(-3)?.text === "macro_rules" ||
+	(bracket === "[" && tokens.at(-1)?.text === "#");
 
 // What the grammar makes of a comment (its mark, the kind of a doc comment, its text) and of a string (two quotes and
 // its text).
@@ -109,7 +114,8 @@ export function lexRust(
 	const push = (end: number, text = source.slice(i, end)): void => {
 		const isOpener = text === "(" || text === "[" || text === "{";
 		const isCloser = text === ")" || text === "]" || text === "}";
-		if (isOpener && (macroDepth > 0 || followsBang(tokens))) macroDepth++;
+		if (isOpener && (macroDepth > 0 || opensTokenTree(tokens, text)))
+			macroDepth++;
 		countOne();
 		if (isCloser && macroDepth > 0) macroDepth--;
 		tokens.push({ start: i, end, text });

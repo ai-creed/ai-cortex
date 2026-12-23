@@ -410,6 +410,8 @@ describe("lexRust", () => {
 		["a call", "m!{0,'a',(1)} f()", 2 + 9 * 2 + 3],
 		["a call in a call", "a!(b![0], 1) f()", 2 + 9 * 2 + 3],
 		["a definition", "macro_rules! m { () => {} } f()", 3 + 7 * 2 + 3],
+		["an attribute", "#[m(0,'a',(1))] f()", 1 + 12 * 2 + 3],
+		["an inner attribute", "#![m(0,'a',(1))] f()", 2 + 12 * 2 + 3],
 	])(
 		"counts twice what stands in a macro, which takes the parser twice the memory: %s",
 		(_, source, tokens) => {

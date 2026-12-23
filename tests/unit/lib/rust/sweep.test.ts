@@ -688,6 +688,34 @@ it.each([
 	},
 );
 
+const TYPE_PAIR =
+	"#[cfg(windows)] use winapi::T as P; #[cfg(unix)] use a::S as P;";
+
+it.each([
+	[
+		"a repo function that a macro brings, renamed only outside",
+		"#[cfg(windows)] use winapi::create as parse; cfg_if! { if #[cfg(windows)] {} else { use a::parse; } } fn f() { parse() }",
+		["f", "::parse"],
+	],
+	[
+		"a tuple struct constructor",
+		`${TYPE_PAIR} fn f() { P(1); }`,
+		["f", "::S"],
+	],
+	["a struct literal", `${TYPE_PAIR} fn f() { P { x: 1 }; }`, ["f", "::S"]],
+	[
+		"a variant",
+		"#[cfg(windows)] use winapi::T as P; #[cfg(unix)] use a::E::V as P; fn f() { P(1); }",
+		["f", "::V"],
+	],
+])(
+	"names the repo item of a cfg pair or of a written name: %s",
+	async (_, snippet, row) => {
+		const source = `mod a { pub fn parse() {} pub struct S(pub u8); pub enum E { V(u8) } }\n${snippet}\n`;
+		expect(await unproved(source)).toEqual([row]);
+	},
+);
+
 it.each([
 	[
 		"a bare function named like a trait",
