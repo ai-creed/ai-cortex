@@ -8,11 +8,15 @@ import { lexRust } from "./rust/lexer.js";
 export type NameRow = { name: string; range: Range };
 
 const MOST_TEXT = 160;
+// In one class with `$`, V8 finds no letter outside the BMP in front of the end.
+const NAME_BEFORE = /(?:\p{ID_Continue}|\$)$/u;
 const NAME_GOES_ON = /^[\p{ID_Continue}$]/u;
 
 // `=>` is one token, so that its `>` closes no generic arguments.
 const C_LIKE =
 	/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|=>|[()<>=]|[^\s()<>="'`/]+|\//gu;
+const REGEX =
+	/\/(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\[\n])+\/[\p{ID_Continue}$]*/uy;
 const PYTHON =
 	/#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[()<>]|[^\s()<>"'#]+/gu;
 
@@ -40,7 +44,11 @@ export function callSiteText(
 	const line = source.slice(start, end < 0 ? source.length : end);
 	const found = line.slice(nameRange.column - 1, nameRange.endColumn);
 	if (found !== name && found !== `r#${name}`) return undefined;
-	if (NAME_GOES_ON.test(line.slice(nameRange.endColumn))) return undefined;
+	if (
+		NAME_BEFORE.test(line.slice(0, nameRange.column - 1)) ||
+		NAME_GOES_ON.test(line.slice(nameRange.endColumn))
+	)
+		return undefined;
 	const text = line.trim().slice(0, MOST_TEXT);
 	// A cut between the two units of a character would leave half of it.
 	return /[\uD800-\uDBFF]$/u.test(text) ? text.slice(0, -1) : text;
@@ -48,17 +56,80 @@ export function callSiteText(
 
 type Token = { text: string; start: number; end: number };
 
-/** The brackets of the code, and whatever else stands between them. Comments give no token. */
-function tokensOf(file: string, code: string): Token[] {
+const count = (text: string, part: string): number =>
+	text.split(part).length - 1;
+
+/** Whether the literal goes on behind the token, because it holds code with quotes of its own, or is a raw string. */
+function isCutOff({ text }: Token, before: string): boolean {
+	if (text.startsWith("`")) return count(text, "${") > count(text, "}");
+	if (!/^["']/u.test(text)) return false;
+	if (/(?:^|[^\p{ID_Continue}])(?:u8|[uUL])?R$/u.test(before)) return true;
+	return (
+		/(?:^|[^\p{ID_Continue}])(?:[fFtT][rR]?|[rR][fFtT])$/u.test(before) &&
+		count(text, "{") > count(text, "}")
+	);
+}
+
+const HAS_REGEX = /\.[cm]?[jt]sx?$/u;
+// Behind these a `/` divides. Behind a bracket it may do so, or open a regex.
+const OPERAND = /(?:(?:\p{ID_Continue}|[$"'`\]])!?|\)!|\+\+|--)$/u;
+const BRACKET = /[)}]$|^>$/u;
+const KEYWORD =
+	/(?:^|[^.\p{ID_Continue}$])(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|await|yield)$/u;
+
+/**
+ * The regex that opens at `at` behind the code `before`; undefined for a `/` that is none, and null when nothing tells
+ * which it is and it matters.
+ */
+function regexAt(
+	code: string,
+	at: number,
+	before: string,
+): string | null | undefined {
+	// The end of an element: `</a>`.
+	if (before === "<") return undefined;
+	if (OPERAND.test(before) && !KEYWORD.test(before)) return undefined;
+	REGEX.lastIndex = at;
+	const regex = REGEX.exec(code)?.[0];
+	if (!regex || !BRACKET.test(before)) return regex;
+	const isElementEnd = code[at + 1] === ">";
+	return !isElementEnd && /[()<>"'`]/u.test(regex) ? null : undefined;
+}
+
+/**
+ * The brackets of the code, and whatever else stands between them. Comments give no token. Undefined when it is not
+ * clear where a literal ends, because the brackets that seem to follow may be part of it.
+ */
+function tokensOf(file: string, code: string): Token[] | undefined {
 	if (isRust(file)) return lexRust(code);
-	const pattern = file.endsWith(".py") ? PYTHON : C_LIKE;
-	return [...code.matchAll(pattern)]
-		.filter(([text]) => !/^(?:\/[/*]|#)/u.test(text))
-		.map((m) => ({
-			text: m[0],
-			start: m.index,
-			end: m.index + m[0].length,
-		}));
+	const isPython = file.endsWith(".py");
+	const pattern = new RegExp(isPython ? PYTHON : C_LIKE);
+	const tokens: Token[] = [];
+	for (let m = pattern.exec(code); m; m = pattern.exec(code)) {
+		let [text] = m;
+		if (isPython ? text.startsWith("#") : /^\/[/*]/u.test(text)) continue;
+		const last = tokens.at(-1);
+		const before = last?.text ?? "";
+		if (text === "/" && HAS_REGEX.test(file)) {
+			// `f()!` is two tokens.
+			const isJoined = tokens.at(-2)?.end === last?.start;
+			const regex = regexAt(
+				code,
+				m.index,
+				before === "!" && isJoined ? tokens.at(-2)!.text + before : before,
+			);
+			if (regex === null) return undefined;
+			if (regex) {
+				text = regex;
+				pattern.lastIndex = m.index + text.length;
+			}
+		}
+		const token = { text, start: m.index, end: m.index + text.length };
+		if (isCutOff(token, last?.end === token.start ? before : ""))
+			return undefined;
+		tokens.push(token);
+	}
+	return tokens;
 }
 
 /** Index of the token that opens what `tokens[from]` closes. */
@@ -125,7 +196,7 @@ export function calledName(
 		}))
 		.filter(({ start, end }) => start >= 0 && end <= code.length);
 	const tokens = tokensOf(file, code);
-	const args = argumentsStart(tokens);
+	const args = tokens && argumentsStart(tokens);
 	if (args !== undefined) {
 		const before = inside.filter(({ end }) => end <= args).at(-1);
 		if (

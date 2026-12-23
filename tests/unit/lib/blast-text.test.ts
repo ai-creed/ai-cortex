@@ -32,6 +32,20 @@ describe("callSiteText", () => {
 			callSiteText('f("𝒳", g());\n', range(1, 1, 12), range(1, 9, 9), "g"),
 		).toBe('f("𝒳", g());'));
 
+	it.each([
+		["a longer name that ends in it", "x_save();", undefined],
+		["a name behind a dollar sign", " $save();", undefined],
+		["a letter outside the BMP in front", "𝒳save();", undefined],
+		["a longer name that starts with it", "  saved();", undefined],
+		["a method", " .save();", ".save();"],
+		["a path", "::save();", "::save();"],
+		["a negated call", " !save();", "!save();"],
+	])("shows a name only where it stands alone: %s", (_, line, text) =>
+		expect(
+			callSiteText(line, range(1, 1, line.length), range(1, 3, 6), "save"),
+		).toBe(text),
+	);
+
 	it("does not cut a character in two", () => {
 		const line = `f("${"a".repeat(156)}𝒳");`;
 		expect(
@@ -102,14 +116,43 @@ describe("calledName", () => {
 		expect(found("a.ts", 'x.save.call(\n"(")', ["save"], "save")).toBe(1));
 
 	it.each([
+		["in the arguments", "x.save(/\\)/,\n  y.save(/\\(/))"],
+		["in the outer call only", "x.save(/\\)\\)/,\nx.save(1))"],
+		["in the inner call only", "x.save(\ny.save(/\\(/))"],
+		["behind a word", "x.save(() => { return /\\)/ },\ny.save(typeof /\\(/))"],
+		["behind an operator", "x.save(a && !/\\)/.test(b),\ny.save(c || /\\(/))"],
+		["with a slash in a class", "x.save(/[/)]/,\ny.save(/[/(]/))"],
+		["with a quote", "x.save(/[')]/,\ny.save(/['(]/))"],
+		["beside a division", "x.save(a / b,\ny.save(c++ / d, /\\(\\)/))"],
+		["that starts with an angle", "x.save(/> \\)/,\ny.save(() => /> \\(/))"],
+		["beside elements", "x.save(<a></a>, /\\)/,\ny.save(<b c={1} />, /\\(/))"],
+		["behind a letter outside the BMP", "x.save(𝒳 / g(1),\ny.save(2 / 3))"],
+		["as a division", "x.save(n! / g(1),\ny.save(2 / 3))"],
+	])("reads a regex literal as one token: %s", (_, source) =>
+		expect(found("a.tsx", source, ["save", "save"], "save")).toBe(1),
+	);
+
+	it("reads no regex in a language that has none", () =>
+		expect(
+			found("a.cpp", "x.save((a) / g(1) / 2,\nx.save(3))", ["save", "save"], "save"),
+		).toBe(1));
+
+	it.each([
+		["a regex or a division", "a.ts", "x.save((a) /\\)/,\ny.save((b) /\\(/))"],
+		["C++ raw strings", "a.cpp", 'x.save(R"(")")",\ny.save(R"(")(")"))'],
+		["nested templates", "a.ts", "x.save(`${`)`}`,\ny.save(`${`(`}`))"],
+		["nested f-strings", "a.py", "x.save(f'{x[')']}',\ny.save(f'{x['(']}'))"],
+	])("takes no name where %s cancel each other out", (_, file, source) =>
+		expect(found(file, source, ["save", "save"], "save")).toBeUndefined(),
+	);
+
+	it.each([
 		["a C++ raw string", "a.cpp", 'x.save(R"(")",\nx.save(1))'],
 		["a nested template", "a.ts", "x.save(`${`)`}`,\nx.save(1))"],
-		["a regex", "a.ts", "x.save(/\\)\\)/,\nx.save(1))"],
 		["a nested f-string", "a.py", "x.save(f'{x[')']}',\nx.save(1))"],
 		["generic arguments", "a.rs", "x.save::<{ 1 > 2 }>(\nx.save(1))"],
 		["an inner C++ raw string", "a.cpp", 'x.save(\ny.save(R"("(()"))'],
 		["an inner nested template", "a.ts", "x.save(\ny.save(`${`(`}`))"],
-		["an inner regex", "a.ts", "x.save(\ny.save(/\\(/))"],
 		["an inner nested f-string", "a.py", "x.save(\ny.save(f'{x['(']}'))"],
 	])(
 		"takes no name where several are inside and %s hides the arguments",
