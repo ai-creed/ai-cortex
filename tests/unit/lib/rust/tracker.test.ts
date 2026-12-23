@@ -2073,6 +2073,212 @@ it.each([
 	},
 );
 
+const BIND = "macro_rules! bind { ($i:ident) => { let $i = Decoy; } }";
+
+it.each([
+	["with ..", "($i:ident ..) => { let $i = Decoy; }", "m!(s ..);", MISS],
+	[
+		"with an operator and an expression",
+		"($i:ident <= $e:expr) => { let $i = Decoy; }",
+		"m!(s <= 1);",
+		MISS,
+	],
+	[
+		"with a number",
+		"($i:ident + 1) => { let $i = Decoy; }",
+		"m!(s + 1);",
+		MISS,
+	],
+	["with a dot", "($i:ident . go) => { let $i = Decoy; }", "m!(s . go);", MISS],
+	["with ::", "($i:ident :: go) => { let $i = Decoy; }", "m!(s::go);", MISS],
+	[
+		"with ( behind it",
+		"($i:ident ()) => { let $i = Decoy; }",
+		"m!(s());",
+		MISS,
+	],
+	["alone", "($i:ident) => { let $i = Decoy; }", "m!(s);", MISS],
+	[
+		"in a tuple",
+		"(($i:ident) ..) => { let ($i, _) = d(); }",
+		"m!((s) ..);",
+		MISS,
+	],
+	["as a pattern", "($p:pat, ..) => { let $p = Decoy; }", "m!(s, ..);", MISS],
+	["behind mut", "($i:ident ..) => { let mut $i = Decoy; }", "m!(s ..);", MISS],
+	[
+		"in a list",
+		"($($i:ident ..),*) => { $(let $i = Decoy;)* }",
+		"m!(s .., t ..);",
+		MISS,
+	],
+	[
+		"in the list of a pattern",
+		"($($i:ident)+) => { let ($($i,)+) = d(); }",
+		"m!(t s);",
+		MISS,
+	],
+	[
+		"by its second rule",
+		"(1) => {}; ($i:ident ..) => { let $i = Decoy; }",
+		"m!(s ..);",
+		MISS,
+	],
+	[
+		"through tokens that it writes as they are",
+		"($($t:tt)*) => { $($t)* }",
+		"m!(let s = Decoy;);",
+		MISS,
+	],
+	[
+		"through tokens behind its own let",
+		"($($t:tt)*) => { let $($t)*; }",
+		"m!(s = Decoy);",
+		MISS,
+	],
+	[
+		"through a word that may be let",
+		"($k:ident $i:ident) => { $k $i = Decoy; }",
+		"m!(let s);",
+		MISS,
+	],
+	[
+		"through another macro of the repo",
+		"($i:ident ..) => { bind!($i); }",
+		"m!(s ..);",
+		MISS,
+	],
+	[
+		"through a macro that is not known",
+		"($i:ident ..) => { tokio::pin!($i); }",
+		"m!(s ..);",
+		MISS,
+	],
+	[
+		"through a macro that a metavariable names",
+		"($m:ident $i:ident ..) => { $m!($i); }",
+		"m!(bind s ..);",
+		MISS,
+	],
+	[
+		"through itself",
+		"(@go $i:ident) => { let $i = Decoy; }; ($i:ident ..) => { m!(@go $i); }",
+		"m!(s ..);",
+		MISS,
+	],
+	[
+		"through a let that it gives to another macro",
+		"($i:ident ..) => { pass!(let $i = Decoy;); }",
+		"m!(s ..);",
+		MISS,
+	],
+	[
+		"in a block of its own",
+		"($i:ident ..) => {{ let $i = Decoy; $i.hit() }}",
+		"m!(s ..);",
+		HIT,
+	],
+	[
+		"in a block of its own, alone",
+		"($i:ident) => {{ let $i = Decoy; $i.hit() }}",
+		"m!(s);",
+		HIT,
+	],
+	["nothing, an expression", "($e:expr) => { drop($e) }", "m!(s);", HIT],
+	["nothing, a receiver", "($i:ident) => { $i.go(1) }", "m!(s);", HIT],
+	["nothing, a value", "($i:ident) => { let _x = $i; }", "m!(s);", HIT],
+	["nothing, a type", "($t:ty) => { let _x: $t; }", "m!(s);", HIT],
+	["nothing, if let", "($p:pat) => { if let $p = d() {} }", "m!(s);", HIT],
+	["nothing, a loop", "($i:ident) => { for $i in d() {} }", "m!(s);", HIT],
+	[
+		"nothing, a log line",
+		'($i:ident) => { println!("{}", $i); }',
+		"m!(s);",
+		HIT,
+	],
+	["nothing, tracing", "($i:ident) => { tracing::info!($i); }", "m!(s);", HIT],
+	[
+		"nothing, a macro in an expression",
+		"($i:ident) => { let _x = other!($i); }",
+		"m!(s);",
+		HIT,
+	],
+	[
+		"nothing, another macro of the repo that binds nothing",
+		"($i:ident) => { shown!($i); }",
+		"m!(s);",
+		HIT,
+	],
+	["nothing, itself", "() => {}; ($e:expr) => { m!($e); }", "m!(s);", HIT],
+])(
+	"hides what a macro of the repo binds: %s",
+	async (_n, rules, body, want) => {
+		const items = `${PRELUDE}
+macro_rules! m { ${rules} }
+macro_rules! pass { ($($t:tt)*) => { $($t)* } }
+macro_rules! shown { ($i:ident) => { drop(&$i) } }
+${BIND}`;
+		const rows = await probe(items, "s: Store", `${body} s.hit();`, "hit");
+		expect(rows.at(-1)).toBe(want);
+	},
+);
+
+const ONLY_READS = "macro_rules! m { ($e:expr) => { drop($e) } }";
+
+it.each([
+	["the path of another crate", ONLY_READS, "dep::m!(s);", MISS],
+	["a use line of another crate", `use dep::m;\n${ONLY_READS}`, "m!(s);", MISS],
+	[
+		"an alias of a macro that binds",
+		`${ONLY_READS}\n${BIND}\nmod n { use bind as m; }`,
+		"m!(s);",
+		MISS,
+	],
+	[
+		"a macro in a macro",
+		`${ONLY_READS}\nmacro_rules! mk { () => { macro_rules! m { ($i:ident) => { let $i = Decoy; } } } }`,
+		"m!(s);",
+		MISS,
+	],
+	["the path of the crate", ONLY_READS, "crate::m!(s);", HIT],
+	[
+		"a use line of the crate",
+		`#[macro_export]\n${ONLY_READS}\nuse crate::m;`,
+		"m!(s);",
+		HIT,
+	],
+	["a macro of the body", "", `${ONLY_READS} m!(s);`, HIT],
+	["a macro of the body that binds", "", `${BIND} bind!(s);`, MISS],
+	["a macro that cannot be read", "macro_rules! m { broken }", "m!(s);", MISS],
+])(
+	"takes the macro that is meant for one that binds: %s",
+	async (_n, items, body, want) => {
+		const code = `${items}\n${PRELUDE}`;
+		const rows = await probe(code, "s: Store", `${body} s.hit();`, "hit");
+		expect(rows.at(-1)).toBe(want);
+	},
+);
+
+it.each([
+	["a function", "mk!(free);", "::free"],
+	["a function of an unknown macro", "stmts! { fn free() {} }", "::free"],
+	["a use line of an unknown macro", "stmts! { use tools::free; }", "::free"],
+	["a list of a use line", "stmts! { use tools::{free, other}; }", "::free"],
+	["an uppercase name", "bind!(Run);", "::Run"],
+	["a call", "stmts! { free(); }", "src/lib.rs::free"],
+])("hides a function behind a macro that brings %s", async (_n, body, want) => {
+	const items = `
+pub fn free() {}
+#[allow(non_snake_case)]
+pub fn Run() {}
+mod tools { pub fn free() {} }
+macro_rules! mk { ($n:ident) => { fn $n() {} } }
+${BIND}`;
+	const name = want.replace(/^.*::/u, "");
+	const rows = await probe(items, "", `${body} ${name}();`, name);
+	expect(rows.at(-1)).toBe(want);
+});
+
 it.each([
 	["of std", "use std::vec::Vec;", "none"],
 	["of the repo", "use crate::own::Vec;", "::new"],

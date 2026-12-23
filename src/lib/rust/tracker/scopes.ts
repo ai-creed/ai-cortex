@@ -17,7 +17,8 @@ import {
 } from "../modules.js";
 import { type Names, type Ty, typeOf } from "../types.js";
 import { repoNamesOf } from "../values.js";
-import { boundIn, isLogging } from "./macro-bindings.js";
+import { boundIn, isLogging, namesIn } from "./macro-bindings.js";
+import { macroEffect } from "./macro-rules.js";
 import type { Context, Frame, Generics, Walk } from "./state.js";
 import { join, thaw, UNKNOWN } from "./types.js";
 
@@ -436,9 +437,13 @@ export function hideByMacro(
 	const called = node.childForFieldName("macro");
 	const path = called && segmentsOf(walk, called);
 	if (!tree || (path && isLogging(walk.graph, path))) return;
-	for (const name of boundIn(textOf(walk, tree))) {
-		// A constant or a unit struct in a pattern binds nothing.
-		if (/^_*[A-Z]/u.test(name)) continue;
+	const effect = path
+		? macroEffect(walk.graph, scopeOf(walk, frame, context), path)
+		: "written";
+	if (effect === "none") return;
+	const text = textOf(walk, tree);
+	for (const name of effect === "any" ? namesIn(text) : boundIn(text)) {
+		if (isConstant(walk, name, frame, context)) continue;
 		const { before, isKnown } = meaning(walk, name, frame, context);
 		if (before?.k === "variable") frame.vars.set(name, UNKNOWN);
 		else if (isKnown) frame.vars.set(name, MAYBE_VARIABLE);

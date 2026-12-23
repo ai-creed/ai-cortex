@@ -1,5 +1,5 @@
 import { attributesOf } from "../declarations.js";
-import { isIdentifier, lexRust } from "../lexer.js";
+import { isIdentifier, KEYWORDS, lexRust } from "../lexer.js";
 import type { ModuleGraph } from "../module-graph.js";
 import { words } from "../std-table.js";
 
@@ -18,7 +18,7 @@ const OPERATORS = words("+ - * / % ^ & | < > = !");
 const ENDS_OPERAND = words(`) ] } ? ${LITERAL}`);
 const STARTS_OPERAND = words(`( [ { .. ..= ${LITERAL}`);
 
-const LOGGING = words(
+export const LOGGING = words(
 	"trace debug info warn error log event span trace_span debug_span info_span warn_span error_span",
 );
 
@@ -69,7 +69,9 @@ export function isLogging(graph: ModuleGraph, path: string[]): boolean {
 	return !known.own.has(name) && (written || !known.taken.has(name));
 }
 
-const isWord = (text = ""): boolean => /^(?:r#)?[_\p{XID_Start}]/u.test(text);
+export const isWord = (text = ""): boolean =>
+	/^(?:r#)?[_\p{XID_Start}]/u.test(text);
+export const plain = (word: string): string => word.replace(/^r#/u, "");
 const isNumber = (text = ""): boolean => /^\d/u.test(text);
 
 function textsOf(source: string): string[] {
@@ -124,14 +126,21 @@ function canBeOperand(texts: string[], i: number): boolean {
  * The names that a macro may bind when it is a statement with the arguments `source`, brackets included. Hygiene keeps
  * every name that is not written there. Of those that are, a name may be bound where a pattern can stand, and where no
  * operand of an expression can stand, as in `y as x`, `in x`, `<x>`, `#x` or `with x`: there the syntax is the macro's
- * own. A receiver, a field, a callee and a part of a path are neither.
+ * own. A receiver, a field, a callee and a part of a path are neither, except in an `fn` item or a `use` line.
  */
 export function boundIn(source: string): Set<string> {
 	const texts = textsOf(source);
 	const names = new Set<string>();
+	let isInUse = false;
 	texts.forEach((text, i) => {
 		const [before, after] = [texts[i - 1], texts[i + 1]];
+		if (text === "use") isInUse = true;
+		if (text === ";") isInUse = false;
 		if (!isWord(text) || text === "self") return;
+		if (isInUse || before === "fn") {
+			names.add(plain(text));
+			return;
+		}
 		if ([".", "::"].includes(before) || [".", "(", "::"].includes(after))
 			return;
 		const isPattern =
@@ -139,8 +148,15 @@ export function boundIn(source: string): Set<string> {
 			(AFTER_PATTERN.has(after) && !(after === "=" && texts[i + 2] === "=")) ||
 			(SEPARATORS.has(before) && SEPARATORS.has(after)) ||
 			(after === "<" && texts[i + 2] === "-");
-		if (isPattern || !canBeOperand(texts, i))
-			names.add(text.replace(/^r#/u, ""));
+		if (isPattern || !canBeOperand(texts, i)) names.add(plain(text));
 	});
 	return names;
 }
+
+/** Every name that is written in the arguments `source` of a macro. */
+export const namesIn = (source: string): Set<string> =>
+	new Set(
+		textsOf(source)
+			.filter((text) => isWord(text) && !KEYWORDS.has(text))
+			.map(plain),
+	);
