@@ -163,8 +163,40 @@ describe("MCP blast_radius on Rust", () => {
 			/tiers[^.]*for Rust they are proved/u,
 			/callersViaTrait[^.]*may run this implementation/u,
 			/[Cc]heck each unproved entry before relying on it/u,
-			/partial[^.]*may not be indexed/u,
+			/only functions, methods and constructors are covered/u,
+			/listed nowhere[^.]*in the repo[^.]*\.into\(\)/u,
+			/outside Rust[^.]*module scope/u,
+			/Rust target[^.]*partial[^.]*may not be indexed/u,
 		])
 			expect(description).toMatch(statement);
 	});
+
+	it.each([
+		["a Rust", "src/lib.rs"],
+		["a TypeScript", "src/b.ts"],
+	])(
+		"returns the whole answer as structured content for %s target",
+		async (_, file) => {
+			fs.writeFileSync(
+				path.join(repo, "Cargo.toml"),
+				'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+			);
+			fs.writeFileSync(
+				path.join(repo, "src/lib.rs"),
+				"pub fn bar() {}\npub fn foo() { bar() }\n",
+			);
+			git("add", "-A");
+			git("commit", "-m", "rust");
+			const client = await makeClient();
+			const res = (await callBlast(client, { file })) as Awaited<
+				ReturnType<typeof callBlast>
+			> & { structuredContent: unknown };
+			const text = JSON.parse(res.content[0]!.text) as object;
+			expect(res.structuredContent).toEqual({
+				...text,
+				cacheStatus: "reindexed",
+			});
+			expect(text).toMatchObject({ totalAffected: 1 });
+		},
+	);
 });

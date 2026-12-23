@@ -750,16 +750,19 @@ export function createServer(): McpServer {
 
 	server.tool(
 		"blast_radius",
-		"List the callers of a function before you change it, to judge risk and plan tests. " +
+		"List the callers of a function before you change it, to judge risk and plan tests; " +
+			"only functions, methods and constructors are covered. " +
 			"For class methods, use Class.method (e.g. 'Ranker.score').\n" +
 			"- tiers: direct and transitive callers by hop, with export visibility; for Rust they are proved.\n" +
 			"- callersViaTrait (Rust): these call a trait's method, so they may run this implementation.\n" +
 			"- unprovedCallers: call sites that could reach the target. At most 20 are listed, total counts all. " +
 			"Check each unproved entry before relying on it.\n" +
-			"- implementations (Rust): the methods behind a trait's method.\n" +
-			"- externalTraits (Rust): traits from outside the repo, whose code may call the target unseen.\n" +
-			"confidence is 'full' when none of this is left open. Empty lists with 'partial' can mean " +
-			"that the target may not be indexed.",
+			"- implementations (Rust): the known methods behind a trait's method.\n" +
+			"- externalTraits (Rust): traits from outside the repo. Calls through them are listed nowhere, " +
+			"those in the repo included (.into(), ?, .to_string(), ==, for).\n" +
+			"confidence is 'full' when none of this is left open; outside Rust it also leaves out calls at " +
+			"module scope, so a mistyped name gives empty lists and 'full'. For a Rust target, empty lists " +
+			"with 'partial' can mean that the target may not be indexed.",
 		{
 			qualifiedName: z.string().min(1),
 			file: z.string().min(1),
@@ -788,7 +791,8 @@ export function createServer(): McpServer {
 					content: [
 						{ type: "text" as const, text: JSON.stringify(result, null, 2) },
 					],
-					structuredContent: { cacheStatus },
+					// Some clients show only this, so it holds the whole answer.
+					structuredContent: { ...result, cacheStatus },
 				};
 			},
 		),
