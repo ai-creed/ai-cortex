@@ -2419,6 +2419,121 @@ it("names the variant as the caller in its discriminant", async () => {
 	]);
 });
 
+const IN_TYPES = `
+pub const fn n() -> usize { 1 }
+pub struct K<const N: usize>;
+impl<const N: usize> K<N> { pub fn new() -> Self { K } pub fn get<const M: usize>(&self) {} }
+pub mod m { pub const fn n() -> usize { 2 } }
+`;
+
+it.each<[string, string, (string | null)[]]>([
+	["a tuple field", "pub struct A(pub [u8; n()]);", ["A"]],
+	["a named field", "pub struct A { pub f: [u8; n()] }", ["A.f"]],
+	["a field of a union", "pub union A { pub f: [u8; n()] }", ["A.f"]],
+	["a variant", "pub enum E { V([u8; n()]), W }", ["E.V"]],
+	["a type alias", "pub type A = [u8; n()];", ["A"]],
+	["a const argument", "pub type A = K<{ n() }>;", ["A"]],
+	["a default", "pub struct A<const M: usize = { n() }>;", ["A"]],
+	["a parameter", "pub fn f(x: [u8; n()]) {}", ["f"]],
+	["a result", "pub fn f() -> [u8; n()] { todo!() }", ["f"]],
+	["a bound", "pub fn f<T>() where T: Into<[u8; n()]> {}", ["f"]],
+	["a reference", "pub fn f(x: &mut [K<{ n() }>]) {}", ["f"]],
+	["an array in an array", "pub fn f(x: [[u8; n()]; n()]) {}", ["f", "f"]],
+	["a function type", "pub type A = fn([u8; n()]) -> [u8; n()];", ["A", "A"]],
+	["a const", "pub const C: [u8; n()] = [0; n()];", ["C", "C"]],
+	["a static", "pub static C: [u8; n()] = [0; 1];", ["C"]],
+	["a trait", "pub trait T: Into<[u8; n()]> {}", ["T"]],
+	["a method of a trait", "pub trait T { fn d(x: [u8; n()]); }", ["T.d"]],
+	["a const of a trait", "pub trait T { const C: [u8; n()]; }", ["T.C"]],
+	["an impl", "impl K<{ n() }> { fn o() {} }", [null]],
+	["a trait of an impl", "impl From<[u8; n()]> for K<3> {}", [null]],
+	["a method", "impl K<3> { fn o(x: [u8; n()]) {} }", ["K.o"]],
+	["a foreign function", 'extern "C" { fn e(x: [u8; n()]); }', ["e"]],
+	["a let", "pub fn f() { let x: [u8; n()] = todo!(); }", ["f"]],
+	["a cast", "pub fn f() { x as [u8; n()]; }", ["f"]],
+	[
+		"a closure",
+		"pub fn f() { |x: [u8; n()]| -> [u8; n()] { x }; }",
+		["f", "f"],
+	],
+	["a turbofish", "pub fn f() { g::<{ n() }>(); }", ["f"]],
+	["a turbofish of a type", "pub fn f() { K::<{ n() }>::new(); }", ["f"]],
+	[
+		"a turbofish of a method",
+		"pub fn f(k: K<1>) { k.get::<{ n() }>(); }",
+		["f"],
+	],
+	["a turbofish of a value", "pub fn f() { take(g::<{ n() }>); }", ["f"]],
+	["a type in front of a path", "pub fn f() { <[u8; n()]>::new(); }", ["f"]],
+	["a struct literal", "pub fn f() { K::<{ n() }> {}; }", ["f"]],
+	["a struct in a body", "pub fn f() { struct A([u8; n()]); }", ["f"]],
+	[
+		"an impl in a body",
+		"pub fn f() { struct A; impl From<[u8; n()]> for A {} }",
+		["f"],
+	],
+	["a module", "pub mod q { use super::n; pub type A = [u8; n()]; }", ["q.A"]],
+])("links a call in the type of %s", async (_n, source, callers) => {
+	const a = await analyze({ "src/lib.rs": IN_TYPES + source });
+	const rows = [
+		...a.calls.map((c) => [c.from.replace("src/lib.rs::", ""), c.to]),
+		...a.moduleCalls!.map((c) => [null, c.to]),
+	].filter(([, to]) => /::(?:.*\.)?n$/u.test(to!));
+	expect(rows).toEqual(callers.map((from) => [from, "src/lib.rs::n"]));
+	expect(
+		a.refs!.filter((r) => r.kind === "call" && r.name === "n").map((r) => r.to),
+	).toEqual(callers.map(() => "src/lib.rs::n"));
+});
+
+it.each([
+	["another function", "use m::n as k; type A = [u8; k()];", "A", "k", ["m.n"]],
+	[
+		"two functions",
+		"#[cfg(x)] use m::n as k; #[cfg(not(x))] use n as k; type A = [u8; k()];",
+		"A",
+		"k",
+		["::n"],
+	],
+	[
+		"a function of the body",
+		"fn f() { const fn n() -> usize { 3 } let x: [u8; n()] = y; }",
+		"f",
+		"n",
+		["none"],
+	],
+	[
+		"no variable of the body",
+		"fn f(n: u8) { let x: [u8; n()] = y; }",
+		"f",
+		"n",
+		["n"],
+	],
+	["a macro", "type A = [u8; custom!(n())];", "A", "n", ["::n"]],
+	[
+		"code that does not parse",
+		"fn f(x: [u8; n()]) { let y = ; }",
+		"f",
+		"n",
+		["::n"],
+	],
+])(
+	"takes a call in a type for %s",
+	async (_n, source, caller, name, expected) => {
+		const found = await rowsTo(IN_TYPES + source, caller, name);
+		expect(found.map((to) => to.replace("src/lib.rs::", ""))).toEqual(expected);
+	},
+);
+
+it("reads each type once", async () => {
+	const a = await analyze({
+		"src/lib.rs": `${IN_TYPES}
+pub fn f(x: [u8; n()]) -> K<{ n() }> { let y: [K<{ n() }>; n()] = |z: [u8; n()]| z as [u8; n()]; }`,
+	});
+	const sites = a.calls.map((c) => `${c.site!.line}:${c.site!.column}`);
+	expect(sites).toHaveLength(6);
+	expect(new Set(sites).size).toBe(6);
+});
+
 it("gives no row for a call without a name", async () => {
 	const a = await analyze({
 		"src/lib.rs": "pub struct S;\nimpl S { fn f(&self) { self.(); } }",

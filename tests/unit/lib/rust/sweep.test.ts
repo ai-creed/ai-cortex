@@ -281,7 +281,7 @@ fn parse(_: u8) {}
 fn size() -> usize { 0 }
 macro_rules! k { (enum $n:ident) => { parse(1) }; }
 custom!(enum, { parse(1) });
-enum E<const N: usize = { size() }> where [(); N]: Sized { parse(u8) }
+enum E<const N: usize = { custom!(size()) }> where [(); N]: Sized { parse(u8) }
 `;
 	expect(await unproved(source)).toEqual([
 		["k", "::parse"],

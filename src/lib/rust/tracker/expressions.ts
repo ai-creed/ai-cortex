@@ -28,6 +28,7 @@ import {
 	writtenBy,
 } from "./scopes.js";
 import type { Context, Frame, Walk } from "./state.js";
+import { valuesInTypes } from "./type-values.js";
 import {
 	argOf,
 	awaited,
@@ -156,6 +157,7 @@ function combine(
 			};
 		case "type_cast_expression": {
 			const type = node.childForFieldName("type");
+			valuesInTypes(walk, type, frame, context);
 			return type ? written(walk, type, frame, context) : UNKNOWN;
 		}
 		case "binary_expression": {
@@ -298,8 +300,10 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 	const each = (nodes: Node[]): Ty[] =>
 		nodes.map((child) => expression(walk, child, frame, context));
 	switch (node.type) {
-		case "identifier":
 		case "scoped_identifier":
+			valuesInTypes(walk, node, frame, context);
+		// falls through
+		case "identifier":
 			passedByName(walk, node, frame, context);
 			return pathValue(walk, node, frame, context);
 		case "self": {
@@ -416,6 +420,7 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			condition(walk, node, frame, context);
 			return BOOL;
 		case "generic_function":
+			valuesInTypes(walk, node, frame, context);
 			passedByName(walk, node, frame, context);
 			return UNKNOWN;
 		case "macro_invocation":
@@ -452,6 +457,7 @@ export function closure(
 			parameter.type === "parameter"
 				? parameter.childForFieldName("pattern")
 				: parameter;
+		valuesInTypes(walk, annotation, frame, context);
 		// A written signature gives the parameter exactly; a std method's table says less.
 		const exact = expected[i] ?? UNKNOWN;
 		const type = annotation
@@ -465,6 +471,7 @@ export function closure(
 	const body = node.childForFieldName("body");
 	const inner = settled(expression(walk, body, local, context));
 	const annotation = node.childForFieldName("return_type");
+	valuesInTypes(walk, annotation, frame, context);
 	let result = annotation
 		? written(walk, annotation, frame, context)
 		: body && /\breturn\b/u.test(textOf(walk, body))
@@ -552,6 +559,7 @@ function letStatement(
 ): Ty {
 	const valueNode = node.childForFieldName("value");
 	const annotation = node.childForFieldName("type");
+	valuesInTypes(walk, annotation, frame, context);
 	const declared = annotation
 		? written(walk, annotation, frame, context)
 		: UNKNOWN;
@@ -637,12 +645,11 @@ export function block(
 			case "const_item":
 			case "static_item":
 			case "foreign_mod_item":
-				walk.bodyItem(walk, statement, frame, context);
-				continue;
 			case "struct_item":
 			case "enum_item":
 			case "union_item":
 			case "type_item":
+				walk.bodyItem(walk, statement, frame, context);
 				continue;
 			default:
 				type = expression(walk, statement, frame, context);

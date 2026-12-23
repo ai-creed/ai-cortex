@@ -45,6 +45,7 @@ import {
 } from "./scopes.js";
 import type { Context, Frame, Walk } from "./state.js";
 import { functionResult, parametersOfAll } from "./signatures.js";
+import { valuesInTypes } from "./type-values.js";
 import {
 	argOf,
 	behind,
@@ -124,6 +125,7 @@ export function structLiteral(
 	context: Context,
 ): Ty {
 	const path = node.childForFieldName("name");
+	valuesInTypes(walk, path, frame, context);
 	const constructor = path && constructorOf(walk, path, "type", frame, context);
 	for (const field of childrenOf(node.childForFieldName("body"))) {
 		const value =
@@ -782,6 +784,9 @@ export function call(
 		turbofish = callee.childForFieldName("type_arguments");
 		callee = callee.childForFieldName("function");
 	}
+	valuesInTypes(walk, turbofish, frame, context);
+	if (callee?.type === "scoped_identifier")
+		valuesInTypes(walk, callee, frame, context);
 	if (
 		callee?.type === "field_expression" &&
 		callee.childForFieldName("field")?.type === "field_identifier"

@@ -29,6 +29,11 @@ import {
 	written,
 } from "./scopes.js";
 import type { Context, Frame, Walk } from "./state.js";
+import {
+	hasCodeInHeader,
+	valuesInHeader,
+	valuesInTypes,
+} from "./type-values.js";
 import { UNKNOWN } from "./types.js";
 
 /**
@@ -190,7 +195,7 @@ function fn(
 	merged: readonly string[] = [],
 ): void {
 	const body = node.childForFieldName("body");
-	if (!body) return;
+	if (!body && !hasCodeInHeader(walk, node)) return;
 	const held = { ...context, conditions: conditionsIn(walk, node, context) };
 	const frame = itemFrame(walk, node, around, held);
 	const inner = {
@@ -198,6 +203,8 @@ function fn(
 		asked: askedBy(walk, node, frame, held, merged),
 		poisoned: held.poisoned || node.hasError,
 	};
+	valuesInHeader(walk, node, frame, inner);
+	if (!body) return;
 	for (const { node: parameter, gated } of entriesOf(
 		node.childForFieldName("parameters"),
 		walk.file.source,
@@ -226,7 +233,46 @@ function fn(
 	block(walk, body, frame, inner);
 }
 
-/** The functions and constants of an `impl` or trait. */
+/** A struct, an enum, a union or a type alias, whose code is all inside of types and variants. */
+function typeItem(
+	walk: Walk,
+	node: Node,
+	around: Frame,
+	context: Context,
+): void {
+	if (!hasCodeInHeader(walk, node)) return;
+	const inner = { ...context, poisoned: context.poisoned || node.hasError };
+	valuesInTypes(walk, node, itemFrame(walk, node, around, inner), inner);
+}
+
+/** The type and the value of a constant. */
+function constant(
+	walk: Walk,
+	node: Node,
+	frame: Frame,
+	context: Context,
+): void {
+	valuesInHeader(walk, node, frame, context);
+	expression(walk, node.childForFieldName("value"), frame, context);
+}
+
+/** What an `extern` block declares. */
+function foreign(
+	walk: Walk,
+	node: Node,
+	frame: Frame,
+	context: Context,
+	callerOf: (member: Node) => Decl | null,
+): void {
+	for (const member of childrenOf(node.childForFieldName("body"))) {
+		const inner = { ...context, from: callerOf(member) };
+		if (member.type === "function_signature_item")
+			fn(walk, member, frame, inner);
+		else valuesInHeader(walk, member, frame, inner);
+	}
+}
+
+/** The functions, constants and types of an `impl` or trait. */
 function members(
 	walk: Walk,
 	node: Node,
@@ -266,9 +312,12 @@ function members(
 		frame = itemFrame(walk, node, around, { ...context, self });
 	}
 	const asked = askedBy(walk, node, frame, context);
+	valuesInHeader(walk, node, frame, { ...context, self, traits, asked });
 	for (const member of childrenOf(node.childForFieldName("body"))) {
 		const inner = { ...context, self, traits, asked, from: callerOf(member) };
-		if (member.type === "function_item") {
+		if (member.type === "function_signature_item")
+			fn(walk, member, frame, inner);
+		else if (member.type === "function_item") {
 			const merged = boundByMember(walk, node, member);
 			if (merged.length === 0) {
 				fn(walk, member, frame, inner);
@@ -283,8 +332,10 @@ function members(
 						? written(walk, type, own, { ...context, self: UNKNOWN })
 						: self;
 			fn(walk, member, own, inner, merged);
-		} else if (member.type === "const_item")
-			expression(walk, member.childForFieldName("value"), frame, {
+		} else if (
+			["const_item", "associated_type", "type_item"].includes(member.type)
+		)
+			constant(walk, member, frame, {
 				...inner,
 				conditions: conditionsIn(walk, member, inner),
 			});
@@ -309,14 +360,16 @@ export function bodyItem(
 			return;
 		case "const_item":
 		case "static_item":
-			expression(
-				walk,
-				node.childForFieldName("value"),
-				newFrame(frame, NO_GENERICS),
-				own,
-			);
+			constant(walk, node, newFrame(frame, NO_GENERICS), own);
+			return;
+		case "struct_item":
+		case "enum_item":
+		case "union_item":
+		case "type_item":
+			typeItem(walk, node, frame, own);
 			return;
 		case "foreign_mod_item":
+			foreign(walk, node, frame, own, () => context.from);
 			return;
 		case "mod_item": {
 			// Module paths do not reach into a module of a body.
@@ -348,30 +401,28 @@ export function items(
 			poisoned: false,
 		};
 		const frame = newFrame(null);
+		const callerOf = (member: Node): Decl | null =>
+			walk.decls.get(member.startIndex) ?? null;
 		switch (node.type) {
 			case "function_item":
 				fn(walk, node, frame, context);
 				break;
 			case "const_item":
 			case "static_item":
-				expression(walk, node.childForFieldName("value"), frame, context);
+				constant(walk, node, frame, context);
 				break;
 			case "impl_item":
 			case "trait_item":
-				members(
-					walk,
-					node,
-					frame,
-					context,
-					(member) => walk.decls.get(member.startIndex) ?? null,
-				);
+				members(walk, node, frame, context, callerOf);
 				break;
+			case "struct_item":
 			case "enum_item":
-				for (const variant of childrenOf(node.childForFieldName("body")))
-					expression(walk, variant.childForFieldName("value"), frame, {
-						...context,
-						from: walk.decls.get(variant.startIndex) ?? context.from,
-					});
+			case "union_item":
+			case "type_item":
+				typeItem(walk, node, frame, context);
+				break;
+			case "foreign_mod_item":
+				foreign(walk, node, frame, context, callerOf);
 				break;
 			case "mod_item": {
 				const name = node.childForFieldName("name");
