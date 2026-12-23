@@ -308,7 +308,8 @@ in `tiers` is proved. Other languages step between keys, as today.
   has one. Say `entry` calls the inherent `X.save`, and only the trait's `X.save`
   calls `helper`. Then `X.save` is a caller of `helper`, and `entry` is not.
 - Above the target, a call with `to_def = 0` is not followed. It goes to
-  `unprovedCallers`.
+  `unprovedCallers`. That includes a call on a trait's method that the walk meets
+  above the target. From the target itself both kinds are followed.
 - A call with `trait_dispatch = 1` is a proved caller only when the trait's method
   is the target. Above the target the walk has reached the trait's default body,
   which such a call may not run, so it goes to `callersViaTrait` **(my call)**.
@@ -328,7 +329,8 @@ the target.
     links to the trait method it implements with `trait_dispatch = 1`, or is a
     `::name` row that matches the target as above;
   - `"shared name"`, Rust only: a call with `to_def = 0` to the key of a definition
-    that the walk reached above the target, within `maxHops`.
+    that the walk reached above the target, within `maxHops`, or, with
+    `trait_dispatch = 1`, to the trait's method which that definition implements.
 - An entry with no symbol around it has no `qualifiedName`.
 - At most 20 entries are returned. `total` is the full count and always equals
   `unresolvedEdges`, which for Rust therefore also counts the last three reasons.

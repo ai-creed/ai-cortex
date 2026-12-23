@@ -68,7 +68,7 @@ export type BlastExtra = Pick<
 	"symbols" | "refs" | "imports" | "traitImpls" | "moduleCalls"
 > & { worktreePath?: string };
 
-const NOTHING_SHARED = { keys: [], calls: [] };
+const NOTHING_SHARED = { keys: [], calls: [], isUnclear: () => false };
 
 export type BlastTier = {
 	hop: number;

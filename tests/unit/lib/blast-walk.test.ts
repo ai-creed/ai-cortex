@@ -323,6 +323,82 @@ it("goes through a trait method's calls once a hop, however many implement it", 
 	expect(reads).toBe(30);
 });
 
+describe("a trait call whose definition is not known", () => {
+	const unsure = linked("run", "Storage.save", {
+		toDef: 0,
+		traitDispatch: true,
+	});
+	const known = linked("knows", "Storage.save", {
+		toDef: 1,
+		traitDispatch: true,
+	});
+	const walk = (
+		target: string,
+		calls: LinkedCall[],
+		impls: TraitImplRow[] = SAVE,
+		maxHops = 5,
+	) => {
+		const found = walkRustCallers(
+			key(target),
+			{
+				...source(calls),
+				traitImplsOf: (method) => impls.filter((r) => r.methodKey === method),
+			},
+			maxHops,
+		);
+		const names = (reached: { key: string; hop: number }[]) =>
+			reached.map((r) => `${r.hop} ${r.key.slice(6)}`);
+		return {
+			proved: names(found.proved),
+			via: names(found.viaTrait),
+			shared: found.sharedName,
+		};
+	};
+	const calls = [
+		linked("Disk.save", "helper"),
+		linked("Mem.save", "helper"),
+		unsure,
+		known,
+		linked("top", "run"),
+	];
+
+	it("ends the walk above the target, as one shared name", () => {
+		const impls = [...SAVE, impl("Mem.save", "Storage.save")];
+		expect(walk("helper", calls, impls)).toEqual({
+			proved: ["1 Disk.save", "1 Mem.save"],
+			via: ["2 knows"],
+			shared: [unsure],
+		});
+		expect(walk("helper", calls, impls, 1).shared).toEqual([]);
+	});
+
+	it("is followed from the target, and is then no shared name", () => {
+		const above = [
+			...calls,
+			linked("Mem.save", "Disk.save"),
+			linked("Storage.save", "Disk.save", { fromDef: 1 }),
+		];
+		for (const all of [calls, above]) {
+			const impls = [...SAVE, impl("Mem.save", "Storage.save")];
+			const found = walk("Disk.save", all, impls);
+			expect(found.via).toEqual(["1 run", "1 knows", "2 top"]);
+			expect(found.shared).toEqual([]);
+		}
+	});
+
+	it("is a proved caller of the trait's method, and no shared name above it", () => {
+		const own = [...calls, linked("Disk.save", "Storage.save")];
+		const found = walk("Storage.save", own);
+		expect(found.proved).toEqual(["1 run", "1 knows", "1 Disk.save", "2 top"]);
+		expect(found.shared).toEqual([]);
+	});
+
+	it("is one shared name when the trait's method is reached as well", () => {
+		const both = [...calls, linked("Storage.save", "helper", { fromDef: 1 })];
+		expect(walk("helper", both).shared).toEqual([unsure]);
+	});
+});
+
 it("without extra data keeps today's fields and counts kept-out calls", () => {
 	const r = queryBlastRadius(
 		{ file: W, qualifiedName: "helper_default" },

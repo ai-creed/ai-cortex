@@ -8,7 +8,7 @@ import {
 	reader,
 } from "./blast-text.js";
 import { grouped, isRust, rowRange, splitKey } from "./blast-common.js";
-import type { LinkedCall } from "./blast-walk.js";
+import type { LinkedCall, SharedNames } from "./blast-walk.js";
 import type { CallEdge, Range } from "./models.js";
 import { importPathsOf } from "./symbol-resolver.js";
 
@@ -98,11 +98,14 @@ function entryOf(
 	};
 }
 
+/** The calls at which the walk ended for want of a definition, and what tells them at module scope. */
+export type Shared = SharedNames & { calls: readonly LinkedCall[] };
+
 /** Those of the calls and names of an index that could reach the target but are not proved to. */
 function sitesOf(
 	target: { qualifiedName: string; file: string },
 	source: UnprovedSource,
-	shared: { keys: readonly string[]; calls: readonly LinkedCall[] },
+	shared: Shared,
 ): Site[] {
 	const rust = isRust(target.file);
 	const key = `${target.file}::${target.qualifiedName}`;
@@ -148,7 +151,7 @@ function sitesOf(
 			if (call.traitDispatch) moduleLinked(trait, call);
 	for (const to of shared.keys)
 		for (const call of source.moduleCallsTo(to))
-			if (call.toDef === 0 && !(call.traitDispatch && traits.includes(to)))
+			if (shared.isUnclear({ ...call, to }))
 				add(
 					entryOf(call.file, undefined, call.site, "shared name"),
 					splitKey(to).name,
@@ -180,7 +183,7 @@ const byPlace = (a: UnprovedCaller, b: UnprovedCaller): number =>
 export function unprovedCallers(
 	target: { qualifiedName: string; file: string },
 	source: UnprovedSource,
-	shared: { keys: readonly string[]; calls: readonly LinkedCall[] },
+	shared: Shared,
 	worktreePath: string | undefined,
 ): Unproved {
 	const sites = sitesOf(target, source, shared);

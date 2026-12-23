@@ -22,10 +22,18 @@ export type Reached = {
 	via?: string;
 };
 
+/** The keys at which the walk ends for want of a definition, and whether it does so at a call to one of them. */
+export type SharedNames = {
+	keys: string[];
+	isUnclear(
+		call: Pick<LinkedCall, "to" | "toDef" | "traitDispatch">,
+	): boolean;
+};
+
 export type Walk = {
 	proved: Reached[];
 	viaTrait: Reached[];
-	sharedKeys: string[];
+	shared: SharedNames;
 	sharedName: LinkedCall[];
 	keptOut: LinkedCall[];
 };
@@ -103,6 +111,12 @@ export function walkRustCallers(
 	const proved = new Map<string, Definition>();
 	const viaTrait = new Map<string, Definition>();
 	const keptOut: LinkedCall[] = [];
+	// From the target, a trait call is followed whichever definition it means.
+	const followedKeys = new Set([
+		targetKey,
+		...traitImplsOf(targetKey).map((row) => row.traitMethodKey),
+	]);
+	const sharedTraitKeys = new Set<string>();
 
 	const reach = (
 		level: Level,
@@ -151,8 +165,10 @@ export function walkRustCallers(
 			const step = `${trait}\0${viaKey}`;
 			if (viaLevel.stepped.has(step)) continue;
 			viaLevel.stepped.add(step);
+			if (!isTarget) sharedTraitKeys.add(trait);
 			for (const call of callsTo(trait))
-				if (call.traitDispatch) reach(viaLevel, hop, call, viaKey);
+				if (call.traitDispatch && (isTarget || call.toDef !== 0))
+					reach(viaLevel, hop, call, viaKey);
 		}
 	};
 
@@ -189,22 +205,25 @@ export function walkRustCallers(
 	const provedByKey = byKey(proved.values());
 	const viaByKey = byKey(viaTrait.values());
 	// A caller of a key that was reached at `maxHops` would be a hop too far.
-	const sharedKeys = [
-		...new Set(
-			[...provedByKey.values(), ...viaByKey.values()]
-				.filter((reached) => reached.hop < maxHops)
-				.map((reached) => reached.key),
-		),
-	];
-	const sharedName = sharedKeys
-		.flatMap(callsTo)
-		.filter((call) => call.toDef === 0);
+	const reachedKeys = new Set(
+		[...provedByKey.values(), ...viaByKey.values()]
+			.filter((reached) => reached.hop < maxHops)
+			.map((reached) => reached.key),
+	);
+	const shared: SharedNames = {
+		keys: [...new Set([...reachedKeys, ...sharedTraitKeys])],
+		isUnclear: (call) =>
+			call.toDef === 0 &&
+			(call.traitDispatch
+				? !followedKeys.has(call.to)
+				: reachedKeys.has(call.to)),
+	};
 	for (const key of provedByKey.keys()) viaByKey.delete(key);
 	return {
 		proved: [...provedByKey.values()],
 		viaTrait: [...viaByKey.values()],
-		sharedKeys,
-		sharedName,
+		shared,
+		sharedName: shared.keys.flatMap(callsTo).filter(shared.isUnclear),
 		keptOut,
 	};
 }

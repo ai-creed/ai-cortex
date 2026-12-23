@@ -420,6 +420,37 @@ it("does not list x.save() at module scope for a plain fn save", async () => {
 		expect(r.unprovedCallers!.total).toBe(0);
 });
 
+it("ends at a call of a trait that is declared twice, above the target", async () => {
+	const { cache, blast, inMemory } = await indexed({
+		[LIB]:
+			"pub struct X;\npub fn helper() {}\n#[cfg(x)]\npub trait T {\n\tfn save(&self);\n}\n#[cfg(not(x))]\npub trait T {\n\tfn save(&self);\n}\nimpl T for X {\n\tfn save(&self) {\n\t\thelper();\n\t}\n}\npub fn run(t: &dyn T) {\n\tT::save(t)\n}\npub fn top(t: &dyn T) {\n\trun(t)\n}\nstatic D: &dyn T = &X;\nconst _: () = T::save(D);\n",
+	});
+	expect(
+		cache.calls.find((c) => c.from.endsWith("::run")),
+	).toMatchObject({ toDef: 0, traitDispatch: true });
+	const names = (tiers: ReturnType<typeof blast>["tiers"] | undefined) =>
+		(tiers ?? []).flatMap((t) =>
+			t.hits.map((h) => `${h.hop} ${h.qualifiedName}`),
+		);
+	for (const r of [blast("helper"), inMemory("helper")]) {
+		expect(names(r.tiers)).toEqual(["1 X.save"]);
+		expect(r.callersViaTrait).toBeUndefined();
+		expect(
+			r.unprovedCallers!.entries.map((e) => [e.qualifiedName, e.reason, e.text]),
+		).toEqual([
+			["run", "shared name", "T::save(t)"],
+			[undefined, "shared name", "const _: () = T::save(D);"],
+		]);
+		expect(r.unresolvedEdges).toBe(2);
+	}
+	for (const r of [blast("X.save"), inMemory("X.save")]) {
+		expect(names(r.callersViaTrait?.tiers)).toEqual(["1 run", "2 top"]);
+		expect(r.unprovedCallers!.entries.map((e) => e.reason)).toEqual([
+			"module scope",
+		]);
+	}
+});
+
 it("lists a dynamic call of a shared trait method once", async () => {
 	const { cache, blast } = await indexed({
 		[LIB]:

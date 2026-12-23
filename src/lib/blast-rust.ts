@@ -171,7 +171,7 @@ export function rustInMemory(
 	return {
 		...rustTiers(walk.proved, extra ? walk.viaTrait : [], toHit),
 		target: targetFrom(inOrder(symbolsOf(targetKey))),
-		shared: { keys: walk.sharedKeys, calls: walk.sharedName },
+		shared: { ...walk.shared, calls: walk.sharedName },
 		// With `extra` these are listed as callers via a trait.
 		keptOut: extra ? 0 : walk.keptOut.length,
 		sections: traitSections(
@@ -303,7 +303,7 @@ export function rustFromDb(
 	return {
 		...rustTiers(walk.proved, walk.viaTrait, toHit),
 		target: targetFrom(definitionsOf(targetKey)),
-		shared: { keys: walk.sharedKeys, calls: walk.sharedName },
+		shared: { ...walk.shared, calls: walk.sharedName },
 		sections: traitSections(
 			implementing.map((r) => r.k),
 			external.map((r) => r.n),

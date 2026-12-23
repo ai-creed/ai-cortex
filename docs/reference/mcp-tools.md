@@ -160,7 +160,7 @@ There is one entry for each call site. `total` counts all of them and equals `un
 | `unknown target` | a call of this name whose target could not be settled | all |
 | `passed by name` | the function is named without being called, as in `.map(parse)`, and may be called later | Rust |
 | `module scope` | a call outside every function and other item, so there is no caller to list | Rust |
-| `shared name` | a call of a caller higher up, not of your function, under a name that several definitions of that caller share, where the source does not say which one is meant | Rust |
+| `shared name` | a call of a caller higher up, not of your function, or of the trait's method it implements, under a name that several definitions share, where the source does not say which one is meant | Rust |
 
 Check each entry before relying on it: open the line and decide whether it can reach your function. If it can, treat it as a caller. The index does not follow an unproved caller to its own callers, so run `blast_radius` on it when that matters.
 
