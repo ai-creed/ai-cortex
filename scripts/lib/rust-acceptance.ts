@@ -429,8 +429,9 @@ export function scoreCalls(
 		);
 	};
 	for (const token of tokens) {
-		const rows =
-			calls.get(`${token.file}:${token.closeLine}:${token.closeColumn}`) ?? [];
+		const rows = (
+			calls.get(`${token.file}:${token.closeLine}:${token.closeColumn}`) ?? []
+		).filter((row) => row.kind !== "new");
 		const linked = rows.filter((row) => isLinked(row.key));
 		const symbol = answers.target(token);
 		const isFunction =
@@ -456,7 +457,7 @@ export function scoreCalls(
 					expected: `${file}:${line}:${column}`,
 				});
 			}
-		} else if (linked.some((row) => row.kind !== "new")) {
+		} else if (linked.length > 0) {
 			if (symbol !== null && answers.isOutside(symbol)) {
 				score.invented.push(token);
 				continue;

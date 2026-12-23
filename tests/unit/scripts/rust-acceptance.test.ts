@@ -316,6 +316,17 @@ it("counts a link to a target outside the repo as invented", () => {
 	expect([asNew.invented, asNew.unscored]).toEqual([[], []]);
 });
 
+it("does not score rows of kind new", () => {
+	const isNew = (key: string): string =>
+		`UPDATE calls SET kind = 'new', to_key = '${key}' WHERE to_key = 'src/lib.rs::a' AND site_line = 6`;
+	for (const key of ["src/lib.rs::a", "src/lib.rs::b", "::a"]) {
+		const score = scoreSmall(answers(), isNew(key));
+		expect([score.real, score.right, score.unproved]).toEqual([7, 6, 0]);
+		expect(at(score.silent)).toEqual(["src/lib.rs:6:16"]);
+		expect(score.wrong).toEqual([]);
+	}
+});
+
 it("separates outside targets from local and derived ones", () => {
 	const outside = scoreSmall(answeredAtA(ALLOC));
 	expect(outside.invented).toHaveLength(1);
