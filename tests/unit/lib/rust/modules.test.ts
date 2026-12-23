@@ -493,8 +493,8 @@ it("says unknown for a declared crate that has no usable root", () => {
 	expect(at(files, "src/lib.rs", "other::f", "m")).toBe("unknown");
 });
 
-it("keeps the settled meaning of an import whose other meaning keeps changing", () => {
-	// In the value namespace each import sees the glob of `dep` only while the next one brings nothing.
+it("settles each meaning of the imports of a ring of globs", () => {
+	// The private import of the next module hides nothing, so as a value the name can only come from `dep`.
 	const ring = [
 		["a", "b"],
 		["b", "c"],
@@ -511,7 +511,7 @@ it("keeps the settled meaning of an import whose other meaning keeps changing", 
 		expect(at(files, "src/lib.rs", "Named", module, "type")).toBe(
 			"src/lib.rs::store.Named",
 		);
-		expect(at(files, "src/lib.rs", "Named", module)).toBe("unknown");
+		expect(at(files, "src/lib.rs", "Named", module)).toBe("outside");
 	}
 });
 
@@ -852,8 +852,10 @@ it.each<[string, string, string, ("type" | "value")?]>([
 	[`${LOCALS} use crate::nope::Vec;`, "Vec", "unknown", "type"],
 	[`${LOCALS} ${DEP_GLOB}`, "Vec", "dep::prelude::Vec", "type"],
 	[`${LOCALS} use std::fmt::*;`, "Result", "std::fmt::Result", "type"],
-	[LOCALS, "foo::x", "unknown"],
-	[LOCALS, "u8", "unknown", "type"],
+	[LOCALS, "foo::x", "foo::x"],
+	[LOCALS, "u8", "u8", "type"],
+	["mk!(x);", "foo::x", "unknown"],
+	["mk!(x);", "u8", "unknown", "type"],
 ])(
 	"doubts a prelude name by what may hide it: %s %s",
 	(source, path, want, ns) => {
@@ -861,15 +863,18 @@ it.each<[string, string, string, ("type" | "value")?]>([
 	},
 );
 
-it.each([LOCALS, "mk!(Clone);"])(
+it.each([
+	[LOCALS, "out"],
+	["mk!(Clone);", "unknown"],
+])(
 	"keeps the prelude traits in scope beside an item macro: %s",
-	(source) => {
+	(source, other) => {
 		const { graph } = build({ "src/lib.rs": source });
 		const trait = (path: string) =>
 			traitScope(graph, scopeOf("src/lib.rs"), { path: path.split("::") });
 		expect(trait("std::clone::Clone")).toBe("in");
 		expect(trait("std::string::ToString")).toBe("in");
-		expect(trait("std::fmt::Write")).toBe("unknown");
+		expect(trait("std::fmt::Write")).toBe(other);
 	},
 );
 
@@ -1770,6 +1775,18 @@ it("follows a chain of imports in a body", async () => {
 	).join(" ");
 	const source = `mod a { pub fn f() {} } fn run() { ${uses} use a as n60; n0::f(); }`;
 	expect(await callsIn(source, "f")).toEqual(["a.f"]);
+});
+
+it("leaves a private import out of what a glob around it brings", async () => {
+	const source = `pub use dep::*; pub use data::*; pub use shape::*;
+		mod shape { pub struct Shape; }
+		mod data { use crate::{help, Shape}; pub fn run() { help(); } }`;
+	const found = await analyze({ "src/lib.rs": source });
+	expect(targets(found, "src/lib.rs::data.run", "help")).toEqual(["none"]);
+	const shape = found.refs?.find(
+		(r) => r.kind === "import" && r.name === "Shape",
+	);
+	expect(shape?.to).toBe("src/lib.rs::shape.Shape");
 });
 
 it("leaves an import open that others change for ever", async () => {

@@ -484,8 +484,9 @@ export function hideByMacro(
 	const path = called && segmentsOf(walk, called);
 	if (!tree || (path && isLogging(walk.graph, path))) return;
 	const text = textOf(walk, tree);
+	const scope = scopeOf(walk, frame, context);
 	const effect = path
-		? macroEffect(walk.graph, scopeOf(walk, frame, context), path, text)
+		? macroEffect(walk.graph, scope, path, text, tree.startIndex)
 		: "written";
 	if (effect === "none") return;
 	if (effect === "every") {

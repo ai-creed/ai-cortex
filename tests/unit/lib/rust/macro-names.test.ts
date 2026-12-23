@@ -1,0 +1,375 @@
+import { describe, expect, it } from "vitest";
+import { callsOf } from "../../../helpers/rust-analyze.js";
+
+const rep = (n: number, text: (i: number) => string): string =>
+	Array.from({ length: n }, (_, i) => text(i)).join("");
+
+/** The rows of a table with one line for each and ` | ` between the cells. */
+const table = (text: string): string[][] =>
+	text
+		.trim()
+		.split("\n")
+		.map((line) => line.trim().split(" | "));
+
+/** The outcome of the last call to `go` in `fn t`, which the root of the crate holds: others stand in arguments. */
+const goIn = async (
+	source: string,
+	more: Record<string, string> = {},
+): Promise<string[]> => {
+	const files = { "src/lib.rs": source, ...more };
+	return (await callsOf(files, "src/lib.rs::t", "go")).slice(-1);
+};
+
+const T = `pub fn go() -> u8 { 1 }
+pub fn go2() {}
+pub struct V; impl V { pub fn go() -> u8 { 1 } }`;
+const OWN = "src/lib.rs::go";
+
+const INNER = `
+macro_rules! func { ($n:ident) => { fn $n() {} } }
+macro_rules! typed { ($n:ident, $t:ty) => { struct $n($t); } }
+macro_rules! any { ($($t:tt)*) => { $($t)* } }
+macro_rules! split { ($a:ident + $b:ident) => { fn $b() {} }; ($e:expr) => {} }
+macro_rules! first { ($n:ident $($t:tt)*) => { fn $n() {} } }
+macro_rules! last { ($n:ident) => { fn $n() {} }; ($h:ident, $($t:tt)+) => { last!($($t)+); } }`;
+
+/** `go()` behind `call` in a body, where `rules` are those of `mk!`. */
+const inBody = (
+	rules: string,
+	call: string,
+	then = "go();",
+): Promise<string[]> => {
+	const macros = `macro_rules! mk { ${rules} }\n${INNER}`;
+	return goIn(`${T}\n${macros}\nfn t() { ${call} ${then} }`);
+};
+
+describe("a name in the arguments of a macro", () => {
+	const VALUES = table(`
+		the value of a constant | ($n:ident, $v:expr) => { const $n: u8 = $v; } | mk!(X, go());
+		a value without a call | ($n:ident, $v:expr) => { const $n: fn() -> u8 = $v; } | mk!(X, go);
+		a parameter | ($n:ident, $p:ident) => { fn $n($p: u8) {} } | mk!(free, go);
+		the type of a result | ($n:ident, $t:ident) => { fn $n() -> $t { $t } } | mk!(free, go);
+		a field | ($n:ident { $($f:ident: $t:ty),* }) => { struct $n { $($f: $t),* } } | mk!(W { a: u8, go: Vec<V> });
+		a list | ($($n:ident = $v:expr),* $(,)?) => { $(const $n: u8 = $v;)* } | mk!(X = 1, Y = go(),);
+		a list without an end | ($($n:ident = $v:expr),*) => { $(const $n: u8 = $v;)* } | mk!(X = go(), Y = go());
+		a list with ; behind each | ($($n:ident = $v:expr;)*) => { $(const $n: u8 = $v;)* } | mk!(X = 1; Y = go() + 2;);
+		a list in a list | ($($m:ident { $($n:ident),* })*) => { $(mod $m { $(pub fn $n() {})* })* } | mk!(a { go } b { go, x });
+		its second rule | (@def $n:ident) => { fn $n() {} }; ($n:ident) => { const _: u8 = 1; } | mk!(go);
+		its second rule, for another first token | (1 $n:ident) => { fn $n() {} }; (2 $n:ident) => {} | mk!(2 go);
+		its second rule, for more tokens | ($n:ident) => { fn $n() {} }; ($n:ident, $m:ident) => { fn $n() {} } | mk!(x, go);
+		its second rule, for other brackets | ([$n:ident]) => { fn $n() {} }; (($n:ident)) => {} | mk!((go));
+		a rule for a text | ("def" $n:ident) => { fn $n() {} }; ("use" $n:ident) => {} | mk!("use" go);
+		what stands behind the name | ($n:ident $($t:tt)*) => { struct $n; } | mk!(W go V);
+		a type | ($n:ident, $t:ty) => { struct $n($t); } | mk!(W, &'static [Option<go>; 2]);
+		the bound of a type | ($n:ident: $t:ty) => { type $n = $t; } | mk!(W: Box<dyn Fn(u8) -> go>);
+		a path | ($n:ident $p:path) => { type $n = $p; } | mk!(W crate::go);
+		a block | ($n:ident $b:block) => { fn $n() $b } | mk!(free { go(); });
+		a pattern | ($n:ident $p:pat => $e:expr) => { fn $n(x: u8) -> u8 { match x { $p => $e, _ => 1 } } } | mk!(free 1 => go());
+		an attribute | ($(#[$m:meta])* $n:ident) => { $(#[$m])* struct $n; } | mk!(#[doc = "a"] #[cfg(go)] W);
+		behind a visibility | ($v:vis $n:ident $t:ident) => { $v struct $n; } | mk!(pub(crate) W go);
+		behind no visibility | ($v:vis struct $n:ident $t:ident) => { $v struct $n; } | mk!(struct W go);
+		behind a lifetime | ($l:lifetime $n:ident $t:ident) => { struct $n; } | mk!('go W go);
+		a literal | ($n:ident $l:literal $t:ident) => { const $n: i8 = $l; } | mk!(X -1 go);
+		a closure | ($n:ident, $e:expr, $m:ident) => { fn $n() { let _ = $e; } } | mk!(free, |a: u8, b| a + b, go);
+		type arguments of a call | ($n:ident, $e:expr) => { fn $n() { $e; } } | mk!(free, f::<u8, V>(go(), 1)[2].x?);
+		another macro | ($n:ident, $t:ident) => { typed!($n, $t); } | mk!(W, go);
+		another macro, as a type | ($n:ident, $t:ty) => { typed!($n, $t); } | mk!(W, go);
+		another macro that cannot see into it | ($e:expr) => { split!($e); } | mk!(x + go);
+		a macro that calls itself | (@one $n:ident) => { fn $n() {} }; ($n:ident $($t:ident)*) => { mk!(@one $n); } | mk!(x go);
+		an impl for it | ($t:ident) => { impl Clone for $t { fn clone(&self) -> Self { $t } } } | mk!(go);`);
+
+	it.each(VALUES)("is not defined as %s", async (_n, rules, call) => {
+		expect(await inBody(rules, call)).toEqual([OWN]);
+	});
+
+	const DEFINED = table(`
+		the name of a constant | ($n:ident, $v:expr) => { const $n: u8 = $v; } | mk!(go, 1);
+		one of a list | ($($n:ident = $v:expr),* $(,)?) => { $(const $n: u8 = $v;)* } | mk!(X = 1, go = 2,);
+		one of a list in a list | ($([$($n:ident)*])*) => { $($(fn $n() {})*)* } | mk!([a b] [c go]);
+		what its second rule defines | ($n:ident) => {}; ($a:ident $n:ident) => { fn $n() {} } | mk!(x go);
+		what its second rule defines behind an expression | ($e:expr) => {}; ($a:ident $n:ident) => { fn $n() {} } | mk!(x go);
+		what its second rule defines behind a type | ($t:ty) => {}; ($a:ident $n:ident) => { fn $n() {} } | mk!(x go);
+		what its second rule defines for a word | ($t:ty) => {}; (const $n:ident) => { fn $n() {} } | mk!(const go);
+		what its first rule defines | ($n:ident) => { fn $n() {} }; ($t:ty) => {} | mk!(go);
+		a rule behind @ | (@a $n:ident) => { fn $n() {} }; ($($t:tt)*) => {} | mk!(@a go);
+		a tuple struct | ($n:ident, $t:ty) => { struct $n($t); } | mk!(go, u8);
+		what stands behind a type with commas | ($t:ty, $n:ident) => { fn $n() {} } | mk!(Map<u8, V>, go);
+		what stands behind a call with commas | ($e:expr, $n:ident) => { fn $n() {} } | mk!(f::<u8, V>(1, 2), go);
+		what stands behind a closure | ($e:expr, $n:ident) => { fn $n() {} } | mk!(|a, b| a + b, go);
+		what stands behind an expression that is not read | ($e:expr, $n:ident) => { fn $n() {} } | mk!(if a { b } else { c }, go);
+		what stands behind a visibility | ($v:vis $n:ident) => { $v fn $n() {} } | mk!(pub(crate) go);
+		what stands behind no visibility | ($v:vis $n:ident) => { $v fn $n() {} } | mk!(go);
+		what another macro defines | ($n:ident, $t:ident) => { typed!($t, $n); } | mk!(V, go);
+		what another macro takes from tokens | ($($t:tt)*) => { first!($($t)*); } | mk!(go x);
+		what another macro takes at the end | ($($t:tt)*) => { last!($($t)*); } | mk!(x, y, go);
+		what a macro that it is given defines | ($m:ident $($t:tt)*) => { $m!($($t)*); } | mk!(func go);
+		what a macro that calls itself defines | (@one $n:ident) => { fn $n() {} }; ($($n:ident)*) => { $(mk!(@one $n);)* } | mk!(x go);
+		an item that it is given | ($($i:item)*) => { $($i)* } | mk!(struct W; fn go() {});
+		a word that is put in front | ($k:ident $n:ident) => { $k $n() {} } | mk!(fn go);
+		a name that is put together | ($n:ident) => { fn [<$n>]() {} } | mk!(go);
+		both of two macros of one name | ($n:ident) => {} } mod other { macro_rules! mk { ($n:ident) => { fn $n() {} } } | mk!(go);`);
+
+	it.each(DEFINED)("is defined as %s", async (_n, rules, call) => {
+		expect(await inBody(rules, call)).toEqual(["::go"]);
+	});
+
+	it("is not one of a name that another rule writes", async () => {
+		const rules = "(1) => { fn go() {} }; (2) => { fn other() {} }";
+		expect(await inBody(rules, "mk!(1);")).toEqual(["::go"]);
+		expect(await inBody(rules, "mk!(2);")).toEqual([OWN]);
+	});
+
+	const TYPES = table(`
+		typed! | ($n:ident, $t:ty) => { typed!($n, $t); } | mk!(W, V); | mk!(V, u8);
+		what stands in front | ($h:ident $($t:tt)*) => { any!($($t)*); } | mk!(V struct W;); | mk!(W struct V;);
+		one by one | ($($t:tt)*) => { last!($($t)*); } | mk!(V, V, x); | mk!(x, V, V);`);
+
+	it.each(TYPES)(
+		"counts for a type as well: %s",
+		async (_n, rules, without, withIt) => {
+			const at = (call: string) => inBody(rules, call, "V::go();");
+			expect(await at(without)).toEqual(["src/lib.rs::V.go"]);
+			expect(await at(withIt)).toEqual(["::go"]);
+		},
+	);
+
+	it("does not take long lists apart for ever", async () => {
+		const rules =
+			"() => {}; ($n:ident $($t:tt)*) => { struct $n; mk!($($t)*); }";
+		const call = `mk!(${rep(3000, (i) => `X${i} `)});`;
+		expect(await inBody(rules, call)).toEqual([OWN]);
+		expect(await inBody(rules, call.replace("X2999", "go"))).toEqual(["::go"]);
+	});
+});
+
+const X = "pub struct X; impl X { pub fn go(&self) {} }";
+
+describe("an impl that a macro writes in a body", () => {
+	const ROWS = table(`
+		in a constant | ($t:ident) => { const _: () = { impl Go for $t { fn go(self) {} } }; } | mk!(X); | ::go
+		for a trait that it is given | ($g:ident $t:ident) => { const _: () = { impl $g for $t { fn go(self) {} } }; } | mk!(Go X); | ::go
+		in a module | ($t:ident) => { mod hidden { impl super::Go for super::$t { fn go(self) {} } } } | mk!(X); | ::go
+		in a function | ($t:ident) => { fn hidden() { impl Go for $t { fn go(self) {} } } } | mk!(X); | ::go
+		as the type of a result | ($t:ident) => { fn hidden(x: $t) -> impl Sized { x } } | mk!(X); | src/lib.rs::X.go`);
+
+	it.each(ROWS)("may give a method: %s", async (_n, rules, call, want) => {
+		const source = `${X}\npub trait Go { fn go(self); }
+macro_rules! mk { ${rules} }
+fn t() { ${call} X.go(); }`;
+		expect(await goIn(source)).toEqual([want]);
+	});
+});
+
+describe("a macro of the repo that hands on to one for logging", () => {
+	const ROWS = table(`
+		as it is | log::trace!($($t)*); | src/lib.rs::X.go
+		beside a word | log::trace!("a {}", stringify!($($t)*)); | src/lib.rs::X.go
+		to another one | dep::trace_it!($($t)*); | ::go`);
+
+	it.each(ROWS)("keeps what a variable is: %s", async (_n, body, want) => {
+		const source = `${X}
+macro_rules! trace { ($($t:tt)*) => { ${body} } }
+fn t(x: X) { trace!("{:?}", x); x.go(); }`;
+		expect(await goIn(source)).toEqual([want]);
+	});
+});
+
+const M = "mod m { pub fn go() {} pub fn other() {} }";
+const DEP = {
+	"Cargo.toml":
+		'[package]\nname = "x"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\ndep = "1"\n',
+};
+/** `go()` in a module with `items` that takes it from a glob. */
+const besideGlob = (items: string): Promise<string[]> =>
+	goIn(`${M}\nuse m::*;\n${items}\nfn t() { go(); }`, DEP);
+
+describe("an item macro beside a glob", () => {
+	const LEFT = table(`
+		compile_error! | #[cfg(windows)] compile_error!("no");
+		a path to compile_error! | #[cfg(windows)] std::compile_error!("no");
+		compile_error! with words | compile_error!(concat!("go", stringify!(go)));
+		thread_local! | thread_local! { static X: u8 = 1; }
+		thread_local! with a call | thread_local! { pub static X: u8 = const { m::go() }; static Y: u8 = 1 }
+		thread_local! in parentheses | thread_local!(static X: u8 = go());
+		an assertion | const _: () = (); assert!(true);
+		a macro with another name | macro_rules! mk { ($n:ident) => { fn $n() {} } } mk!(other);
+		a macro that is given it as a value | macro_rules! mk { ($n:ident, $e:expr) => { static $n: u8 = $e; } } mk!(X, go());
+		a macro that only writes an impl | struct S; macro_rules! mk { ($t:ty) => { impl Clone for $t { fn clone(&self) -> Self { S } } } } mk!(S);
+		a macro that only writes a constant without a name | macro_rules! mk { ($e:expr) => { const _: () = assert!($e); } } mk!(true);
+		a macro that writes nothing | macro_rules! mk { ($($t:tt)*) => {} } mk!(fn go() {});
+		a macro of another module | #[macro_use] mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } } mk!(other);
+		a macro by its path | mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } pub(crate) use mk; } mac::mk!(other); crate::mac::mk!(x);
+		a macro of the file beside a glob of another crate | macro_rules! mk { ($n:ident) => { fn $n() {} } } mod n { use dep::*; mk!(other); }
+		a macro that is imported | mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } pub(crate) use mk; } use mac::mk; mk!(other);`);
+
+	it.each(LEFT)("leaves the name to the glob: %s", async (_n, items) => {
+		expect(await besideGlob(items)).toEqual(["src/lib.rs::m.go"]);
+	});
+
+	const TAKEN = table(`
+		a macro that is given it | macro_rules! mk { ($n:ident) => { fn $n() {} } } mk!(go);
+		a macro that writes it | macro_rules! mk { () => { fn go() {} } } mk!();
+		a macro with a glob | mod n { pub fn go() {} } macro_rules! mk { () => { use n::go; } } mk!();
+		thread_local! | thread_local! { static go: u8 = 1; }
+		thread_local! of another crate | use dep::thread_local; thread_local! { static X: u8 = 1; }
+		compile_error! of the repo | macro_rules! compile_error { ($t:tt) => { fn go() {} } } compile_error!(1);
+		compile_error! of another crate | dep::compile_error!("no");
+		compile_error! that is imported | use dep::compile_error; compile_error!("no");
+		a macro of another crate | dep::mk!(other);
+		one of another crate with a name of the repo | macro_rules! mk { ($n:ident) => {} } dep::mk!(other);
+		one that is imported with a name of the repo | mod mac { macro_rules! mk { ($n:ident) => {} } } use dep::mk; mk!(other);
+		one that a glob of another crate may bring | mod mac { macro_rules! mk { ($n:ident) => {} } } use dep::*; mk!(other);
+		one that a glob of another crate may bring in front of the own one | use dep::*; mk!(other); macro_rules! mk { ($n:ident) => {} }
+		one that a glob of another crate may bring beside one in a body | fn f() { macro_rules! mk { ($n:ident) => {} } } use dep::*; mk!(other);
+		include! | include!("x.in");
+		a macro that calls one of another crate | macro_rules! mk { () => { dep::gen!(); } } mk!();
+		a macro that includes a file | macro_rules! mk { () => { include!("x.in"); } } mk!();
+		a macro that calls one that it is given | macro_rules! mk { ($m:ident) => { $m!(); } } mk!(gen);
+		a macro that hands on to one of another crate | macro_rules! mk { ($($t:tt)*) => { dep::gen! { $($t)* } } } mk!(x);`);
+
+	it.each(TAKEN)("may define the name: %s", async (_n, items) => {
+		expect(await besideGlob(items)).toEqual(["::go"]);
+	});
+
+	it("counts in each of two modules of one name", async () => {
+		const source = `${M}\nmacro_rules! mk { ($n:ident) => { pub fn $n() {} } }
+#[cfg(unix)] mod a { mk!(go); pub use crate::m::*; }
+#[cfg(not(unix))] mod a { mk!(x); pub use crate::m::*; }
+fn t() { a::go(); }`;
+		expect(await goIn(source)).toEqual(["::go"]);
+	});
+
+	const SUB = "mod n { pub mod sub { pub fn go() {} } }";
+	const PATHS = table(`
+		a macro of the repo | a::sub::go(); | macro_rules! mk { ($n:ident) => { pub mod $n { pub fn go() {} } } } | mk!
+		one of another crate | a::sub::go(); | mod none {} | dep::mk!
+		one of another crate, through an import | use a::sub; sub::go(); | mod none {} | dep::mk!`);
+
+	it.each(PATHS)(
+		"counts for a path through the module: %s",
+		async (_n, call, rules, macro) => {
+			const at = (name: string, items: string): Promise<string[]> =>
+				goIn(
+					`${SUB} ${rules} mod a { ${macro}(${name}); ${items} } fn t() { ${call} }`,
+					DEP,
+				);
+			const glob = "pub use crate::n::*;";
+			expect(await at("other", glob)).toEqual(["src/lib.rs::n.sub.go"]);
+			expect(await at("sub", glob)).toEqual(["::go"]);
+			const own = "#[cfg(x)] pub mod sub { pub fn go() {} }";
+			expect(await at("sub", own)).toEqual(["::go"]);
+		},
+	);
+
+	it("brings no trait where its rules write no use line", async () => {
+		const source = (rules: string): string =>
+			`${X}
+mod z { pub trait Zap { fn go(self); } impl Zap for super::X { fn go(self) {} } }
+macro_rules! mk { ${rules} } mk!(a);
+fn t(x: X) { x.go(); }`;
+		const plain = '($n:ident) => { /* use */ const _: &str = "use"; }';
+		const bring = "($n:ident) => { use z::Zap; }";
+		expect(await goIn(source(plain))).toEqual(["src/lib.rs::X.go"]);
+		expect(await goIn(source(bring))).toEqual(["::go"]);
+	});
+});
+
+describe("an import of a name with a half that a macro may define", () => {
+	const RULES = `macro_rules! func { ($n:ident) => { pub fn $n() {} } }
+macro_rules! typed { ($n:ident) => { pub struct $n { a: u8 } } }
+mod o { pub fn go() {} pub struct V; impl V { pub fn go() {} } }`;
+	const ROWS = table(`
+		a function beside a module | pub mod go {} func!(go); | go(); | ::go
+		a function beside a module, of another crate | pub mod go {} dep::func!(go); | go(); | ::go
+		a function beside a module, of a macro that is not read | pub mod go {} dep::func!(); | go(); | ::go
+		a type beside a function | pub fn V() {} typed!(V); | V::go(); | ::go
+		no function beside a module | pub mod go {} func!(x); | go(); | src/lib.rs::o.go
+		no macro beside a module | pub mod go {} | go(); | src/lib.rs::o.go
+		no type beside a function | pub fn V() {} func!(x); | V::go(); | src/lib.rs::o.V.go`);
+
+	it.each(ROWS)(
+		"is in doubt beside a glob: %s",
+		async (_n, items, call, want) => {
+			const name = call.split(/\W/u)[0];
+			const uses = `use m::${name}; use o::*;`;
+			const module = `${RULES} mod m { ${items} }`;
+			const outside = `${module} ${uses} fn t() { ${call} }`;
+			expect(await goIn(outside, DEP)).toEqual([want]);
+			const inside = `${module} fn t() { ${uses} ${call} }`;
+			expect(await goIn(inside, DEP)).toEqual([want]);
+		},
+	);
+
+	const BESIDE = table(`
+		of every configuration | dep::pin!(go); | #[allow(unused)]
+		of a macro with other words | dep::pin!(x); | #[allow(unused)]
+		of one configuration | dep::pin!(go); | #[cfg(x)]`);
+
+	it.each(BESIDE)(
+		"keeps a function beside the module of its name: %s",
+		async (_n, macro, cfg) => {
+			const source = `mod io { ${cfg} mod go { ${macro} pub fn go() {} pub struct Go; }
+${cfg} pub use self::go::{go, Go};
+${cfg} pub mod user { use super::go; pub fn t() { go(); } } }`;
+			const files = { ...DEP, "src/lib.rs": source };
+			const caller = "src/lib.rs::io.user.t";
+			expect(await callsOf(files, caller, "go")).toEqual([
+				"src/lib.rs::io.go.go",
+			]);
+		},
+	);
+
+	it("leaves a name of the prelude to std unless a macro holds it", async () => {
+		const source = (macro: string): string => `mod m { ${macro} }
+pub mod e { ${macro} pub enum Err { A } } pub use e::Err;
+mod user { use crate::Err; pub fn t() { Err(1); Err::A; } }`;
+		const errIn = (macro: string): Promise<string[]> =>
+			callsOf(
+				{ ...DEP, "src/lib.rs": source(macro) },
+				"src/lib.rs::user.t",
+				"Err",
+			);
+		expect(await errIn("dep::mk!(x);")).toEqual(["none"]);
+		expect(await errIn("dep::mk!(Err);")).toEqual(["::Err"]);
+	});
+});
+
+describe("a macro with many names", () => {
+	const many = rep(200, (i) => `fn f${i}() {} `);
+
+	it("defines those and no other", async () => {
+		const rules = `() => { ${many} }`;
+		expect(await inBody(rules, "mk!();")).toEqual([OWN]);
+		const withIt = rules.replace("f150", "go");
+		expect(await inBody(withIt, "mk!();")).toEqual(["::go"]);
+	});
+
+	/** `length` macros that each define a function and call the next one. */
+	const chain = (length: number): string =>
+		rep(length, (i) => {
+			const body = `fn g${i}() {} c${i + 1}!($e);`;
+			return `macro_rules! c${i} { ($e:expr) => { ${body} } }\n`;
+		});
+
+	it("defines those and no other when it is called by others", async () => {
+		// What `if` says is not read, so all that the macros behind it define counts.
+		const source = (last: string): string => `${T}\n${chain(80)}
+macro_rules! c80 { ($e:expr) => { ${last} } }
+fn t() { c0!(if a { b } else { c }); go(); }`;
+		expect(await goIn(source(many))).toEqual([OWN]);
+		expect(await goIn(source(`${many} fn go() {}`))).toEqual(["::go"]);
+	});
+
+	it("may define any when the macros of the repo hand on too many, in every order of the files", async () => {
+		const files = Object.entries({
+			"src/lib.rs": `#[macro_use] mod a; #[macro_use] mod b; ${T}
+fn t() { alone!(if a { b } else { c }); go(); }`,
+			"src/a.rs": `${chain(1500)} macro_rules! c1500 { ($e:expr) => {} }`,
+			"src/b.rs": "macro_rules! alone { ($e:expr) => { fn x() {} } }",
+		});
+		for (const list of [files, [...files].reverse()])
+			expect(
+				await callsOf(Object.fromEntries(list), "src/lib.rs::t", "go"),
+			).toEqual(["::go"]);
+	}, 60_000);
+});

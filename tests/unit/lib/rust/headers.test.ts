@@ -322,17 +322,20 @@ describe("the number of type arguments", () => {
 		expect(calls).toEqual([want]);
 	});
 
+	const TRAIT_HIT = "src/lib.rs::ByRef.hit+trait";
+
 	it.each([
-		["let x = dep::Y { a: 1 }; ByRef::hit(&x);"],
-		["let x = dep::Y(1); ByRef::hit(&x);"],
-		["let x = dep::Y; ByRef::hit(&x);"],
-		["let x: dep::Y<_> = make(); ByRef::hit(&x);"],
-	])("does not know the arguments that rustc infers: %s", async (body) => {
-		const items = `${byRef("dep::Y")} macro_rules! more { ($n:ty) => { impl ByRef for $n { fn hit(&self) {} } } } more!(dep::Y<u16>);`;
-		expect(await probe(items, "", body)).toEqual([
-			"src/lib.rs::ByRef.hit+trait",
-		]);
-	});
+		["let x = dep::Y { a: 1 }; ByRef::hit(&x);", TRAIT_HIT],
+		["let x = dep::Y(1); ByRef::hit(&x);", TRAIT_HIT],
+		["let x = dep::Y; ByRef::hit(&x);", TRAIT_HIT],
+		["let x: dep::Y<_> = make(); ByRef::hit(&x);", "::hit"],
+	])(
+		"does not know the arguments that rustc infers: %s",
+		async (body, want) => {
+			const items = `${byRef("dep::Y")} macro_rules! more { ($n:ty) => { impl ByRef for $n { fn hit(&self) {} } } } more!(dep::Y<u16>);`;
+			expect(await probe(items, "", body)).toEqual([want]);
+		},
+	);
 
 	it("does not tell a type of another crate from one of std", async () => {
 		const params = "x: W<libc::c_int, i32>";

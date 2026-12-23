@@ -24,7 +24,7 @@ export type PathAnswer = {
 /** The declarations of a body that share a name: more than one when `cfg` picks between them. */
 export type BodyItem = Record<"type" | "value", ListEntry[]>;
 
-/** What the macros that are statements of a block may define there. */
+/** What the macros that are statements of a block, or items of a module, may define there. */
 export type Generated = {
 	names: ReadonlySet<string>;
 	any: boolean; // any name
@@ -74,8 +74,9 @@ export type Target = (
 	| { kind: "module"; module: Module }
 	| { kind: "outside"; path: readonly string[] }
 	| { kind: "body"; item: Node } // an item of a function body, or a variant of one
-	// `made`: there is a macro that may define the name; "named": what can be read of it does so
-	| { kind: "unknown"; made?: "any" | "named"; absent?: true }
+	// `made`: there is a macro that may define the name; "named": what can be read of it does so. `absent`: see `ABSENT`;
+	// "likely": a macro would have to define a name of the prelude, and holds no word of it
+	| { kind: "unknown"; made?: "any" | "named"; absent?: true | "likely" }
 ) & {
 	only?: Ways; // it is there only where one of these holds
 	unless?: Ways; // something of the repo, which has the name where one of these holds, hides it there
@@ -96,7 +97,7 @@ export type Import = {
 	externCrate: boolean;
 	conditions: readonly string[];
 	mayBeType: boolean; // it is taken to bring no type, though it may: then that hides what a glob calls so
-	absent: Record<Namespace, boolean>; // its path certainly names nothing in the namespace
+	absent: Record<Namespace, boolean | "likely">; // its path names nothing in the namespace, and that is certain or likely
 	// null = not resolved yet, [] = nothing in this namespace
 } & Record<Namespace, Target[] | null>;
 
@@ -118,10 +119,10 @@ export type Module = {
 	imports: Import[];
 	named: Map<string, Import[]>; // the imports by what they bind
 	globs: Import[]; // the imports that end in `*`
-	// null when every name defined here is listed; otherwise the words that an unlisted one may be taken from
-	unlisted: ReadonlySet<string> | null;
-	generated: Generated | null;
-	mayImport: boolean; // an item macro or an unparsed region here may add a `use` line
+	// Code here that is not read, such as a macro of another crate, may define any name and import anything: the words
+	// that it is given. Null when there is none.
+	unread: ReadonlySet<string> | null;
+	generated: Generated | null; // by the macros whose rules are read
 	testsOfStd: ReadonlySet<string>; // which of `test` and `bench` are certainly the attributes of std here
 };
 

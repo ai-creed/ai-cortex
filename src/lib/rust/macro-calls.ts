@@ -1,53 +1,68 @@
 // What the macro calls of the repo do to the names around them.
 import type { Node } from "web-tree-sitter";
 import type { FileDecls } from "./declarations.js";
-import { lexRust } from "./lexer.js";
-import { isLogging, plain } from "./macro-bindings.js";
+import { plain } from "./macro-bindings.js";
+import { type Budget, expand, type Rule, ruleOf } from "./macro-expansion.js";
 import {
 	addCall,
+	addUnread,
 	type Call,
 	type Effect,
-	handOn,
-	isReading,
 	type Known,
 	MOST_STEPS,
 	type Matched,
-	mayOpen,
+	mayLeave,
+	meaningsOf,
 	NO_WORDS,
-	namesBehind,
 	newOutcome,
 	type Outcome,
-	ownAmong,
 	REPEATS,
+	type Roots,
 	readStatements,
+	sizeOf,
 	type Statements,
 	stronger,
-	Tokens,
 	UNNAMED,
 	type Words,
 	wordsAt,
 } from "./macro-statements.js";
+import { Tokens } from "./macro-tokens.js";
 import {
 	addTo,
 	type Generated,
-	KEYWORD_SEGMENTS,
 	type ModuleGraph,
 	modulesAt,
 	type Scope,
 	segmentsIn,
 	textIn,
 } from "./module-graph.js";
+import { STD_CRATES } from "./prelude.js";
 import { heldBy, isTooDeep } from "./source.js";
 import { words } from "./std-table.js";
 
+/** One `macro_rules!`. */
+type Definition = {
+	name: string;
+	file: string;
+	tokens: Tokens;
+	open: number; // where its rules open
+	isNested: boolean; // another macro writes it
+	seenIn: readonly [start: number, end: number]; // where its file can call it by its name alone
+	rules?: readonly Rule[] | null; // null: not all of them can be read
+};
+
 type Macros = Known & {
+	definitions: ReadonlyMap<string, readonly Definition[]>;
 	outcomes: ReadonlyMap<string, Outcome>;
-	files: ReadonlyMap<string, ReadonlySet<string>>; // those that define a macro, by its name
+	implementing: ReadonlySet<string>; // those that may write an `impl`
 };
 
 // What these match does not start with `::`.
 const WITHOUT_SEPARATOR = words("ident lifetime literal block vis");
 const NO_WORDS_END = words("( [ { , ; =>");
+
+const NOT_MATCHED: ReadonlyMap<string, Matched> = new Map();
+const NO_CALL = { words: NO_WORDS, holdsNames: false };
 
 /** What each metavariable of the matcher from `from` to `to` stands for. */
 function matchedIn(
@@ -122,53 +137,93 @@ function isFirst(tokens: Tokens, i: number): boolean {
 	return NO_WORDS_END.has(tokens.text(close + 1)) && isFirst(tokens, i - 2);
 }
 
-/** What each rule does of the macro whose rules open at `open`. */
-function rulesAt(
-	tokens: Tokens,
-	open: number,
-	isNested: boolean,
-	known: Known,
-): Statements[] {
-	const unread: Statements = {
-		...newOutcome(),
-		effect: "any",
-		any: true,
-		given: true,
-		splits: true,
-		calls: [],
-	};
+type Range = readonly [from: number, to: number];
+
+/** Where the matcher and the body of each rule stand; null when they cannot be read. */
+function rangesOf({
+	tokens,
+	open,
+}: Definition): { matcher: Range; body: Range }[] | null {
 	const end = tokens.closers.get(open);
-	if (end === undefined) return [unread];
-	const rules: Statements[] = [];
+	if (end === undefined) return null;
+	const found: { matcher: Range; body: Range }[] = [];
 	for (let i = open + 1; i < end; i++) {
 		if (tokens.text(i) === ";") continue;
 		const matcher = tokens.closers.get(i) ?? end;
 		const from = matcher + 2;
 		const to = tokens.closers.get(from);
-		if (to === undefined || tokens.text(matcher + 1) !== "=>") return [unread];
-		const matched = matchedIn(tokens, i, matcher);
-		const part = { tokens, from: from + 1, to, matched, isNested };
-		const rule = readStatements({ ...part, isOpen: false }, known);
-		rule.splits ||= isNested || maySplit(tokens, i, matcher);
-		rules.push(rule);
+		if (to === undefined || tokens.text(matcher + 1) !== "=>") return null;
+		found.push({ matcher: [i + 1, matcher], body: [from + 1, to] });
 		i = to;
 	}
-	return rules;
+	return found;
 }
 
-/** Every `macro_rules!` of a text, those in bodies and in other macros too, with the place where its rules open. */
-function* definitionsIn(
-	tokens: Tokens,
-): Generator<{ name: string; open: number; isNested: boolean }> {
+/** What each rule of a macro does. */
+function statementsOf(definition: Definition, known: Known): Statements[] {
+	const { tokens, isNested } = definition;
+	const ranges = rangesOf(definition);
+	if (!ranges)
+		return [
+			{
+				...newOutcome(),
+				effect: "any",
+				any: true,
+				given: true,
+				splits: true,
+				imports: true,
+				unread: true,
+				mentions: true,
+				calls: [],
+			},
+		];
+	return ranges.map(({ matcher, body }) => {
+		const matched = matchedIn(tokens, ...matcher);
+		const part = { tokens, from: body[0], to: body[1], matched, isNested };
+		const rule = readStatements(
+			{ ...part, isOpen: false, isExpanded: false },
+			known,
+		);
+		rule.splits ||= isNested || maySplit(tokens, ...matcher);
+		return rule;
+	});
+}
+
+function rulesOf(definition: Definition): readonly Rule[] | null {
+	if (definition.rules === undefined) {
+		const rules = definition.isNested
+			? [null]
+			: (rangesOf(definition) ?? [null]).map(
+					(at) => at && ruleOf(definition.tokens, at.matcher, at.body),
+				);
+		const read = rules.filter((rule) => rule !== null);
+		definition.rules = read.length === rules.length ? read : null;
+	}
+	return definition.rules;
+}
+
+/** Every `macro_rules!` of a file, those in bodies and in other macros too. */
+function* definitionsIn({
+	file,
+	source,
+}: FileDecls): Generator<Definition, void> {
+	if (!source.includes("macro_rules")) return;
+	const tokens = Tokens.of(source);
 	let nestedUntil = 0;
+	const blockEnds: number[] = []; // of the braces around `i`
 	for (let i = 0; i < tokens.list.length; i++) {
+		while (blockEnds.length > 0 && blockEnds.at(-1)! <= i) blockEnds.pop();
+		if (tokens.text(i) === "{")
+			blockEnds.push(tokens.closers.get(i) ?? tokens.list.length);
 		if (tokens.text(i) !== "macro_rules" || tokens.text(i + 1) !== "!")
 			continue;
 		const isUnnamed = tokens.text(i + 2) === "$";
 		const open = isUnnamed ? i + 4 : i + 3;
 		const isNested = i < nestedUntil;
 		const name = isUnnamed ? UNNAMED : plain(tokens.text(i + 2));
-		yield { name, open, isNested };
+		const end = tokens.list[blockEnds.at(-1) ?? Infinity]?.start ?? Infinity;
+		const seenIn = [tokens.list[i].start, end] as const;
+		yield { name, file, tokens, open, isNested, seenIn };
 		nestedUntil = Math.max(nestedUntil, tokens.closers.get(open) ?? 0);
 	}
 }
@@ -177,8 +232,49 @@ function* definitionsIn(
 const macrosIn = ({ own }: Known, { names, inPaths }: Words): string[] =>
 	[...names, ...inPaths].filter((name) => own.has(name));
 
+/** Counts what a macro that arguments name may do when it is not of the repo. Tells whether that changed `into`. */
+function addGiven(into: Outcome, { own }: Known, given: Words): boolean {
+	const isOwn = (name: string): boolean => own.has(name);
+	if ([...given.names].every(isOwn) && [...given.inPaths].every(isOwn))
+		return false;
+	const { unread } = into;
+	const size = sizeOf(into);
+	addUnread(into, given);
+	return !unread || sizeOf(into) > size;
+}
+
+// How many names the macros of a repo may hand on, all in all. Far more than in real code.
+const MOST_HANDED_ON = 2 ** 20;
+
+/**
+ * Counts the names that macros hand on to those that call them, or to where they are called. When there are too many, all
+ * macros of the repo may define any name: the ones that were read first are no better than the others.
+ */
+class HandedOn {
+	private left = MOST_HANDED_ON;
+
+	get isFull(): boolean {
+		return this.left < 0;
+	}
+
+	/** `from`, or what is left of it when no more names are taken. */
+	take(from: Outcome): Outcome {
+		if (!from.any) this.left -= sizeOf(from);
+		return this.isFull ? withoutNames(from) : from;
+	}
+}
+
+function withoutNames(from: Outcome): Outcome {
+	const { names, inPaths, mentioned } = newOutcome();
+	return { ...from, names, inPaths, mentioned };
+}
+
 /** Adds to each macro what those do that it calls, until nothing changes. */
-function follow(known: Known, texts: ReadonlyMap<string, Statements[]>) {
+function follow(
+	known: Known,
+	texts: ReadonlyMap<string, Statements[]>,
+	handedOn: HandedOn,
+): Map<string, Outcome> {
 	const outcomes = new Map<string, Outcome>();
 	const callers = new Map<string, { by: string; call: Call }[]>();
 	// The calls that are known, by the names in their arguments: nested ones share those.
@@ -196,7 +292,7 @@ function follow(known: Known, texts: ReadonlyMap<string, Statements[]>) {
 		const own = newOutcome();
 		for (const rule of rules) {
 			// A rule does to its own macro what a call with metavariables would do.
-			addCall(own, rule, { macro: name, words: NO_WORDS, holdsNames: true });
+			addCall(own, rule, { words: NO_WORDS, holdsNames: true });
 			for (const call of rule.calls) addCaller(name, call);
 		}
 		outcomes.set(name, own);
@@ -206,8 +302,10 @@ function follow(known: Known, texts: ReadonlyMap<string, Statements[]>) {
 		stale.delete(macro);
 		const from = outcomes.get(macro)!;
 		for (const { by, call } of [...(callers.get(macro) ?? [])]) {
-			if (handOn(outcomes.get(by)!, from, call)) stale.add(by);
+			const into = outcomes.get(by)!;
+			if (addCall(into, handedOn.take(from), call)) stale.add(by);
 			if (!from.runsGiven) continue;
+			if (addGiven(into, known, call.words)) stale.add(by);
 			for (const macro of macrosIn(known, call.words))
 				addCaller(by, { ...call, macro });
 		}
@@ -215,150 +313,333 @@ function follow(known: Known, texts: ReadonlyMap<string, Statements[]>) {
 	return outcomes;
 }
 
+// Behind one of these `impl` is a type.
+const BEFORE_IMPL_TYPE = words("-> : & < = + dyn as mut");
+
+/** Whether the word at `i` is an `impl` that is no type. */
+function isImpl(tokens: Tokens, i: number): boolean {
+	if (tokens.text(i) !== "impl" || !tokens.isWord(i)) return false;
+	if (BEFORE_IMPL_TYPE.has(tokens.text(i - 1))) return false;
+	if (!["(", ","].includes(tokens.text(i - 1))) return true;
+	// In a list only a header has `for`, and only a macro is given the word alone.
+	let at = i + 1;
+	while (at < tokens.list.length && !/^[,;){]$|^for$/u.test(tokens.text(at)))
+		at = (tokens.closers.get(at) ?? at) + 1;
+	return at === i + 1 || ["for", "{"].includes(tokens.text(at));
+}
+
+/** The macros with an `impl` in their text, and those that name or write one of them. */
+function implementing(
+	definitions: ReadonlyMap<string, readonly Definition[]>,
+): Set<string> {
+	const found = new Set<string>();
+	const naming = new Map<string, string[]>();
+	const byFile = new Map<Tokens, Definition[]>();
+	for (const list of definitions.values())
+		for (const definition of list) addTo(byFile, definition.tokens, definition);
+	for (const [tokens, list] of byFile) {
+		const starts = new Map(list.map((d) => [d.open, d.name]));
+		const around: { name: string; end: number }[] = [];
+		for (let i = 0; i < tokens.list.length; i++) {
+			while (around.length > 0 && around.at(-1)!.end <= i) around.pop();
+			const by = around.at(-1)?.name;
+			const name = starts.get(i);
+			if (by !== undefined) {
+				if (isImpl(tokens, i)) found.add(by);
+				const named = name ?? tokens.name(i);
+				if (named !== undefined && definitions.has(named))
+					addTo(naming, named, by);
+			}
+			if (name !== undefined)
+				around.push({
+					name,
+					end: tokens.closers.get(i) ?? tokens.list.length,
+				});
+		}
+	}
+	// The set grows while it is read.
+	for (const name of found)
+		for (const by of naming.get(name) ?? []) found.add(by);
+	return found;
+}
+
+function rootsOf(graph: ModuleGraph): Roots {
+	const inside = new Set<string>();
+	const outside = new Set<string>();
+	const crates = new Set(graph.modules.map((module) => module.crate));
+	for (const { path } of graph.modules)
+		if (path.length > 0) inside.add(path.at(-1)!);
+	for (const { crate } of crates) {
+		for (const name of crate?.names.keys() ?? []) inside.add(name);
+		for (const name of crate?.outside.keys() ?? []) outside.add(name);
+	}
+	return { inside, outside };
+}
+
+/** The macros that the `use` lines of a file take from another crate, by their names there. */
+function takenIn(file: FileDecls, roots: Roots): Set<string> {
+	const taken = new Set<string>();
+	for (const { alias, path } of [...file.uses, ...file.localUses])
+		if (path.length > 1 && !STD_CRATES.has(path[0]) && mayLeave(roots, path))
+			taken.add(alias ?? path.at(-1)!);
+	return taken;
+}
+
 const macros = new WeakMap<ModuleGraph, Macros>();
 
 function macrosOf(graph: ModuleGraph): Macros {
 	const done = macros.get(graph);
 	if (done) return done;
-	const files = new Map<string, Set<string>>();
+	const files = [...graph.files.values()];
 	const aliases = new Map<string, Set<string>>();
-	const defined: { name: string; read: (known: Known) => Statements[] }[] = [];
-	for (const file of graph.files.values()) {
-		for (const { alias, path } of [...file.uses, ...file.localUses]) {
-			const original = path.at(-1);
-			if (alias && original && alias !== original)
-				aliases.set(alias, (aliases.get(alias) ?? new Set()).add(original));
-		}
-		if (!file.source.includes("macro_rules")) continue;
-		const tokens = new Tokens(lexRust(file.source));
-		for (const { name, open, isNested } of definitionsIn(tokens)) {
-			defined.push({
-				name,
-				read: (known) => rulesAt(tokens, open, isNested, known),
-			});
-			if (!isNested)
-				files.set(name, (files.get(name) ?? new Set()).add(file.file));
-		}
+	for (const { alias, path } of files.flatMap((f) => [
+		...f.uses,
+		...f.localUses,
+	])) {
+		const original = path.at(-1);
+		if (alias && original && alias !== original)
+			aliases.set(alias, (aliases.get(alias) ?? new Set()).add(original));
 	}
-	const known = { own: new Set(defined.map((d) => d.name)), aliases };
-	const texts = new Map<string, Statements[]>();
-	for (const { name, read } of defined) {
-		const rules = texts.get(name) ?? [];
-		for (const rule of read(known)) rules.push(rule);
-		texts.set(name, rules);
-	}
-	const found = { ...known, outcomes: follow(known, texts), files };
+	const definitions = new Map<string, Definition[]>();
+	for (const file of files)
+		for (const found of definitionsIn(file))
+			addTo(definitions, found.name, found);
+	const roots = rootsOf(graph);
+	const taken = new Set(files.flatMap((file) => [...takenIn(file, roots)]));
+	const own = new Set(definitions.keys());
+	const mayBeTaken = (name: string): boolean => taken.has(name);
+	const known = { own, aliases, roots, taken, mayBeTaken };
+	const texts = new Map(
+		[...definitions].map(([name, list]) => [
+			name,
+			list.flatMap((definition) => statementsOf(definition, known)),
+		]),
+	);
+	const handedOn = new HandedOn();
+	const outcomes = follow(known, texts, handedOn);
+	if (handedOn.isFull) for (const found of outcomes.values()) found.any = true;
+	const found = {
+		...known,
+		definitions,
+		outcomes,
+		implementing: implementing(definitions),
+	};
 	macros.set(graph, found);
 	return found;
 }
 
-/** Whether a path, or a `use` line of the file, takes the macro from somewhere else than the crate. */
-function isTaken(file: FileDecls, path: readonly string[]): boolean {
-	const leaves = (from: readonly string[]): boolean =>
-		from.length > 1 && !KEYWORD_SEGMENTS.has(from[0]);
-	const name = path.at(-1);
-	return (
-		leaves(path) ||
-		[...file.uses, ...file.localUses].some(
-			(use) => (use.alias ?? use.path.at(-1)) === name && leaves(use.path),
-		)
-	);
+/** What the `use` lines of a file bring from other crates. `hasGlob`: one of them is a glob, which may bring any macro. */
+type FromOutside = { names: ReadonlySet<string>; hasGlob: boolean };
+
+const fromOutside = new WeakMap<FileDecls, FromOutside>();
+
+function broughtTo(file: FileDecls, roots: Roots): FromOutside {
+	let found = fromOutside.get(file);
+	if (!found) {
+		const hasGlob = [...file.uses, ...file.localUses].some(
+			({ glob, path }) =>
+				glob && !STD_CRATES.has(path[0]) && mayLeave(roots, path),
+		);
+		found = { names: takenIn(file, roots), hasGlob };
+		fromOutside.set(file, found);
+	}
+	return found;
 }
 
-/** The macros of the repo that a call by `path` may mean. */
-function ownAt(
-	known: Macros,
-	file: FileDecls,
-	path: readonly string[],
-): string[] {
-	const names = namesBehind(known, path.at(-1)!);
-	return ownAmong(known, names, path.length === 1 && !isTaken(file, path));
+/** What is known of the macros that the code of a file calls at an offset. */
+function knownAt(all: Macros, file: FileDecls, at: number): Known {
+	const { names, hasGlob } = broughtTo(file, all.roots);
+	const isSeen = (name: string): boolean =>
+		all.definitions
+			.get(name)
+			?.some(
+				({ file: from, seenIn: [start, end] }) =>
+					from === file.file && start < at && at < end,
+			) === true;
+	const mayBeTaken = (name: string): boolean =>
+		names.has(name) || (hasGlob && all.own.has(name) && !isSeen(name));
+	return { ...all, mayBeTaken };
 }
 
-/** What a macro call is given, read as statements. `isOwn`: the macro is one of the repo. */
-function readGiven(known: Known, given: string, isOwn: boolean): Statements {
-	const tokens = new Tokens(lexRust(given));
+/** What the calls in the arguments of a macro of the repo are, where it writes these as they are. */
+function callsGiven(known: Known, given: string): Call[] {
+	const tokens = Tokens.of(given);
 	const to = tokens.closers.get(0) ?? tokens.list.length;
-	const isOpen = isOwn || mayOpen(tokens.text(0));
-	const part = { tokens, from: 1, to, matched: new Map(), isOpen };
-	return readStatements({ ...part, isNested: false }, known);
+	const part = { tokens, from: 1, to, matched: NOT_MATCHED, isNested: false };
+	return readStatements({ ...part, isOpen: true, isExpanded: false }, known)
+		.calls;
 }
 
 /**
- * Which of the names in `given` the macro at `path` may bind as variables. One that is not of the repo is taken to
- * write its arguments as they are.
+ * Which of the names in `given`, which starts at the offset `at`, the macro at `path` may bind as variables. One that is
+ * not of the repo is taken to write its arguments as they are.
  */
 export function macroEffect(
 	graph: ModuleGraph,
 	scope: Scope,
 	path: readonly string[],
 	given: string,
+	at: number,
 ): Effect {
 	const name = path.at(-1)!;
-	const known = macrosOf(graph);
-	const file = graph.files.get(scope.file)!;
-	const effectOf = (macro: string): Effect => known.outcomes.get(macro)!.effect;
-	const effect = ownAt(known, file, path)
-		.map(effectOf)
-		.reduce(stronger, "none");
+	const all = macrosOf(graph);
+	const known = knownAt(all, graph.files.get(scope.file)!, at);
+	const effectOf = (macro: string): Effect => all.outcomes.get(macro)!.effect;
+	const meanings = meaningsOf(known, path);
+	const effect = meanings.own.map(effectOf).reduce(stronger, "none");
 	const modules = modulesAt(graph, scope.file, scope.modPath);
 	const isOwn =
-		known.files.get(name)?.has(scope.file) ||
+		all.definitions
+			.get(name)
+			?.some((d) => d.file === scope.file && !d.isNested) ||
 		(modules.length > 0 && modules.every((m) => m.crate.macros.has(name)));
 	const own =
-		isOwn && !isTaken(file, path) ? effect : stronger(effect, "written");
+		isOwn && !meanings.isUnread ? effect : stronger(effect, "written");
 	if (own !== "written" || !given.includes("!")) return own;
-	return readGiven(known, given, true)
-		.calls.map(({ macro }) => effectOf(macro))
+	return callsGiven(known, given)
+		.map(({ macro }) => effectOf(macro))
 		.reduce(stronger, own);
 }
 
-// What the arguments of a macro have to hold to define something on their own.
-const MAY_DEFINE =
-	/\b(?:fn|const|static|struct|enum|union|type|mod|trait|use|extern|impl)\b|\w\s*!/u;
+/** What the macro calls of one block or module define. */
+type Defined = {
+	outcome: Outcome;
+	all: Set<string>; // the macros of which each rule counts, since the tokens do not tell which one is taken
+};
 
-/** What the macro call at `node` may define around it; null for nothing. */
-function definedBy(
-	graph: ModuleGraph,
+type Arguments = { macro: string; tokens: Tokens; from: number; to: number };
+
+// What one call may cost beside its own size, which is enough for the rules of real macros.
+const LEAST_BUDGET = 1024;
+const BUDGET_PER_TOKEN = 16;
+
+/** Reads what one macro call defines. */
+class CallReader {
+	private readonly budget: Budget;
+
+	constructor(
+		private readonly all: Macros,
+		private readonly known: Known,
+		private readonly into: Defined,
+		private readonly handedOn: HandedOn,
+		size: number,
+	) {
+		this.budget = { left: LEAST_BUDGET + BUDGET_PER_TOKEN * size };
+	}
+
+	/** Adds what a macro of the repo writes for these arguments, and what the macros write that it calls. */
+	add(call: Arguments): void {
+		const queue = [call];
+		// The queue grows while it is read.
+		for (const at of queue) {
+			const texts = this.expansionsOf(at);
+			if (!texts) {
+				this.addAny(at);
+				continue;
+			}
+			for (const tokens of texts)
+				queue.push(...this.read(tokens, 0, tokens.list.length, false));
+		}
+	}
+
+	/** Adds what these statements define, and gives the macros of the repo that they call. */
+	read(tokens: Tokens, from: number, to: number, isOpen: boolean): Arguments[] {
+		const { calls, ...found } = readStatements(
+			{
+				tokens,
+				from,
+				to,
+				matched: NOT_MATCHED,
+				isNested: false,
+				isOpen,
+				isExpanded: true,
+			},
+			this.known,
+		);
+		addCall(this.into.outcome, found, NO_CALL);
+		return calls.map(({ macro, from, to }) => ({ macro, tokens, from, to }));
+	}
+
+	/** What the macro may write: more than one text where there are several of its name; null when that is open. */
+	private expansionsOf(call: Arguments): Tokens[] | null {
+		const found: Tokens[] = [];
+		for (const definition of this.all.definitions.get(call.macro) ?? []) {
+			const rules = rulesOf(definition);
+			const { tokens, from, to } = call;
+			const text = rules && expand(rules, tokens, from, to, this.budget);
+			if (!text) return null;
+			found.push(text);
+		}
+		return found;
+	}
+
+	/** Adds what the macro does with any of its rules. */
+	private addAny({ macro, tokens, from, to }: Arguments): void {
+		this.addRules(macro, wordsAt(tokens, from, to));
+		const part = { tokens, from, to, matched: NOT_MATCHED, isNested: false };
+		// It may write its arguments as they are.
+		const { calls, ...items } = readStatements(
+			{ ...part, isOpen: true, isExpanded: false },
+			this.known,
+		);
+		addCall(this.into.outcome, items, NO_CALL);
+		for (const call of calls) this.addRules(call.macro, call.words);
+	}
+
+	private addRules(macro: string, given: Words): void {
+		const { all, into, known, handedOn } = this;
+		const add = (name: string): Outcome => {
+			const found = all.outcomes.get(name)!;
+			const isKnown = into.all.has(name);
+			into.all.add(name);
+			const from = isKnown ? withoutNames(found) : handedOn.take(found);
+			addCall(into.outcome, from, { words: given, holdsNames: false });
+			return found;
+		};
+		if (!add(macro).runsGiven) return;
+		for (const name of macrosIn(known, given)) add(name);
+		addGiven(into.outcome, known, given);
+	}
+}
+
+/** Adds what the macro call at `node` may define around it. */
+function addDefined(
+	all: Macros,
 	file: FileDecls,
 	node: Node,
-): Outcome | null {
-	const known = macrosOf(graph);
+	into: Defined,
+	handedOn: HandedOn,
+): void {
+	const { outcome } = into;
 	const tree = isTooDeep(node) ? null : heldBy(node);
-	if (!tree) return null;
-	const path = segmentsIn(node.childForFieldName("macro"), file.source);
-	const own = path ? ownAt(known, file, path) : [];
-	if (path && own.length === 0)
-		if (isReading(path.at(-1)!) || isLogging(graph, path)) return null;
-	const given = textIn(file.source, tree);
-	const found = newOutcome();
-	const add = (macro: string, words: Words): void => {
-		const from = known.outcomes.get(macro)!;
-		addCall(found, from, { macro, words, holdsNames: false });
-		for (const word of from.runsGiven ? macrosIn(known, words) : [])
-			addCall(found, known.outcomes.get(word)!, {
-				macro: word,
-				words,
-				holdsNames: false,
-			});
-	};
-	const tokens = new Tokens(own.length > 0 ? lexRust(given) : []);
-	const written = wordsAt(tokens, 0, tokens.list.length);
-	for (const macro of own) add(macro, written);
-	if (MAY_DEFINE.test(given)) {
-		const { calls, ...items } = readGiven(known, given, own.length > 0);
-		addCall(found, items, { macro: "", words: NO_WORDS, holdsNames: false });
-		for (const { macro, words } of calls) add(macro, words);
+	if (!tree) {
+		outcome.any = outcome.imports = outcome.unread = true;
+		return;
 	}
-	if (found.splits) for (const name of found.inPaths) found.names.add(name);
-	return { ...found, inPaths: new Set() };
+	const known = knownAt(all, file, node.startIndex);
+	const path = segmentsIn(node.childForFieldName("macro"), file.source);
+	const { own, isUnread, isThreadLocal } = path
+		? meaningsOf(known, path)
+		: { own: [], isUnread: true, isThreadLocal: false };
+	if (own.length === 0 && !isUnread && !isThreadLocal) return;
+	const tokens = Tokens.of(textIn(file.source, tree));
+	const to = tokens.closers.get(0) ?? tokens.list.length;
+	const reader = new CallReader(all, known, into, handedOn, to);
+	for (const macro of own) reader.add({ macro, tokens, from: 1, to });
+	if (!isUnread && !isThreadLocal) return;
+	if (isUnread) addUnread(outcome, wordsAt(tokens, 1, to));
+	const isOpen = isThreadLocal || tokens.text(0) === "{";
+	for (const call of reader.read(tokens, 1, to, isOpen)) reader.add(call);
 }
 
 /** The block, module or file in which a macro call is a statement or an item. */
 function listAround(node: Node): Node | null {
 	const { parent } = node;
-	return parent?.type === "expression_statement" ? parent.parent : parent;
+	const list = parent?.type === "expression_statement" ? parent.parent : parent;
+	return list && LISTS.has(list.type) ? list : null;
 }
+
+const LISTS = words("block source_file declaration_list");
 
 /** The inline modules of a file down to the one with the items of `list`; null for the list of something else. */
 function modPathOf(list: Node, source: string): string[] | null {
@@ -378,35 +659,52 @@ const generated = new WeakMap<FileDecls, Map<number, Generated>>();
 
 /** Finds what the macros may define in the blocks and modules in which they are called. */
 export function readGenerated(graph: ModuleGraph): void {
+	const all = macrosOf(graph);
+	const handedOn = new HandedOn();
+	const lists: { file: FileDecls; node: Node; defined: Defined }[] = [];
 	for (const file of graph.files.values()) {
-		const lists = new Map<number, { node: Node; defined: Outcome }>();
-		const calls = file.tree.rootNode.descendantsOfType("macro_invocation");
-		for (const node of calls) {
-			const defined = node && definedBy(graph, file, node);
-			if (!defined) continue;
-			if (defined.names.size === 0 && !defined.any && !defined.imports)
-				continue;
-			const list = listAround(node);
+		const here = new Map<number, Defined>();
+		for (const node of file.tree.rootNode.descendantsOfType(
+			"macro_invocation",
+		)) {
+			const list = node && listAround(node);
 			if (!list) continue;
-			const known = lists.get(list.id)?.defined;
-			if (known)
-				addCall(known, defined, {
-					macro: "",
-					words: NO_WORDS,
-					holdsNames: false,
-				});
-			else lists.set(list.id, { node: list, defined });
+			let defined = here.get(list.id);
+			if (!defined) {
+				defined = { outcome: newOutcome(), all: new Set() };
+				here.set(list.id, defined);
+				lists.push({ file, node: list, defined });
+			}
+			addDefined(all, file, node, defined, handedOn);
 		}
-		const blocks = new Map<number, Generated>();
-		for (const { node, defined } of lists.values()) {
-			if (node.type === "block") blocks.set(node.startIndex, defined);
-			if (node.type !== "source_file" && node.type !== "declaration_list")
-				continue;
-			const modPath = modPathOf(node, file.source);
-			for (const module of modPath ? modulesAt(graph, file.file, modPath) : [])
-				module.generated = defined;
+		generated.set(file, new Map());
+	}
+	for (const { file, node, defined } of lists) {
+		const { outcome } = defined;
+		outcome.any ||= handedOn.isFull && defined.all.size > 0;
+		if (outcome.splits)
+			for (const name of outcome.inPaths) outcome.names.add(name);
+		if (node.type === "block") {
+			const { names, any, imports } = outcome;
+			if (names.size > 0 || any || imports)
+				generated.get(file)!.set(node.startIndex, outcome);
+			continue;
 		}
-		generated.set(file, blocks);
+		const modPath = modPathOf(node, file.source);
+		for (const module of modPath ? modulesAt(graph, file.file, modPath) : []) {
+			// Two modules of one name share what their macros define.
+			const before = module.generated;
+			module.generated = {
+				names: new Set([...(before?.names ?? []), ...outcome.names]),
+				any: outcome.any || before?.any === true,
+				imports: outcome.imports || before?.imports === true,
+			};
+			if (outcome.unread)
+				module.unread = new Set([
+					...(module.unread ?? []),
+					...outcome.mentioned,
+				]);
+		}
 	}
 }
 
@@ -415,8 +713,21 @@ export const generatedAt = (file: FileDecls, start: number): Generated | null =>
 	generated.get(file)?.get(start) ?? null;
 
 /** Whether the macro call at `node` may write an `impl`. */
-export const mayImplement = (
+export function mayImplement(
 	graph: ModuleGraph,
 	file: FileDecls,
 	node: Node,
-): boolean => definedBy(graph, file, node)?.impls ?? false;
+): boolean {
+	const tree = heldBy(node);
+	if (!tree) return true;
+	const all = macrosOf(graph);
+	const path = segmentsIn(node.childForFieldName("macro"), file.source);
+	const known = knownAt(all, file, node.startIndex);
+	const mayWrite = (name: string): boolean => all.implementing.has(name);
+	if (path && meaningsOf(known, path).own.some(mayWrite)) return true;
+	const tokens = Tokens.of(textIn(file.source, tree));
+	return (
+		tokens.list.some((_, i) => isImpl(tokens, i)) ||
+		macrosIn(known, wordsAt(tokens, 1, tokens.list.length)).some(mayWrite)
+	);
+}

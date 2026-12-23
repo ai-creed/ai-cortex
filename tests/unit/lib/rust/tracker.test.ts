@@ -932,11 +932,12 @@ it("does not link a trait path whose owner does not resolve", async () => {
 	const items = `
 pub mod stm { pub trait AsC { fn is_hex(self) -> bool; } impl AsC for u8 { fn is_hex(self) -> bool { true } } }
 use crate::stm::*;
-macro_rules! mk { ($n:ident) => { fn $n() {} } }
-mk!(zz);`;
-	expect(await probe(items, "", "AsC::is_hex(b'0');", "is_hex")).toEqual([
-		"::is_hex",
-	]);
+macro_rules! mk { ($n:ident) => { fn $n() {} } }`;
+	const body = "AsC::is_hex(b'0');";
+	const call = (macro: string) =>
+		probe(`${items}\n${macro}`, "", body, "is_hex");
+	expect(await call("dep::mk!(zz);")).toEqual(["::is_hex"]);
+	expect(await call("mk!(zz);")).toEqual(["src/lib.rs::stm.u8.is_hex"]);
 });
 
 const GLOBS = `${PRELUDE}

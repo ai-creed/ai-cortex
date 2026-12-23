@@ -1,11 +1,7 @@
 // What a macro does to the names of the block in which it is a statement, read from the statements that it writes.
-import {
-	isIdentifier,
-	KEYWORDS,
-	matchingBrackets,
-	type Token,
-} from "./lexer.js";
+import { KEYWORDS } from "./lexer.js";
 import { LOGGING, plain } from "./macro-bindings.js";
+import type { Tokens } from "./macro-tokens.js";
 import { STD_CRATES } from "./prelude.js";
 import { LISTED_MACROS } from "./source.js";
 import { words } from "./std-table.js";
@@ -28,10 +24,12 @@ export type Outcome = {
 	inPaths: Set<string>; // names of items too if `splits`
 	any: boolean; // it may define an item of any name, such as through a glob
 	imports: boolean; // it may write a `use` line
-	impls: boolean; // it may write an `impl`
 	given: boolean; // it may define items under the names that its arguments write
 	runsGiven: boolean; // it calls a macro that its arguments name
 	splits: boolean; // it, or a macro that it calls, may take a path in its arguments apart
+	unread: boolean; // it may call a macro whose rules are not read
+	mentioned: Set<string>; // the names that such a macro is given
+	mentions: boolean; // and it may be given those of the arguments
 };
 
 export const newOutcome = (): Outcome => ({
@@ -40,15 +38,13 @@ export const newOutcome = (): Outcome => ({
 	inPaths: new Set(),
 	any: false,
 	imports: false,
-	impls: false,
 	given: false,
 	runsGiven: false,
 	splits: false,
+	unread: false,
+	mentioned: new Set(),
+	mentions: false,
 });
-
-// A macro that defines more names than that is taken to define any, or each would be handed on by every macro that calls
-// it, one after the other.
-const MOST_NAMES = 64;
 
 /** The names in the arguments of a macro. `inPaths`: those that stand in a path, such as `a` and `b` in `a::b`. */
 export type Words = Readonly<{
@@ -70,10 +66,21 @@ export function wordsAt(tokens: Tokens, from: number, to: number): Words {
 	return { names, inPaths };
 }
 
+const addAll = (to: Set<string>, from: Iterable<string>): void => {
+	for (const name of from) to.add(name);
+};
+
 function addNames(into: Outcome, { names, inPaths }: Words): void {
 	if (into.any) return;
-	for (const name of names) into.names.add(name);
-	for (const name of inPaths) into.inPaths.add(name);
+	addAll(into.names, names);
+	addAll(into.inPaths, inPaths);
+}
+
+/** Counts the words that a macro of another crate is given. */
+export function addUnread(into: Outcome, { names, inPaths }: Words): void {
+	into.unread = true;
+	addAll(into.mentioned, names);
+	addAll(into.mentioned, inPaths);
 }
 
 /** The call of a macro of the repo. `words`: those in its arguments, or in those of a call around it. */
@@ -81,33 +88,38 @@ export type Call = {
 	macro: string;
 	words: Words;
 	holdsNames: boolean; // its arguments hold metavariables that may be names
+	from: number; // where its arguments start and end
+	to: number;
 };
 
-/** Adds what a call of the macro that does `from` does to the macro that does `into`. Tells whether that changed it. */
-export function handOn(into: Outcome, from: Outcome, call: Call): boolean {
-	const isChanged = addCall(into, from, call);
-	into.any ||= into.names.size + into.inPaths.size > MOST_NAMES;
-	return isChanged;
-}
+export const sizeOf = ({ names, inPaths, mentioned }: Outcome): number =>
+	names.size + inPaths.size + mentioned.size;
 
 /** Adds what a call of the macro that does `from` does. Tells whether that changed `into`. */
-export function addCall(into: Outcome, from: Outcome, call: Call): boolean {
-	const { names, inPaths, ...flags } = into;
-	const size = names.size + inPaths.size;
+export function addCall(
+	into: Outcome,
+	from: Outcome,
+	call: Pick<Call, "words" | "holdsNames">,
+): boolean {
+	const flags = { ...into };
+	const size = sizeOf(into);
 	into.any ||= from.any;
 	into.imports ||= from.imports;
-	into.impls ||= from.impls;
 	into.splits ||= from.splits;
+	into.unread ||= from.unread;
 	addNames(into, from);
+	addAll(into.mentioned, from.mentioned);
 	if (from.given) addNames(into, call.words);
+	if (from.mentions) addUnread(into, call.words);
 	if (from.effect === "every") into.effect = "every";
 	if (call.holdsNames) {
 		into.effect = stronger(into.effect, from.effect);
 		into.given ||= from.given;
 		into.runsGiven ||= from.runsGiven;
+		into.mentions ||= from.mentions;
 	}
 	return (
-		names.size + inPaths.size > size ||
+		sizeOf(into) > size ||
 		Object.entries(flags).some(([key, value]) => into[key as "any"] !== value)
 	);
 }
@@ -117,14 +129,23 @@ export type Statements = Outcome & { calls: Call[] };
 
 type Names = ReadonlyMap<string, ReadonlySet<string>>;
 
+/** The first names of paths: of what the repo has, and of the crates from outside. */
+export type Roots = Record<"inside" | "outside", ReadonlySet<string>>;
+
 /** `own`: the macros of the repo. `aliases`: what is behind the names that `use` lines give. */
-export type Known = { own: ReadonlySet<string>; aliases: Names };
+export type Known = {
+	own: ReadonlySet<string>;
+	aliases: Names;
+	roots: Roots;
+	taken: ReadonlySet<string>; // the names that `use` lines of the repo take from another crate
+	mayBeTaken: (name: string) => boolean; // whether one may bring this name to where the code stands
+};
 
 /** Stands for the macros of the repo whose name is made by another macro. */
 export const UNNAMED = "$";
 
 /** The names that a macro may have been defined by: `name`, and what it is an alias of. */
-export function namesBehind({ aliases }: Known, name: string): Set<string> {
+function namesBehind({ aliases }: Known, name: string): Set<string> {
 	const found = new Set([name]);
 	// The set grows while it is read.
 	for (const at of found)
@@ -148,67 +169,69 @@ const BEFORE_EXPRESSION = words("= return break if match while in & | !");
 const NO_START = words(
 	"= . :: : -> & | ! < > - / % ^ += -= return break in match if while for as impl dyn mut ref fn struct enum union type mod trait",
 );
-const BEFORE_TYPE = words(": -> & ( , < + = dyn as");
 const BETWEEN = words("as in if else for where");
 
 // Far more than what stands between a word and the name behind it in real rules.
 export const MOST_STEPS = 32;
 
-// Macros of std that bind nothing, beside those whose arguments are read as code.
+// Macros of std that bind and define nothing, beside those whose arguments are read as code.
 const READING_MACROS = words(
-	"concat stringify env option_env include_str include_bytes compile_error format_args line column file module_path cfg",
+	"concat stringify env option_env include_str include_bytes compile_error format_args line column file module_path cfg asm global_asm naked_asm",
 );
 
-/**
- * Whether a macro of another crate that is called with `bracket` may take off the brackets in its arguments, as
- * `cfg_if!` does. In `(...)` it is given expressions, and what is in the braces of those stays there.
- */
-export const mayOpen = (bracket: string): boolean => bracket === "{";
+const OWN_ROOTS = words("$ crate self super");
 
-/** Whether a macro that is not of the repo only reads its arguments. */
-export const isReading = (macro: string): boolean =>
-	LISTED_MACROS.has(macro) || READING_MACROS.has(macro) || LOGGING.has(macro);
+/** The first name of a path, which may start with `::`. */
+const rootOf = ([first, second]: readonly string[]): string =>
+	first === "" ? second : first;
 
-/** Tokens, and the bracket that belongs to each. */
-export class Tokens {
-	readonly closers: ReadonlyMap<number, number>;
-	private readonly openers: ReadonlyMap<number, number>;
+/** Whether a path of more than one name may lead out of the repo. */
+export function mayLeave(
+	{ inside, outside }: Roots,
+	path: readonly string[],
+): boolean {
+	const root = rootOf(path);
+	return !OWN_ROOTS.has(root) && (!inside.has(root) || outside.has(root));
+}
 
-	constructor(readonly list: Token[]) {
-		this.closers = matchingBrackets(list);
-		this.openers = new Map([...this.closers].map(([from, to]) => [to, from]));
+/** What a macro may be. More than one of these can be there. */
+export type Meanings = {
+	own: readonly string[]; // macros of the repo
+	isUnread: boolean; // one that is not read
+	isThreadLocal: boolean; // the one of std, which defines the `static` items in its arguments and nothing else
+};
+
+/** What the macro at `path` may be. One that only reads its arguments, such as `assert!`, is none of these. */
+export function meaningsOf(known: Known, path: readonly string[]): Meanings {
+	const name = path.at(-1)!;
+	const isAlone = path.length === 1;
+	const root = rootOf(path);
+	const isForeign = isAlone
+		? known.mayBeTaken(name)
+		: mayLeave(known.roots, path) || known.taken.has(name);
+	const isElsewhere =
+		!isAlone &&
+		!OWN_ROOTS.has(root) &&
+		!known.roots.inside.has(root) &&
+		!known.aliases.has(root);
+	const behind = isElsewhere ? new Set([name]) : namesBehind(known, name);
+	const own = isElsewhere ? [] : [...behind].filter((n) => known.own.has(n));
+	if (own.length === 0 && behind.size === 1) {
+		const isOfStd = !isForeign || (!isAlone && STD_CRATES.has(root));
+		const isReading =
+			LISTED_MACROS.has(name) ||
+			LOGGING.has(name) ||
+			(isOfStd && READING_MACROS.has(name));
+		if (isReading) return { own, isUnread: false, isThreadLocal: false };
+		if (isOfStd && name === "thread_local")
+			return { own, isUnread: false, isThreadLocal: true };
 	}
-
-	text(i: number): string {
-		return this.list[i]?.text ?? "";
-	}
-
-	/** Whether a word stands at `i`, and no lifetime. */
-	isWord(i: number): boolean {
-		const token = this.list[i];
-		return token !== undefined && isIdentifier(token);
-	}
-
-	/** The word at `i`, unless it is a keyword or the name of a metavariable. */
-	name(i: number): string | undefined {
-		return this.isWord(i) &&
-			!KEYWORDS.has(this.text(i)) &&
-			this.text(i - 1) !== "$"
-			? plain(this.text(i))
-			: undefined;
-	}
-
-	isVariable(i: number): boolean {
-		return (
-			this.text(i) === "$" && this.isWord(i + 1) && this.text(i + 1) !== "crate"
-		);
-	}
-
-	/** The `(` of the repetition that ends at `i`, if one does. */
-	repetitionTo(i: number): number | undefined {
-		const open = this.openers.get(i);
-		return open !== undefined && this.text(open - 1) === "$" ? open : undefined;
-	}
+	const isUnread =
+		isForeign ||
+		own.length === 0 ||
+		[...behind].some((n) => !known.own.has(n) && !known.aliases.has(n));
+	if (own.length === 0 && isAlone && known.own.has(UNNAMED)) own.push(UNNAMED);
+	return { own, isUnread, isThreadLocal: false };
 }
 
 /** What a metavariable stands for. `isRun`: it is matched as `$($t:tt)*`, so what it holds stays in its order. */
@@ -223,6 +246,7 @@ type Part = {
 	// It stands inside of the rules of another macro, which may have replaced some of its metavariables.
 	isNested: boolean;
 	isOpen: boolean; // a macro may take off the brackets in it
+	isExpanded: boolean; // it is what a macro has written, and what the calls in it write is read on its own
 };
 
 /** Reads one part of a text of statements. */
@@ -231,18 +255,14 @@ class StatementReader {
 	private openUntil = 0; // up to here the brackets lie that a macro may take off
 	private words = NO_WORDS;
 	private wordsUntil = 0; // the end of the arguments that hold `words`
-	private readonly held: Int32Array; // how many metavariables that may hold names stand before each token
+	private mentionedUntil = 0; // the end of those that a macro of another crate was given
+	private held: Int32Array | undefined; // how many metavariables that may hold names stand before each token
 
 	constructor(
 		private readonly part: Part,
 		private readonly known: Known,
 	) {
-		const { from, to, isOpen } = part;
-		this.held = new Int32Array(to - from + 1);
-		for (let i = from; i < to; i++)
-			this.held[i - from + 1] =
-				this.held[i - from] + (this.holdsName(i) ? 1 : 0);
-		if (isOpen) this.openUntil = to;
+		if (part.isOpen) this.openUntil = part.to;
 	}
 
 	private bind(effect: Effect): void {
@@ -262,7 +282,14 @@ class StatementReader {
 	}
 
 	private holdNames(from: number, to: number): boolean {
-		const { from: start } = this.part;
+		const { from: start, matched, isExpanded } = this.part;
+		if (matched.size === 0 && isExpanded) return false;
+		if (!this.held) {
+			this.held = new Int32Array(this.part.to - start + 1);
+			for (let i = start; i < this.part.to; i++)
+				this.held[i - start + 1] =
+					this.held[i - start] + (this.holdsName(i) ? 1 : 0);
+		}
 		return this.held[to - start] > this.held[from - start];
 	}
 
@@ -316,7 +343,6 @@ class StatementReader {
 		if (text === "let")
 			return LOOP_OR_BRANCH.has(previous) ? i : this.pattern(i);
 		if (text === "use") return this.useLine(i);
-		if (text === "impl") this.found.impls ||= !BEFORE_TYPE.has(previous);
 		if (text === "crate" && previous === "extern") {
 			const isRenamed = tokens.text(i + 2) === "as";
 			this.item(isRenamed ? i + 2 : i);
@@ -402,25 +428,46 @@ class StatementReader {
 		const { tokens } = part;
 		const end = tokens.closers.get(at + 2) ?? Infinity;
 		if (end > part.to) return this.giveUp();
+		const path = [plain(tokens.text(at))];
 		let start = at;
-		while (tokens.text(start - 1) === "::")
-			start -= tokens.text(start - 3) === "$" ? 3 : 2;
+		while (tokens.text(start - 1) === "::") {
+			start--;
+			if (!tokens.isWord(start - 1)) break;
+			start--;
+			path.unshift(tokens.text(start));
+			if (tokens.text(start - 1) === "$") start--;
+		}
 		if (BEFORE_EXPRESSION.has(tokens.text(start - 1))) return end;
-		const name = plain(tokens.text(at));
-		const behind = namesBehind(known, name);
-		const own = ownAmong(known, behind, start === at);
-		const isKnown = known.own.has(name) || behind.size > 1;
-		if (!isKnown && isReading(name)) return end;
-		if (own.length > 0) this.enter(at + 3, end);
-		else if (mayOpen(tokens.text(at + 2)))
+		const { own, isUnread, isThreadLocal } = meaningsOf(known, path);
+		if (isThreadLocal) {
 			this.openUntil = Math.max(this.openUntil, end);
+			return at + 2;
+		}
+		if (own.length === 0 && !isUnread) return end;
 		const holdsNames = this.holdNames(at + 3, end);
+		if (part.isExpanded) this.words = NO_WORDS;
+		else if (own.length > 0) this.enter(at + 3, end);
 		for (const macro of own)
-			found.calls.push({ macro, words: this.words, holdsNames });
-		const isOutside =
-			!isKnown ||
-			[...behind].some((n) => !known.own.has(n) && !known.aliases.has(n));
-		if (isOutside && holdsNames) this.bind("any");
+			found.calls.push({
+				macro,
+				words: this.words,
+				holdsNames,
+				from: at + 3,
+				to: end,
+			});
+		if (!isUnread) return part.isExpanded ? end : at + 2;
+		// Those of a call in the arguments of another one are known.
+		if (end > this.mentionedUntil)
+			addUnread(found, wordsAt(tokens, at + 3, end));
+		this.mentionedUntil = Math.max(this.mentionedUntil, end);
+		// `cfg_if!` takes the braces off that it is given. In `(...)` a macro is given expressions, and what is in the braces
+		// of those stays there.
+		if (tokens.text(at + 2) === "{")
+			this.openUntil = Math.max(this.openUntil, end);
+		if (holdsNames) {
+			this.bind("any");
+			found.mentions = true;
+		}
 		return at + 2;
 	}
 
@@ -520,16 +567,6 @@ class StatementReader {
 		const next = tokens.text(at + 1) === "mut" ? at + 2 : at + 1;
 		return tokens.isVariable(next) && isBound(next + 2);
 	}
-}
-
-/** Those of the repo among the names of a macro. `isAlone`: it is called without a path. */
-export function ownAmong(
-	{ own }: Known,
-	names: ReadonlySet<string>,
-	isAlone: boolean,
-): string[] {
-	const found = [...names].filter((name) => own.has(name));
-	return found.length === 0 && isAlone && own.has(UNNAMED) ? [UNNAMED] : found;
 }
 
 export const readStatements = (part: Part, known: Known): Statements =>

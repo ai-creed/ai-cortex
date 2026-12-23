@@ -27,8 +27,7 @@ import {
 type Brought = { conditional: boolean } & (
 	| { decl: Decl }
 	| { path: readonly string[]; glob: boolean }
-	// `silent`: an item macro that brings no import. A trait of std is still doubted beside it.
-	| { unresolved: true; silent?: true }
+	| { unresolved: true }
 );
 
 /** Whether code in `scope` may name a method or field with this visibility. */
@@ -152,9 +151,8 @@ function broughtInto(
 			}
 		}
 		follow(at.imports, own, at, viewer, shadowed, conditional);
-		if (at.mayImport) found.push({ unresolved: true, conditional });
-		else if (at.unlisted)
-			found.push({ unresolved: true, conditional, silent: true });
+		if (at.unread || at.generated?.imports)
+			found.push({ unresolved: true, conditional });
 	};
 	// The traits of every block around are in scope, and the names of a block hide only what its own globs bring.
 	for (const { items, imports, generated } of localBlocks(
@@ -206,7 +204,7 @@ export function repoTraitsIn(
 	for (const module of modulesAt(graph, scope.file, scope.modPath))
 		for (const brought of broughtTo(graph, module, scope)) {
 			if ("decl" in brought) decls.add(brought.decl);
-			else if ("unresolved" in brought) any ||= !brought.silent;
+			else if ("unresolved" in brought) any = true;
 		}
 	return { decls: [...decls], any };
 }
@@ -291,8 +289,7 @@ export function outsideImports(
 	>();
 	for (const module of modulesAt(graph, scope.file, scope.modPath)) {
 		for (const brought of broughtTo(graph, module, scope)) {
-			if ("decl" in brought || ("silent" in brought && brought.silent))
-				continue;
+			if ("decl" in brought) continue;
 			const entry =
 				"path" in brought ? { path: brought.path, glob: brought.glob } : null;
 			found.set(JSON.stringify(entry), entry);

@@ -104,13 +104,13 @@ const PARTS = 3;
 
 /**
  * Comments, strings and char literals give no token. A lifetime or label gives its name as `text`, with `start` on the
- * quote, so that it cannot be taken for an identifier. `strings` gets the string literals, when a list is given.
+ * quote, so that it cannot be taken for an identifier. `literals` gets the strings and chars, when a list is given.
  *
  * `size` counts at least as many tokens as the parser will make, which are what its memory goes to.
  */
 export function lexRust(
 	source: string,
-	strings?: Token[],
+	literals?: Token[],
 	size: LexedSize = { tokens: 0, most: Infinity },
 ): Token[] {
 	const tokens: Token[] = [];
@@ -147,12 +147,14 @@ export function lexRust(
 				STRING_OPEN.lastIndex,
 				match[1],
 			);
-			strings?.push({ start: i, end, text: source.slice(i, end) });
+			literals?.push({ start: i, end, text: source.slice(i, end) });
 			// Behind a quote that never closes the parser reads the rest as code. Text can follow each escape.
 			size.tokens += end > source.length ? end - i : PARTS + 2 * escapes;
 			i = end;
 		} else if (matchAt(CHAR, source, i)) {
-			i = CHAR.lastIndex;
+			const end = CHAR.lastIndex;
+			literals?.push({ start: i, end, text: source.slice(i, end) });
+			i = end;
 			countOne();
 		} else if (source[i] === "'") {
 			const name = matchAt(IDENTIFIER, source, i + 1);
@@ -189,7 +191,9 @@ function plainName(text: string): string {
 }
 
 /** Token index of each closed `(`, `[` and `{`, mapped to the index of its closer. */
-export function matchingBrackets(tokens: Token[]): Map<number, number> {
+export function matchingBrackets(
+	tokens: readonly Token[],
+): Map<number, number> {
 	const pairs = new Map<number, number>();
 	const open: number[] = [];
 	// How many of each opener are open: a closer that has none is not looked for among all of them.

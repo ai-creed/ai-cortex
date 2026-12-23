@@ -3,6 +3,8 @@ import { growth } from "../../../helpers/cpu-time.js";
 import { analyze } from "../../../helpers/rust-analyze.js";
 
 const rep = (n: number, text: string) => text.repeat(n);
+const numbered = (n: number, text: (i: number) => string) =>
+	Array.from({ length: n }, (_, i) => text(i)).join("\n");
 
 it.each<[string, number, (n: number) => string]>([
 	["attributes on one item", 400, (n) => `${rep(n, "#[a]\n")}fn f() {}`],
@@ -55,6 +57,40 @@ it.each<[string, number, (n: number) => string]>([
 					`macro_rules! m${i} { ($i:ident) => { fn f${i}() {} m${(i + 1) % n}!($i); } }\n`,
 			).join("") +
 			`fn f(s: u8) { ${Array.from({ length: n }, (_, i) => `m${i}!(s);`).join(" ")} }`,
+	],
+	[
+		"the arguments of a macro that takes a list",
+		2000,
+		(n) =>
+			`macro_rules! a { ($($i:ident = $e:expr),* $(,)?) => { $(static $i: u8 = $e;)* } }
+			fn f() { a!(${rep(n, "X = g(1) + 2, ")}); f(); }`,
+	],
+	[
+		"the arguments of a macro that takes one by one",
+		2000,
+		(n) =>
+			`macro_rules! a { () => {}; ($i:ident $($t:tt)*) => { fn $i() {} a!($($t)*); } }
+			fn f() { a!(${rep(n, "x ")}); f(); }`,
+	],
+	[
+		"the arguments of a macro with lists in lists",
+		2000,
+		(n) =>
+			`macro_rules! a { ($($($($i:ident)* ;)* |)*) => { $($($(fn $i() {})*)*)* } }
+			fn f() { a!(${rep(n, "x y ; z ; | ")}); f(); }`,
+	],
+	[
+		"calls of a macro with many names",
+		500,
+		(n) =>
+			`macro_rules! a { ($e:expr) => { ${numbered(n, (i) => `fn g${i}() {}`)} } }
+			${numbered(n, (i) => `fn f${i}() { a!(if x { y } else { z }); f${i}(); }`)}`,
+	],
+	[
+		"macros in macros",
+		300,
+		(n) =>
+			`${numbered(n, (i) => `macro_rules! a${i} { () => { fn g${i}() {} `)}${rep(n, "} }")} a0!(); fn f() {}`,
 	],
 	["shifts of blocks", 2000, (n) => `fn f() { ${rep(n, "{} << ")}1; }`],
 	[

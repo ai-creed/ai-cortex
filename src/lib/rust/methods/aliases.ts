@@ -124,8 +124,9 @@ function generatedIn(
 /** Whether an item macro, a file that is not there or a glob may bring names that nothing here shows. */
 const hasHidden = ({ modules }: ModuleGraph): boolean =>
 	modules.some(
-		({ mayImport, items, globs }) =>
-			mayImport ||
+		({ unread, generated, items, globs }) =>
+			unread !== null ||
+			generated?.imports === true ||
 			globs.some((imp) => imp.type?.some((t) => t.kind === "outside")) ||
 			[...items.values()].flat().some((entry) => entry.target === UNKNOWN),
 	);

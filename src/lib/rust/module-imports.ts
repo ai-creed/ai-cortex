@@ -17,6 +17,7 @@ import {
 	describe,
 	forAll,
 	isAbsent,
+	isLikelyAbsent,
 	isOutsideModule,
 	leftUnder,
 	resolveSegments,
@@ -158,7 +159,8 @@ function broughtBy(
 	ns: Namespace,
 	targets: Target[],
 ): Target[] {
-	imp.absent[ns] = targets.every(isAbsent);
+	imp.absent[ns] =
+		targets.every(isAbsent) || (targets.every(isLikelyAbsent) && "likely");
 	const isNothing = targets.every(
 		(t) => t.kind === "unknown" && t !== TOO_MANY,
 	);

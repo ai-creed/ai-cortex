@@ -528,6 +528,56 @@ describe("a name of the module under cfg, beside a glob", () => {
 		]);
 	});
 
+	const ERROR = "pub struct Error; impl Error { pub fn free() {} }";
+
+	// `use dep::Error;` may bring no more than a derive macro, and then the type is another one.
+	it.each([
+		["in front of a glob", "use dep::Error; use super::*;", "", "::free"],
+		["in a body", "use super::*;", "use dep::Error;", "::free"],
+		[
+			"in front of a glob beside a macro",
+			"use dep::Error; use super::*; dep::mk!(x);",
+			"",
+			"::free",
+		],
+		[
+			"of std in front of a glob",
+			"use std::fmt::Error; use super::*;",
+			"",
+			"none",
+		],
+		["of std in a body", "use super::*;", "use std::fmt::Error;", "none"],
+		[
+			"of std beside a macro that holds the name",
+			"use std::fmt::Error; use super::*; dep::mk!(Error);",
+			"",
+			"none",
+		],
+		[
+			"where only a macro holds the name too",
+			"use dep::Error; dep::mk!(Error);",
+			"",
+			"none",
+		],
+		[
+			"in a body where only a macro holds the name too",
+			"dep::mk!(Error);",
+			"use dep::Error;",
+			"none",
+		],
+	])(
+		"may be hidden by an import from outside: %s",
+		async (_n, items, uses, want) => {
+			const files = {
+				"src/lib.rs": `${ERROR} mod user { ${items} pub fn run() { ${uses} Error::free(); } }`,
+				"Cargo.toml": DEP,
+			};
+			expect(await callsOf(files, "src/lib.rs::user.run", "free")).toEqual([
+				want,
+			]);
+		},
+	);
+
 	it("is never certain behind a glob in the body", async () => {
 		const files = {
 			"src/lib.rs": `#[cfg(x)] mod content { pub fn free() {} } ${caller("use dep::*; content::free();")}`,

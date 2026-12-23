@@ -114,8 +114,15 @@ export const isUnresolved = (imp: Import): boolean =>
 const broughtInto = (imp: Import, ns: Namespace): Target[] | null => {
 	if (imp[ns] === null || (imp.use.onlyType && ns !== "type")) return imp[ns];
 	if (!isUnresolved(imp)) return imp[ns];
-	return [NAMESPACES.every((n) => imp.absent[n]) ? ABSENT : UNKNOWN];
+	return [NAMESPACES.every((n) => imp.absent[n] === true) ? ABSENT : UNKNOWN];
 };
+
+/** Whether an import that brings something else may bring something of this namespace as well. */
+const mayBringMore = (imp: Import, ns: Namespace): boolean =>
+	imp[ns]?.length === 0 &&
+	!imp.absent[ns] &&
+	!isUnresolved(imp) &&
+	!(ns === "type" && imp.mayBeType);
 
 /** Whether a glob of what `path`, from outside the repo, names may bring `name`. */
 function outsideBrings(
@@ -150,6 +157,9 @@ export const isOurs = ({ kind }: Target): boolean =>
 
 export const isAbsent = (t: Target): boolean =>
 	t.kind === "unknown" && t.absent === true;
+
+export const isLikelyAbsent = (t: Target): boolean =>
+	t.kind === "unknown" && t.absent !== undefined;
 
 const isMadeByAny = (t: Target): boolean =>
 	t.kind === "unknown" && t.made === "any";
@@ -247,6 +257,7 @@ function lookup(
 	if (cached) return cached;
 
 	const ways: (readonly string[])[] = [];
+	const likelyWays: (readonly string[])[] = [];
 	const result: Lookup = { found: [], gated: true, ways, ...noDoubt() };
 	let ofModule = 0; // how much of what is found stands in the module itself
 	let isNamed = false; // by what a macro is seen to define
@@ -279,7 +290,10 @@ function lookup(
 				result.found.push(reachedBy(seenAs, { only, unless }));
 			}
 			result.gated &&= inDoubt;
-			if (targets.some((t) => hides(t, ns))) ways.push(way);
+			const isHiding = targets.some((t) => hides(t, ns));
+			if (isHiding) ways.push(way);
+			if (isHiding || targets.some((t) => isLikelyType(t, ns)))
+				likelyWays.push(way);
 		};
 		const before = ways.length;
 		const take = (
@@ -290,13 +304,14 @@ function lookup(
 		): void => {
 			if (visible(from, visibility, at))
 				add(targets, conditions, gated || isConditional(conditions, at));
-			else result.hidden = true;
+			// A glob leaves out what it cannot see.
+			else result.hidden ||= at === module;
 			// An outside import may bring no name of this namespace, so the globs still count.
 			if (
 				!isConditional(conditions, at) &&
 				!targets.every(
 					(t) =>
-						(t.kind === "outside" && !isSure) ||
+						(t.kind === "outside" && !isSure && !isCertain(t.path, ns)) ||
 						(pastUnknown && t.kind === "unknown"),
 				)
 			)
@@ -306,6 +321,7 @@ function lookup(
 			if (entry[ns]) take([entry.target], entry.visibility, entry.conditions);
 		}
 		let mayBeType = false;
+		const others: Import[] = [];
 		for (const imp of at.named.get(name) ?? []) {
 			if (imp === exclude) continue;
 			graph.reading?.add(imp);
@@ -316,18 +332,30 @@ function lookup(
 			} else if (targets.length > 0) {
 				const { onlyType, visibility } = imp.use;
 				take(targets, visibility, imp.conditions, onlyType);
+			} else if (mayBringMore(imp, ns)) {
+				others.push(imp);
 			}
 			mayBeType ||= ns === "type" && imp.mayBeType;
 		}
 		if (taken) continue;
-		if (ways.length > before) unless = [...nearer, ...ways.slice(before)];
+		const own = ways.slice(before);
+		if (own.length > 0) unless = [...nearer, ...own];
+		for (const { use, conditions } of others) {
+			const all = new Set([...under, ...conditions]);
+			// rustc rejects two things of one name in a module, so where another one is there these bring nothing.
+			if (!own.some((way) => way.every((c) => all.has(c))))
+				take([UNKNOWN], use.visibility, conditions);
+		}
+		if (taken) continue;
 		// It stands before what the globs bring, and beside an item of its name it cannot be a type.
 		veiled ||= mayBeType;
 		result.veiled ||= mayBeType;
 		if (at === module) ofModule = result.found.length;
-		if (at.unlisted)
-			result.macros = new Set([...(result.macros ?? []), ...at.unlisted]);
-		isNamed ||= mayGenerate(at, name);
+		const isHere = mayGenerate(at, name);
+		if (isHere || at.unread)
+			result.macros = new Set([...(result.macros ?? []), ...(at.unread ?? [])]);
+		if (at.generated?.names.has(name)) result.macros!.add(name);
+		isNamed ||= isHere || at.unread?.has(name) === true;
 		for (const imp of at.globs) {
 			if (imp === exclude || !visible(from, imp.use.visibility, at)) continue;
 			graph.reading?.add(imp);
@@ -366,11 +394,12 @@ function lookup(
 		result.found.length > 0 &&
 		(isLikely ? result.macros : result.macros?.has(name))
 	) {
-		const isOfModule = result.found.length === ofModule && ways.length > 0;
+		const isOfModule =
+			result.found.length === ofModule && likelyWays.length > 0;
 		result.found.push({
 			kind: "unknown",
 			made: isNamed ? "named" : "any",
-			...(isOfModule ? { unless: [...ways] } : {}),
+			...(isOfModule ? { unless: likelyWays } : {}),
 		});
 	}
 	result.hidden &&= result.found.length === 0;
@@ -432,8 +461,7 @@ function isCertain(path: readonly string[], ns: Namespace): boolean {
 	if (ns === "type")
 		return (
 			isOutsideModule(path) ||
-			/^_*[A-Z]/u.test(last) ||
-			(ofStd && STD_MODULES.has(last))
+			(ofStd && (/^_*[A-Z]/u.test(last) || STD_MODULES.has(last)))
 		);
 	return (
 		ns === "value" &&
@@ -449,6 +477,15 @@ function isCertain(path: readonly string[], ns: Namespace): boolean {
 /** Whether a target certainly has the name in the namespace, and then hides what comes from further out. */
 const hides = (target: Target, ns: Namespace): boolean =>
 	isOurs(target) || (target.kind === "outside" && isCertain(target.path, ns));
+
+/**
+ * Whether the case of an outside name tells of a type. It may be a derive macro only, as `thiserror::Error` is, so what
+ * the repo calls so may still be meant. A macro that may define such a type does not count beside it.
+ */
+const isLikelyType = (target: Target, ns: Namespace): boolean =>
+	ns === "type" &&
+	target.kind === "outside" &&
+	/^_*[A-Z]/u.test(target.path.at(-1)!);
 
 /** The variant `name` of an enum of a body. */
 function variantsInBody(source: string, item: Node, name: string): Target[] {
@@ -519,6 +556,10 @@ function* ranksOf(
 		add(broughtInto(imp, ns)!, imp.conditions, imp.use.onlyType);
 		rank.veiled ||= ns === "type" && imp.mayBeType;
 	}
+	const isTaken = rank.sure;
+	for (const imp of imports)
+		if (!imp.use.glob && !isTaken && mayBringMore(imp, ns))
+			add([UNKNOWN], imp.conditions);
 	// Where nothing that is written there has the name for certain, a macro may have defined it.
 	rank.unresolved ||= mayGenerate(block, name);
 	yield rank;
@@ -742,7 +783,11 @@ export function resolveFirst(
 	// What `cfg` may leave out, or what may be a name of another namespace only, lets the next place answer as well.
 	const join = (next: Target[]): Target[] => {
 		if (found.length === 0) return next;
-		const others = next.filter((t) => !isAbsent(t) && !isMadeByAny(t));
+		const isLikely = found.every((t) => isLikelyType(t, ns));
+		const others = next.filter(
+			(t) =>
+				!isAbsent(t) && !isMadeByAny(t) && !(isLikely && t.kind === "unknown"),
+		);
 		if (others.length === 0) return found;
 		if (leavesRepo(found))
 			return leavesRepo(others) ? forAll(found) : [UNKNOWN];
@@ -1068,7 +1113,9 @@ export function describe(target: Target): string {
 			return `${under}b${target.item.startIndex}`;
 		default:
 			if (target === TOO_MANY) return "many";
-			return `${under}${isAbsent(target) ? "a" : isNamedByMacro(target) ? "n" : "u"}`;
+			if (isLikelyAbsent(target))
+				return `${under}${isAbsent(target) ? "a" : "l"}`;
+			return `${under}${isNamedByMacro(target) ? "n" : "u"}`;
 	}
 }
 
@@ -1109,8 +1156,14 @@ function step(
 		const member = lookup(graph, target.module, name, ns, viewer);
 		if (member.found.length > 0) return orElsewhere(target.module, member);
 		const { outside } = member;
-		if (isOpen(member) || member.veiled || !target.module.crate.crate)
-			return [UNKNOWN];
+		if (isOpen(member) || member.veiled || !target.module.crate.crate) {
+			const isLikely =
+				ns !== "macro" &&
+				PRELUDE[ns].has(name) &&
+				!isOpen({ ...member, macros: null }) &&
+				!member.macros?.has(name);
+			return [isLikely ? { kind: "unknown", absent: "likely" } : UNKNOWN];
+		}
 		if (outside.length === 0) return [ABSENT];
 		return outside.map((path) => ({ kind: "outside", path }));
 	}
