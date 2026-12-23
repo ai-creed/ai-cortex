@@ -166,7 +166,7 @@ export function structLiteral(
 		const isReadable = !local || (local.k === "item" && !isAlias(local));
 		const found =
 			segments && head !== "Self" && isReadable
-				? resolve(walk, segments, "type", frame, context)
+				? resolve(walk, segments, "type", frame, context, path)
 				: null;
 		outcome =
 			found?.kind === "outside"
@@ -389,7 +389,8 @@ function leavesOpen(
 ): boolean {
 	if (type.childForFieldName("type_arguments")) return hasHole(walk, type);
 	const segments = segmentsOf(walk, type);
-	const found = segments && resolve(walk, segments, "type", frame, context);
+	const found =
+		segments && resolve(walk, segments, "type", frame, context, type);
 	return (
 		found?.kind !== "decls" ||
 		found.decls.every((decl) => decl.node.childForFieldName("type_parameters"))
@@ -407,7 +408,9 @@ export function pathCall(
 	const nameNode = callee.childForFieldName("name") ?? callee;
 	const name = nameOf(walk, nameNode);
 	const prefix = callee.childForFieldName("path");
-	const scope = scopeOf(walk, frame, context);
+	const scope = scopeOf(walk, frame, context, callee);
+	const meantBy = (path: readonly string[], ns: "value" | "type") =>
+		resolve(walk, path, ns, frame, context, callee);
 	const onType = (
 		type: Ty,
 		isOpen: () => boolean = () => false,
@@ -444,8 +447,7 @@ export function pathCall(
 		const type = inner.childForFieldName("type");
 		const alias = inner.childForFieldName("alias");
 		const segments = alias && segmentsOf(walk, alias);
-		const trait =
-			segments && traitNamed(resolve(walk, segments, "type", frame, context));
+		const trait = segments && traitNamed(meantBy(segments, "type"));
 		return type && trait
 			? traitCall(
 					walk,
@@ -506,7 +508,7 @@ export function pathCall(
 				: unprovedTarget(name);
 		return resolved(
 			walk,
-			resolve(walk, segments, "value", frame, context),
+			meantBy(segments, "value"),
 			segments,
 			explicit,
 			frame,
@@ -535,7 +537,7 @@ export function pathCall(
 	if (local?.k === "generic" && local.type.k === "bound")
 		return segments.length === 2 ? onType(local.type) : unprovedTarget(name);
 	if (local && local.k !== "item") return unprovedTarget(name);
-	const found = resolve(walk, segments, "value", frame, context);
+	const found = meantBy(segments, "value");
 	const whole = () => {
 		// `Option::<T>::Some` and `Option::Some::<T>` are the same.
 		const ofType = prefix?.childForFieldName("type_arguments") ?? null;
@@ -549,9 +551,8 @@ export function pathCall(
 		return whole();
 	if (!prefix || (found.kind === "outside" && WRAPPING.has(name)))
 		return whole();
-	const trait = traitNamed(
-		resolve(walk, segments.slice(0, -1), "type", frame, context),
-	);
+	const owner = meantBy(segments.slice(0, -1), "type");
+	const trait = traitNamed(owner);
 	if (trait)
 		return traitCall(walk, trait, name, undefined, explicit, frame, context);
 
@@ -562,7 +563,6 @@ export function pathCall(
 			() => leavesOpen(walk, prefix, frame, context),
 			segments.at(-2),
 		);
-	const owner = resolve(walk, segments.slice(0, -1), "type", frame, context);
 	if (owner.kind === "decls") return unprovedTarget(name);
 	// A trait's method named under an owner that is not known may run as the method of an `impl`.
 	if (found.kind === "decls" && found.decls.some((d) => d.kind === "method"))

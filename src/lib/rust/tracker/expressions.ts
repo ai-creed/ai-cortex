@@ -1,19 +1,14 @@
 import type { Node } from "web-tree-sitter";
 import { entriesOf } from "../lists.js";
 import { nextStep } from "../methods.js";
+import { scopeAt } from "../module-graph.js";
 import { resolvePath } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
 import { words } from "../std-table.js";
 import { limited, type Ty, typeOf } from "../types.js";
 import { call, expect, passedByName, structLiteral } from "./calls.js";
 import { bindPattern } from "./patterns.js";
-import {
-	constructorOf,
-	fieldAccess,
-	implNames,
-	made,
-	scopeAt,
-} from "./repo-decls.js";
+import { constructorOf, fieldAccess, implNames, made } from "./repo-decls.js";
 import {
 	bindGated,
 	blockFrame,
@@ -276,7 +271,7 @@ function pathValue(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			}),
 		);
 	}
-	const found = resolve(walk, segments, "value", frame, context);
+	const found = resolve(walk, segments, "value", frame, context, node);
 	if (found.kind === "outside")
 		return found.path.at(-1) === "None" && STD_CRATES.has(found.path[0])
 			? std("Option", FREE)

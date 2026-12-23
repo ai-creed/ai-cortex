@@ -9,6 +9,7 @@ import {
 	matchingBrackets,
 	type Token,
 } from "./lexer.js";
+import { addTo } from "./module-graph.js";
 import {
 	mayCall,
 	mayName,
@@ -111,13 +112,12 @@ const FIXED_HEADS = new Set(["crate", "", "std", "core", "alloc"]);
 // No real path is this long, and a longer one would be copied once for each name in its braces.
 const LONGEST_PATH = 64;
 
+/** `onlyType`: see `UseDecl`. */
+type LineName = { name: string; path: string[]; onlyType: boolean };
+
 /** The names that the `use` line at the token `at` brings, each with its path, in the order in which they stand. */
-function linePaths(
-	tokens: Token[],
-	at: number,
-	end: number,
-): [string, string[]][] {
-	const found: [string, string[]][] = [];
+function linePaths(tokens: Token[], at: number, end: number): LineName[] {
+	const found: LineName[] = [];
 	const groups: string[][] = [];
 	let path: string[] = [];
 	const add = (segment: string): void => {
@@ -142,11 +142,13 @@ function linePaths(
 			const alias = next === "as" ? tokens[i + 2] : undefined;
 			if (!alias && i + 1 < end && ![",", "}", ";"].includes(next)) continue;
 			// `a::{self}` names `a`.
-			if (path.length > 1 && path.at(-1) === "self") path.pop();
-			found.push([alias ? plain(alias.text) : path.at(-1)!, path.slice()]);
+			const onlyType = path.length > 1 && path.at(-1) === "self";
+			if (onlyType) path.pop();
+			const name = alias ? plain(alias.text) : path.at(-1)!;
+			found.push({ name, path: path.slice(), onlyType });
 			if (alias) i += 2;
 		} else if (text === "*") {
-			found.push(["*", path.slice()]);
+			found.push({ name: "*", path: path.slice(), onlyType: false });
 		} else {
 			add(NO_NAME);
 		}
@@ -168,6 +170,9 @@ function isExported(tokens: Token[], at: number): boolean {
 	}
 	return false;
 }
+
+/** What the lines are listed under that bring `name` as the start of a longer path, so as a module or a type. */
+const asHead = (name: string): string => `${name}::`;
 
 /**
  * The `use` lines inside macro calls and macro bodies, which the tree does not show, by the name that they bring (`*`
@@ -229,7 +234,7 @@ function usesInMacros(
 			for (let j = i + 1; j < to && tokens[j].text !== ";"; j++)
 				if (tokens[j].text === "crate" && tokens[j - 1].text !== "$")
 					isOfCaller = true;
-		for (const [name, path] of linePaths(tokens, i, to)) {
+		for (const { name, path, onlyType } of linePaths(tokens, i, to)) {
 			// One module more for each further `super`, from the innermost out.
 			let supers = 0;
 			while (path[supers] === "super") supers++;
@@ -242,17 +247,16 @@ function usesInMacros(
 				marked = mod;
 				reach--;
 			}
-			const use = {
-				from,
-				to,
-				paths: [path],
-				inRules: !!outer?.inRules,
-				isOfCaller,
-				outer: null,
-			};
-			const list = uses.get(name);
-			if (list) list.push(use);
-			else uses.set(name, [use]);
+			const keys = [...(onlyType ? [] : [name]), asHead(name)];
+			for (const key of name === "*" ? ["*"] : keys)
+				addTo(uses, key, {
+					from,
+					to,
+					paths: [path],
+					inRules: !!outer?.inRules,
+					isOfCaller,
+					outer: null,
+				});
 		}
 	});
 	for (const [name, list] of uses) {
@@ -387,7 +391,7 @@ function bindings(tokens: Token[]): Map<string, number[]> {
 	return found;
 }
 
-/** What the `use` lines inside a macro say of a name at a token. */
+/** What the `use` lines inside a macro say of the first name of a path at a token. */
 export type Brought = {
 	// Those of the nearest lines around that bring it: several when `cfg` picks between them.
 	paths: readonly (readonly string[])[] | undefined;
@@ -406,7 +410,7 @@ const FROM_A_ROOT = new Set(["crate", ""]);
 export function macroUses(
 	file: FileDecls,
 	tokens: Token[],
-): (at: number, name: string) => Brought {
+): (at: number, path: readonly string[]) => Brought {
 	const { uses, mods } = usesInMacros(file, tokens);
 	let bound: Map<string, number[]> | undefined;
 	const isBound = (name: string, { from, to }: MacroUse): boolean => {
@@ -448,7 +452,9 @@ export function macroUses(
 			const unknown = [NO_NAME, ...path.slice(1)];
 			if (path[0] === "self" || path.length < 2) return [unknown];
 			const [, head, ...rest] = path;
-			const outer = nearest(head, mod.from);
+			const outer =
+				(rest.length === 0 && nearest(head, mod.from)) ||
+				nearest(asHead(head), mod.from);
 			const seen = outer ? pathsOf(outer) : [[head]];
 			return [...seen.map((p) => [...p, ...rest]), unknown];
 		});
@@ -457,10 +463,10 @@ export function macroUses(
 		seenPaths.set(use, paths);
 		return paths;
 	};
-	return (at, name) => {
+	return (at, [name, ...rest]) => {
 		const mod = around(mods, at);
 		const inMod = mod !== null;
-		const use = nearest(name, at);
+		const use = nearest(rest.length > 0 ? asHead(name) : name, at);
 		if (!use) {
 			const glob = nearest("*", at);
 			return {
@@ -641,5 +647,5 @@ export function resolveAt(
 	const { scope, self } = regionAt(file, offset);
 	const path =
 		segments[0] === "Self" && self ? [...self, ...segments.slice(1)] : segments;
-	return resolvePath(graph, scope, path, ns);
+	return resolvePath(graph, { ...scope, at: offset }, path, ns);
 }

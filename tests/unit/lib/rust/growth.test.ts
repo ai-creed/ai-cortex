@@ -26,6 +26,15 @@ it.each<[string, number, (n: number) => string]>([
 		1000,
 		(n) => `fn g() {} fn f() { m!(${rep(n, "a::<")}u8${rep(n, ">::g()")}); }`,
 	],
+	[
+		"imports that lead to one another",
+		400,
+		(n) =>
+			Array.from(
+				{ length: n },
+				(_, i) => `pub mod m${i} { pub use crate::m${i + 1}::f; }\n`,
+			).join("") + `pub mod m${n} { pub fn f() {} }`,
+	],
 ])(
 	"takes time in line with the size for %s",
 	async (_, size, source) => {

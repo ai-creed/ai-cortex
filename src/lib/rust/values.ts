@@ -292,7 +292,7 @@ export function sweepValues(
 		)
 			continue;
 		const path = pathAt(tokens, at);
-		take(token.start, token.end, path, usedInMacro(at, path[0]));
+		take(token.start, token.end, path, usedInMacro(at, path));
 	}
 
 	for (const { name, from, to } of attributes) {

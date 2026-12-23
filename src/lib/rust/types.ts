@@ -1,7 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
 import { entriesOf, genericsIn, rangesOf, subjectOf } from "./lists.js";
-import { type ModuleGraph, modulesAt } from "./module-graph.js";
+import { type ModuleGraph, modulesAt, scopeAt } from "./module-graph.js";
 import { resolvePath, type Scope } from "./modules.js";
 import { PRIMITIVES, STD_CRATES } from "./prelude.js";
 import {
@@ -201,7 +201,7 @@ function argumentsOf(context: Context, args: Node | null): Ty[] {
 /** The context for what is written where `decl` is. */
 const contextOf = (context: Context, decl: Decl, generics: Names): Context => ({
 	graph: context.graph,
-	scope: { file: decl.file, modPath: decl.modPath, locals: [] },
+	scope: scopeAt(decl),
 	self: UNKNOWN,
 	generics,
 	aliases: new Set([...context.aliases, decl]),
@@ -570,8 +570,8 @@ function within(context: Context, make: () => Ty): Ty {
 
 /** Whether `Self` in a repo trait is sized. */
 export function bringsSized(trait: Decl, graph: ModuleGraph): boolean {
-	const scope = { file: trait.file, modPath: trait.modPath, locals: [] };
-	return traitBringsSized(contextAt(scope, UNKNOWN, new Map(), graph), trait);
+	const context = contextAt(scopeAt(trait), UNKNOWN, new Map(), graph);
+	return traitBringsSized(context, trait);
 }
 
 /** The type that `node` writes. `generics`: what each generic parameter around it stands for. */

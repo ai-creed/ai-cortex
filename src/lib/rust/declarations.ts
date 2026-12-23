@@ -38,6 +38,7 @@ export type UseDecl = {
 	path: readonly string[]; // a first segment "" stands for a leading `::` or `extern crate`, which only names a crate
 	alias: string | null;
 	glob: boolean;
+	onlyType: boolean; // `self` in a list brings a module or a type, and no function or macro of the same name
 	exported: boolean;
 	visibility: Decl["visibility"];
 	node: Node;
@@ -457,14 +458,14 @@ export function collectDeclarations(
 		const add = (
 			path: readonly string[],
 			alias: string | null,
-			glob: boolean,
-			nameNode: Node | null = null,
+			{ glob = false, onlyType = false, nameNode = null as Node | null },
 		): void => {
 			into.push({
 				modPath: context.modPath,
 				path,
 				alias,
 				glob,
+				onlyType,
 				exported,
 				visibility,
 				node,
@@ -481,10 +482,10 @@ export function collectDeclarations(
 			];
 		};
 		// `self` in a list stands for the path in front of the braces.
+		const isPrefix = (prefix: readonly string[], path: Node): boolean =>
+			path.type === "self" && prefix.length > 0;
 		const join = (prefix: readonly string[], path: Node): string[] =>
-			path.type === "self" && prefix.length > 0
-				? [...prefix]
-				: [...prefix, ...segments(path)];
+			isPrefix(prefix, path) ? [...prefix] : [...prefix, ...segments(path)];
 		// `self` names what the path in front of the braces ends in.
 		const last = (path: Node, named: Node | null): Node | null =>
 			path.type === "self" ? named : (path.childForFieldName("name") ?? path);
@@ -513,13 +514,18 @@ export function collectDeclarations(
 					const path = part.childForFieldName("path");
 					const alias = part.childForFieldName("alias");
 					if (path && alias)
-						add(join(prefix, path), nameOf(alias), false, last(path, named));
+						add(join(prefix, path), nameOf(alias), {
+							onlyType: isPrefix(prefix, path),
+							nameNode: last(path, named),
+						});
 					return;
 				}
 				case "use_wildcard": {
 					const path = part.namedChildren[0];
 					const global = textOf(part).startsWith("::") ? [""] : [];
-					add(path ? join(prefix, path) : [...prefix, ...global], null, true);
+					add(path ? join(prefix, path) : [...prefix, ...global], null, {
+						glob: true,
+					});
 					return;
 				}
 				case "identifier":
@@ -528,7 +534,10 @@ export function collectDeclarations(
 				case "crate":
 				case "super":
 				case "metavariable":
-					add(join(prefix, part), null, false, last(part, named));
+					add(join(prefix, part), null, {
+						onlyType: isPrefix(prefix, part),
+						nameNode: last(part, named),
+					});
 			}
 		};
 		tree(argument, [], null);
@@ -543,6 +552,7 @@ export function collectDeclarations(
 			path: textOf(name) === "self" ? ["crate"] : ["", nameOf(name)],
 			alias: alias ? nameOf(alias) : null,
 			glob: false,
+			onlyType: false,
 			...visibilityOf(node),
 			node,
 			nameNode: name,

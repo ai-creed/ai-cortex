@@ -13,6 +13,7 @@ import {
 	parameterNames,
 	parameterType,
 } from "../methods.js";
+import { scopeAt } from "../module-graph.js";
 import { canSee, type ModuleGraph, type Scope } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
 import { namedType, type Ty, typeOf } from "../types.js";
@@ -192,13 +193,6 @@ function implOf(walk: Walk, decl: Decl): ImplDecl | undefined {
 	}
 	return byMember.get(decl.node.startIndex);
 }
-
-/** The scope of what is written in `decl`. */
-export const scopeAt = (decl: Decl): Scope => ({
-	file: decl.file,
-	modPath: decl.modPath,
-	locals: [],
-});
 
 const patterns = new WeakMap<ImplDecl, { names: string[]; pattern: Ty }>();
 
@@ -385,7 +379,7 @@ export function constructorOf(
 		return variant ? { decl: variant } : null;
 	}
 	if (named) return null;
-	const found = resolve(walk, segments, ns, frame, context);
+	const found = resolve(walk, segments, ns, frame, context, node);
 	if (found.kind === "outside") {
 		const name = found.path.at(-1);
 		return STD_CRATES.has(found.path[0]) &&
@@ -400,7 +394,7 @@ export function constructorOf(
 	if (decl.kind !== "type") return null;
 	const type = namedType(
 		node,
-		scopeOf(walk, frame, context),
+		scopeOf(walk, frame, context, node),
 		context.self,
 		typeNames(walk, frame, context),
 		walk.graph,

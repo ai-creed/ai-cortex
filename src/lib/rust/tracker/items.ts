@@ -54,7 +54,7 @@ function itemFrame(
 		if (parameter.type === "const_parameter") consts.add(name);
 		else types.set(name, UNKNOWN);
 	}
-	const scope = scopeOf(walk, frame, context);
+	const scope = scopeOf(walk, frame, context, member ?? node);
 	const names = typeNames(walk, frame, context);
 	for (const name of types.keys()) {
 		const bounds = [
@@ -100,7 +100,7 @@ function askedBy(
 		});
 	if (predicates.length === 0) return context.asked;
 	const asked = new Set(context.asked);
-	const scope = scopeOf(walk, frame, context);
+	const scope = scopeOf(walk, frame, context, node);
 	for (const { node: predicate } of predicates) {
 		if (
 			/::\s*Target$/u.test(textOf(walk, predicate.childForFieldName("left")!))
@@ -156,7 +156,7 @@ function withBounds(
 	const added = boundOf(
 		bounds,
 		false,
-		scopeOf(walk, frame, context),
+		scopeOf(walk, frame, context, member),
 		self,
 		typeNames(walk, frame, context),
 		walk.graph,
@@ -245,7 +245,7 @@ function members(
 		const segments = path && segmentsOf(walk, path);
 		const found =
 			segments && !lookupName(walk, around, segments[0], "type", context)
-				? resolve(walk, segments, "type", around, context)
+				? resolve(walk, segments, "type", around, context, path)
 				: null;
 		if (found?.kind === "decls") traits = [{ decl: found.decls[0] }];
 		else if (found?.kind === "outside") traits = [{ path: found.path }];

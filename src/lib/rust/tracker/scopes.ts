@@ -67,10 +67,17 @@ export function followsMacro(walk: Walk, node: Node, name: string): boolean {
 export const segmentsOf = (walk: Walk, node: Node): string[] | null =>
 	segmentsIn(node, walk.file.source);
 
-export const scopeOf = (walk: Walk, frame: Frame, context: Context): Scope => ({
+/** `at`: the code that is read, for the `cfg` attributes around it. */
+export const scopeOf = (
+	walk: Walk,
+	frame: Frame,
+	context: Context,
+	at?: Node,
+): Scope => ({
 	file: walk.file.file,
 	modPath: context.modPath,
 	locals: frame.locals,
+	at: at?.startIndex,
 });
 
 /**
@@ -122,7 +129,7 @@ export const written = (
 ): Ty =>
 	typeOf(
 		node,
-		scopeOf(walk, frame, context),
+		scopeOf(walk, frame, context, node),
 		context.self,
 		typeNames(walk, frame, context),
 		walk.graph,
@@ -268,14 +275,17 @@ export function lookupName(
 	return isAlone ? gated : DOUBT;
 }
 
+/** `at`: the code that has the path. */
 export function resolve(
 	walk: Walk,
 	segments: readonly string[],
 	ns: "value" | "type",
 	frame: Frame,
 	context: Context,
+	at?: Node,
 ): Resolution {
-	return resolvePath(walk.graph, scopeOf(walk, frame, context), segments, ns);
+	const scope = scopeOf(walk, frame, context, at);
+	return resolvePath(walk.graph, scope, segments, ns);
 }
 
 /**
@@ -334,7 +344,9 @@ export function originalName(
 	const originals = [
 		...frame.locals.flatMap(({ uses }) => uses.map(({ use }) => use)),
 		...walk.file.uses.filter((u) => u.modPath.join(".") === here),
-	].flatMap((u) => (u.alias === name ? [u.path] : []));
+	].flatMap((u) =>
+		u.alias === name && !(isCall && u.onlyType) ? [u.path] : [],
+	);
 	const { any, made } = repoNamesOf(walk.graph);
 	const isOurs = (own: string): boolean =>
 		made.has(own) || (isCall && any.has(own));

@@ -131,9 +131,10 @@ function renames(
 	const uses = [...file.uses, ...file.localUses].sort(
 		(a, b) => a.node.startIndex - b.node.startIndex,
 	);
-	for (const { alias, path, node } of uses) {
+	for (const { alias, path, node, onlyType } of uses) {
 		const original = path.at(-1);
 		if (
+			onlyType ||
 			!alias ||
 			alias === "_" ||
 			original === undefined ||
@@ -273,7 +274,7 @@ export function sweepCalls(
 		name: string,
 	): string | undefined => {
 		const path = pathAt(tokens, at);
-		const brought = usedInMacro(at, path[0]).paths;
+		const brought = usedInMacro(at, path).paths;
 		if (brought) {
 			const all = brought.map((from) => {
 				const written = [...from, ...path.slice(1)];

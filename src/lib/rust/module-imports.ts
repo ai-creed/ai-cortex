@@ -13,64 +13,97 @@ import {
 } from "./module-graph.js";
 import {
 	crateNamed,
+	describe,
 	isOutsideModule,
+	leftUnder,
 	resolveSegments,
 	startsAtRoot,
 	useBase,
 } from "./module-lookup.js";
 import { conditionsOf, importOf } from "./module-tree.js";
 
-const MAX_ROUNDS = 20;
+// How often what an import brings may change. Only imports that depend on themselves go on for ever.
+const MAX_CHANGES = 32;
 
 const signature = (targets: Target[] | null): string =>
-	(targets ?? [])
-		.map((t) =>
-			t.kind === "decl"
-				? `d${t.decl.file}:${t.decl.node.startIndex}`
-				: t.kind === "module"
-					? `m${t.module.id}`
-					: t.kind === "outside"
-						? `o${t.path.join("::")}`
-						: t.kind === "body"
-							? `b${t.item.startIndex}`
-							: "u",
-		)
-		.join(",") + (targets ? "" : "?");
+	targets ? targets.map(describe).join(",") : "?";
+
+/** An import, and how to find what it brings into a namespace while others may still change. */
+type Pending = {
+	imp: Import;
+	resolve: (ns: Namespace) => Target[];
+	changes: Record<Namespace, number>; // how often it changed; Infinity when it was given up
+	readers: Set<number>; // the places in the list of those that read it
+};
 
 /** Resolves an import again, and gives the namespaces in which that changed what it brings. */
-function settle(
-	imp: Import,
-	resolve: (ns: Namespace) => Target[],
-): Namespace[] {
+function settle({ imp, resolve, changes }: Pending): Namespace[] {
 	return NAMESPACES.filter((ns) => {
+		if (changes[ns] === Infinity) return false;
 		const before = signature(imp[ns]);
-		imp[ns] = imp.use.glob && ns !== "type" ? [] : resolve(ns);
-		return before !== signature(imp[ns]);
+		const { mayBeType } = imp;
+		imp[ns] =
+			ns !== "type" && (imp.use.glob || imp.use.onlyType) ? [] : resolve(ns);
+		return before !== signature(imp[ns]) || mayBeType !== imp.mayBeType;
 	});
 }
 
 /**
- * Imports depend on each other in any order and in cycles, so they are resolved again until nothing changes. `round`
- * resolves each once, and gives those that changed.
+ * Imports depend on each other in any order and in cycles, so each is resolved again when one that it read has changed.
  */
-function untilSettled(round: () => [Import, Namespace[]][]): void {
-	let unsettled: [Import, Namespace[]][] = [];
-	for (let i = 0; i < MAX_ROUNDS; i++) {
-		unsettled = round();
-		if (unsettled.length === 0) return;
+function settleAll(
+	graph: ModuleGraph,
+	imports: readonly Pick<Pending, "imp" | "resolve">[],
+): void {
+	const list = imports.map(
+		(entry): Pending => ({
+			...entry,
+			changes: { type: 0, value: 0, macro: 0 },
+			readers: new Set(),
+		}),
+	);
+	const placeOf = new Map(list.map(({ imp }, i) => [imp, i]));
+	const stale = new Set(list.keys());
+	const addReaders = (entry: Pending): void => {
+		for (const reader of entry.readers) stale.add(reader);
+	};
+	/** The imports of a cycle change equally often, so none of them has a meaning when one goes on for ever. */
+	const giveUp = (ns: Namespace): void => {
+		for (const entry of list) {
+			const { imp, changes } = entry;
+			if (changes[ns] === Infinity || changes[ns] <= MAX_CHANGES / 2) continue;
+			changes[ns] = Infinity;
+			imp[ns] = [UNKNOWN];
+			addReaders(entry);
+		}
+	};
+	while (stale.size > 0) {
+		for (const i of [...stale].sort((a, b) => a - b)) {
+			stale.delete(i);
+			const read = new Set<Import>();
+			graph.reading = read;
+			const changed = settle(list[i]);
+			graph.reading = null;
+			for (const imp of read) {
+				const place = placeOf.get(imp);
+				if (place !== undefined) list[place].readers.add(i);
+			}
+			if (changed.length > 0) addReaders(list[i]);
+			// A name can be settled as a type while its value goes on changing.
+			for (const ns of changed)
+				if (++list[i].changes[ns] > MAX_CHANGES) giveUp(ns);
+		}
 	}
-	// A name can be settled as a type while its value goes on changing.
-	for (const [imp, changing] of unsettled)
-		for (const ns of changing) imp[ns] = [UNKNOWN];
 }
 
 export function resolveImports(graph: ModuleGraph): void {
-	untilSettled(() =>
+	settleAll(
+		graph,
 		graph.modules.flatMap((module) =>
-			module.imports.flatMap((imp): [Import, Namespace[]][] => {
-				const changed = settle(imp, (ns) => resolveUse(graph, module, imp, ns));
-				return changed.length > 0 ? [[imp, changed]] : [];
-			}),
+			module.imports.map((imp) => ({
+				imp,
+				resolve: (ns: Namespace) => resolveUse(graph, module, imp, ns),
+			})),
 		),
 	);
 }
@@ -84,11 +117,12 @@ export function resolveImports(graph: ModuleGraph): void {
 function hasNameOfItsCrate(
 	graph: ModuleGraph,
 	module: Module,
-	{ name }: Import,
+	{ name, use }: Import,
 	target: Target,
 ): boolean {
 	if (
 		name === null ||
+		use.onlyType ||
 		target.kind !== "outside" ||
 		target.path.at(-1) !== name ||
 		isOutsideModule(target.path)
@@ -107,10 +141,16 @@ function broughtBy(
 	ns: Namespace,
 	targets: Target[],
 ): Target[] {
-	if (targets.every((t) => t.kind === "unknown" && t !== TOO_MANY)) return [];
-	return ns === "type"
-		? targets.filter((t) => !hasNameOfItsCrate(graph, module, imp, t))
-		: targets;
+	const isNothing = targets.every(
+		(t) => t.kind === "unknown" && t !== TOO_MANY,
+	);
+	const brought = isNothing ? [] : targets;
+	if (ns !== "type") return brought;
+	const types = brought.filter(
+		(t) => !hasNameOfItsCrate(graph, module, imp, t),
+	);
+	imp.mayBeType = types.length < brought.length;
+	return types;
 }
 
 function resolveUse(
@@ -138,7 +178,11 @@ function resolveUse(
 		imp,
 		true,
 	);
-	return broughtBy(graph, module, imp, ns, targets);
+	const left = leftUnder(targets, () => [
+		...module.conditions,
+		...imp.conditions,
+	]);
+	return broughtBy(graph, module, imp, ns, left);
 }
 
 /** What the path of the `use` line `use`, in the innermost of `blocks`, can start with: the line does not see itself. */
@@ -182,14 +226,15 @@ export function localBlocks(
 			undefined,
 			true,
 		);
-		return broughtBy(graph, module, imp, ns, targets);
+		const left = leftUnder(targets, () => [
+			...module.conditions,
+			...conditionsOf(imp.use.node, source),
+		]);
+		return broughtBy(graph, module, imp, ns, left);
 	};
-	// They may name each other in any order, so each round sees what the one before found.
-	untilSettled(() =>
-		imports.flatMap((imp): [Import, Namespace[]][] => {
-			const changed = settle(imp, (ns) => resolve(imp, ns));
-			return changed.length > 0 ? [[imp, changed]] : [];
-		}),
+	settleAll(
+		graph,
+		imports.map((imp) => ({ imp, resolve: (ns) => resolve(imp, ns) })),
 	);
 	graph.blocks.set(key, blocks);
 	return blocks;

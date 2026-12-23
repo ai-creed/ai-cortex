@@ -31,8 +31,8 @@ import {
 import { around, nest, type Nested } from "./nested.js";
 import { heldBy, isTooDeep } from "./source.js";
 
-// A file that several `mod` lines name is one module for each; more than this is not real code.
-const MAX_MODULES_PER_FILE = 4;
+// A file that several `mod` lines name is one module for each. Files that name one another so could multiply without end.
+const MAX_MODULES_PER_FILE = 64;
 
 const dirOf = (file: string): string => {
 	const dir = path.posix.dirname(file);
@@ -81,8 +81,11 @@ function gatesIn(tree: Tree, source: string): readonly Gate[] {
 			found.push({ from, to, conditions, outer: null });
 	};
 	// Of two nodes with one range, the one with attributes in front of it is the outer one.
-	for (const { node, attributes } of attributedIn(tree).values())
-		add(node, attributes);
+	for (const { node, attributes } of attributedIn(tree).values()) {
+		// The attributes of a match arm are inside the arm, in front of its pattern.
+		const arm = node.type === "match_pattern" ? node.parent : null;
+		add(arm ?? node, attributes);
+	}
 	for (const node of parentsOf(tree, "inner_attribute_item")) {
 		const inner = node.namedChildren.filter(
 			(child) => child?.type === "inner_attribute_item",
@@ -115,6 +118,17 @@ export function conditionsOf(
 	let gate = around(gatesIn(node.tree, source), node.startIndex + 1);
 	for (; gate && gate.from > start; gate = gate.outer)
 		found.push(...gate.conditions);
+	return found;
+}
+
+/** The `cfg` attributes on everything around the code at `offset`. */
+export function conditionsAt(
+	{ tree, source }: FileDecls,
+	offset: number,
+): string[] {
+	const found: string[] = [];
+	let gate = around(gatesIn(tree, source), offset + 1);
+	for (; gate; gate = gate.outer) found.push(...gate.conditions);
 	return found;
 }
 
@@ -529,13 +543,14 @@ class Builder {
 
 		let any = false;
 		for (const next of found) {
-			const count = this.instances.get(next.file) ?? 0;
-			if (
-				!this.graph.files.has(next.file) ||
-				this.ancestors.has(next.file) ||
-				count >= MAX_MODULES_PER_FILE
-			)
+			if (!this.graph.files.has(next.file) || this.ancestors.has(next.file))
 				continue;
+			this.graph.modEdges.push({ from: at.file, to: next.file });
+			const count = this.instances.get(next.file) ?? 0;
+			if (count >= MAX_MODULES_PER_FILE) {
+				this.graph.crowded.add(next.file);
+				continue;
+			}
 			any = true;
 			this.instances.set(next.file, count + 1);
 			this.ancestors.add(next.file);
@@ -552,7 +567,6 @@ class Builder {
 				]),
 			});
 			this.ancestors.delete(next.file);
-			this.graph.modEdges.push({ from: at.file, to: next.file });
 			entry({ kind: "module", module: child });
 		}
 		if (!any) entry(UNKNOWN);
@@ -571,6 +585,7 @@ export function importOf(use: UseDecl, conditions: readonly string[]): Import {
 				: (use.alias ?? last),
 		externCrate: use.node.type === "extern_crate_declaration",
 		conditions,
+		mayBeType: false,
 		type: null,
 		value: null,
 		macro: null,
@@ -596,6 +611,9 @@ export function buildTree(
 		inherent: null,
 		expanding: new Set(),
 		traitMembers: null,
+		implOwners: null,
+		reading: null,
+		crowded: new Set(),
 	};
 	const builder = new Builder(graph);
 	for (const crate of crates) {

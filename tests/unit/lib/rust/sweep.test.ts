@@ -544,6 +544,45 @@ fn f() { custom!({ use m::inner; inner::q(); }) }
 	expect(await unproved(source)).toEqual([["f", "::parse"]]);
 });
 
+it.each<[string, string, [string | null, string][]]>([
+	[
+		"in a macro",
+		"fn f() { custom!({ use a::parse::{self as p}; p(); p::x() }); }",
+		[["f", "::x"]],
+	],
+	[
+		"in a macro, without another name",
+		"fn f() { custom!({ use a::parse::{self}; parse::x() }); }",
+		[["f", "::x"]],
+	],
+	[
+		"in front of a call in a macro",
+		"use a::parse::{self as p}; fn f() { custom!(p()); }",
+		[],
+	],
+	[
+		"in front of a call",
+		"use a::parse::{self as p}; fn f() { p(); }",
+		[["f", "::p"]],
+	],
+	[
+		"beside a function of the other name",
+		"use a::parse::{self as p}; use gone::*; fn p() {} fn f() { custom!(p()); }",
+		[["f", "::p"]],
+	],
+	[
+		"never, but the function itself",
+		"use a::{parse as p}; fn f() { custom!(p()); }",
+		[["f", "::parse"]],
+	],
+])(
+	"does not take self in the braces of a use line for a function: %s",
+	async (_, source, expected) => {
+		const items = "mod a { pub mod parse { pub fn x() {} } pub fn parse() {} }";
+		expect(await unproved(`${items} ${source}`)).toEqual(expected);
+	},
+);
+
 it.each([
 	["a glob of super", "use super::*;"],
 	[
@@ -792,9 +831,6 @@ it.each([
 		"a variant",
 		"mod a { pub enum E { P(u8) } } #[cfg(windows)] use winapi::T as P; #[cfg(unix)] use a::E::P; fn f() { P(1); }",
 	],
-])(
-	"keeps the constructor beside an outside rename: %s",
-	async (_, source) => {
-		expect(await unproved(source)).toEqual([["f", "::P"]]);
-	},
-);
+])("keeps the constructor beside an outside rename: %s", async (_, source) => {
+	expect(await unproved(source)).toEqual([["f", "::P"]]);
+});

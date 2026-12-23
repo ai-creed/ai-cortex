@@ -1358,3 +1358,422 @@ describe("a name with many imports", () => {
 		expect((user + system) / 1000).toBeLessThan(6_000);
 	}, 120_000);
 });
+
+/** What `name` in the function `run` of src/lib.rs calls. */
+const callsIn = async (
+	source: string,
+	name: string,
+	more: Files = {},
+): Promise<string[]> =>
+	targets(
+		await analyze({ ...more, "src/lib.rs": source }),
+		"src/lib.rs::run",
+		name,
+	).map((to) => to.replace("src/lib.rs::", ""));
+
+const BOTH_KINDS =
+	"mod a { pub mod parse { pub fn x() {} } pub fn parse() {} } mod b { pub fn parse() {} }";
+
+it.each([
+	[
+		"{self}",
+		"use a::parse::{self}; use b::*; fn run() { parse(); }",
+		"b.parse",
+	],
+	[
+		"{self} in a longer list",
+		"use a::{parse::{self, x}}; use b::*; fn run() { parse(); }",
+		"b.parse",
+	],
+	[
+		"{self} in a body",
+		"use b::*; fn run() { use a::parse::{self}; parse(); }",
+		"b.parse",
+	],
+	[
+		"{self} beside a function of the module",
+		"use a::parse::{self}; fn parse() {} fn run() { parse(); }",
+		"parse",
+	],
+	[
+		"{self} of a module that is not known",
+		"use gone::parse::{self}; fn parse() {} fn run() { parse(); }",
+		"parse",
+	],
+	[
+		"{self} through another module",
+		"mod c { pub use crate::a::parse::{self}; pub use crate::b::*; } fn run() { c::parse(); }",
+		"b.parse",
+	],
+	["the plain name", "use a::parse; fn run() { parse(); }", "a.parse#2"],
+	["a list", "use a::{parse}; fn run() { parse(); }", "a.parse#2"],
+	[
+		"the plain name in a body",
+		"use b::*; fn run() { use a::parse; parse(); }",
+		"a.parse#2",
+	],
+])("brings a function by a use line of %s", async (_n, source, want) => {
+	expect(await callsIn(`${BOTH_KINDS} ${source}`, "parse")).toEqual([want]);
+});
+
+it.each([
+	["{self}", "use a::parse::{self}; fn run() { parse::x(); }", "x"],
+	["{self as p}", "use a::parse::{self as p}; fn run() { p::x(); }", "x"],
+	[
+		"{self as p} in a body",
+		"fn run() { use a::parse::{self as p}; p::x(); }",
+		"x",
+	],
+])("brings a module by a use line of %s", async (_n, source, name) => {
+	expect(await callsIn(`${BOTH_KINDS} ${source}`, name)).toEqual(["a.parse.x"]);
+});
+
+const withDependency = (name: string): Files => ({
+	"Cargo.toml": pkg("app", `[dependencies]\n${name} = "1"\n`),
+});
+
+it.each([
+	[
+		"a dependency",
+		"#[cfg(windows)] mod util { pub fn go() {} } fn run() { util::go(); }",
+		["::go"],
+	],
+	[
+		"a dependency in a use line of a body",
+		"#[cfg(windows)] mod util { pub fn go() {} } fn run() { use util::go; go(); }",
+		["::go"],
+	],
+	[
+		"a crate of std",
+		"#[cfg(windows)] mod std { pub fn go() {} } fn run() { std::go(); }",
+		["::go"],
+	],
+	[
+		"a crate that extern crate names",
+		"extern crate util as lib; mod m { #[cfg(windows)] mod lib { pub fn go() {} } pub fn run() { lib::go(); } }",
+		["::go"],
+	],
+	[
+		"a crate, in the module of the same cfg",
+		"#[cfg(windows)] mod m { mod util { pub fn go() {} } pub fn run() { util::go(); } }",
+		["m.util.go"],
+	],
+	[
+		"no crate",
+		"#[cfg(windows)] mod other { pub fn go() {} } fn run() { other::go(); }",
+		["other.go"],
+	],
+	[
+		"a dependency, without cfg",
+		"mod util { pub fn go() {} } fn run() { util::go(); }",
+		["util.go"],
+	],
+	[
+		"itself through a gated extern crate",
+		"#[cfg(test)] extern crate self as me; pub fn go() {} fn run() { me::go(); }",
+		["go"],
+	],
+])("reads a gated module with the name of %s", async (_n, source, want) => {
+	const found = targets(
+		await analyze({ ...withDependency("util"), "src/lib.rs": source }),
+		source.includes("mod m") ? "src/lib.rs::m.run" : "src/lib.rs::run",
+		"go",
+	);
+	expect(found.map((to) => to.replace("src/lib.rs::", ""))).toEqual(want);
+});
+
+const ON_WINDOWS =
+	"#[cfg(windows)] mod util { pub fn go() {} pub struct T; impl T { pub fn go(&self) {} } }";
+
+it.each([
+	["a function", "#[cfg(windows)] fn run() { util::go(); }", "util.go"],
+	["a statement", "fn run() { #[cfg(windows)] util::go(); }", "util.go"],
+	["a block", "fn run() { #[cfg(windows)] { util::go(); } }", "util.go"],
+	[
+		"a match arm",
+		"fn run(n: u8) { match n { #[cfg(windows)] 1 => util::go(), _ => {} } }",
+		"util.go",
+	],
+	[
+		"the arm after it",
+		"fn run(n: u8) { match n { #[cfg(windows)] 1 => {} _ => util::go() } }",
+		"::go",
+	],
+	[
+		"a narrower cfg",
+		"#[cfg(all(windows, test))] fn run() { util::go(); }",
+		"util.go",
+	],
+	[
+		"two attributes",
+		"#[cfg(test)] fn run() { #[cfg(windows)] util::go(); }",
+		"util.go",
+	],
+	[
+		"a wider cfg",
+		"#[cfg(any(windows, test))] fn run() { util::go(); }",
+		"::go",
+	],
+	["another cfg", "#[cfg(unix)] fn run() { util::go(); }", "::go"],
+	["a use line", "#[cfg(windows)] use util::go; fn run() { go(); }", "util.go"],
+	[
+		"a use line of a body",
+		"fn run() { #[cfg(windows)] use util::go; go(); }",
+		"util.go",
+	],
+	[
+		"the function of a use line",
+		"#[cfg(windows)] fn run() { use util::go; go(); }",
+		"util.go",
+	],
+	["a type", "#[cfg(windows)] fn run(t: util::T) { t.go(); }", "util.T.go"],
+	["no cfg, a type", "fn run(t: util::T) { t.go(); }", "::go"],
+	[
+		"a type function",
+		"#[cfg(windows)] fn run(t: &util::T) { util::T::go(t); }",
+		"util.T.go",
+	],
+	[
+		"no cfg, beside the other half of a pair",
+		"#[cfg(not(windows))] mod util { pub fn go() {} } fn run() { util::go(); }",
+		"util.go#0",
+	],
+	[
+		"no cfg, beside a module for another cfg",
+		"#[cfg(unix)] mod util { pub fn go() {} } fn run() { util::go(); }",
+		"::go",
+	],
+	[
+		"a function, for a name that the module lacks",
+		"#[cfg(windows)] fn run() { util::gone::go(); }",
+		"::go",
+	],
+	[
+		"no cfg, for a name that it lacks",
+		"fn run() { util::gone::go(); }",
+		"::go",
+	],
+])(
+	"takes a gated module and not the crate of its name in %s",
+	async (_n, source, want) => {
+		const files = withDependency("util");
+		expect(await callsIn(`${ON_WINDOWS} ${source}`, "go", files)).toEqual([
+			want,
+		]);
+	},
+);
+
+const LOCAL_FOO = "mod local { pub mod foo { pub fn call() {} } }";
+
+it.each([
+	[
+		"in front of a glob",
+		`${LOCAL_FOO} use local::*; use ::foo::foo; fn run() { foo::call(); }`,
+		["::call"],
+	],
+	[
+		"in front of a glob, in another module",
+		`${LOCAL_FOO} mod m { pub use ::foo::foo; pub use crate::local::*; } fn run() { m::foo::call(); }`,
+		["::call"],
+	],
+	[
+		"in a body, in front of the module",
+		"mod foo { pub fn call() {} } fn run() { use ::foo::foo; foo::call(); }",
+		["::call"],
+	],
+	[
+		"in a body, in front of a glob of the body",
+		`${LOCAL_FOO} fn run() { use ::foo::foo; use local::*; foo::call(); }`,
+		["::call"],
+	],
+	[
+		"beside a module, which then it cannot be",
+		"mod foo { pub fn call() {} } use ::foo::foo; fn run() { foo::call(); }",
+		["foo.call"],
+	],
+	[
+		"with nothing of the repo",
+		"use ::foo::foo; fn run() { foo::call(); }",
+		["none"],
+	],
+	[
+		"in a list, which says that it is a type",
+		`${LOCAL_FOO} use local::*; use ::foo::foo::{self}; fn run() { foo::call(); }`,
+		["none"],
+	],
+])(
+	"does not take an import with the name of its crate for no module: %s",
+	async (_n, source, want) => {
+		const files = withDependency("foo");
+		expect(await callsIn(source, "call", files)).toEqual(want);
+	},
+);
+
+it.each([
+	[
+		"::me::t()",
+		"extern crate self as me; pub fn t() {} fn run() { ::me::t(); }",
+	],
+	["me::t()", "extern crate self as me; pub fn t() {} fn run() { me::t(); }"],
+	[
+		"::me::t in a use line",
+		"extern crate self as me; pub fn t() {} fn run() { use ::me::t; t(); }",
+	],
+	[
+		"::me::t() in edition 2015",
+		"extern crate self as me; pub fn t() {} fn run() { ::me::t(); }",
+		"2015",
+	],
+])(
+	"finds the crate that extern crate self names: %s",
+	async (_n, source, edition = "2021") => {
+		const files = {
+			"Cargo.toml": pkg("app").replace('"2021"', `"${edition}"`),
+		};
+		expect(await callsIn(source, "t", files)).toEqual(["t"]);
+	},
+);
+
+it.each([
+	[
+		"names nothing in a module below the root",
+		"mod m { extern crate self as me; } pub fn t() {} fn run() { ::me::t(); }",
+		["none"],
+	],
+	[
+		"may be a dependency where cfg leaves it out",
+		"#[cfg(test)] extern crate self as util; pub fn t() {} fn run() { ::util::t(); }",
+		["::t"],
+	],
+	[
+		"names another crate",
+		"extern crate util as me; pub fn t() {} fn run() { ::me::t(); }",
+		["none"],
+	],
+])(
+	"reads the name that extern crate gives: it %s",
+	async (_n, source, want) => {
+		expect(await callsIn(source, "t", withDependency("util"))).toEqual(want);
+	},
+);
+
+const MK = "pub trait Mk { fn mk() {} }";
+
+it.each([
+	[
+		"an imported C type",
+		"use std::ffi::c_int; impl Mk for c_int {}",
+		"c_int::mk()",
+	],
+	["a C type", "impl Mk for std::ffi::c_int {}", "std::ffi::c_int::mk()"],
+	[
+		"a C type behind a blanket impl",
+		"impl<T> Mk for T {}",
+		"std::ffi::c_int::mk()",
+	],
+	["a type of libc", "impl<T> Mk for T {}", "libc::size_t::mk()"],
+	[
+		"a vector type",
+		"use std::arch::x86_64::__m128i; impl Mk for __m128i {}",
+		"std::arch::x86_64::__m128i::mk()",
+	],
+	[
+		"a type under another name",
+		"use std::arch::x86_64::__m128i as vec4; impl Mk for vec4 {}",
+		"vec4::mk()",
+	],
+	["a type of the language", "impl Mk for i32 {}", "i32::mk()"],
+])("keeps a call of what a repo trait gives to %s", async (_n, items, call) => {
+	expect(await callsIn(`${MK} ${items} fn run() { ${call}; }`, "mk")).toEqual([
+		"::mk",
+	]);
+});
+
+it.each([
+	["a module of std", "impl Mk for std::ffi::c_int {}", "std::mem::mk()"],
+	["a function of a dependency", "impl<T> Mk for T {}", "libc::mk()"],
+	[
+		"another function of a C type",
+		"impl<T> Mk for T {}",
+		"std::ffi::c_int::other()",
+	],
+])("knows that no repo trait gives %s", async (_n, items, call) => {
+	const name = call.includes("other") ? "other" : "mk";
+	expect(await callsIn(`${MK} ${items} fn run() { ${call}; }`, name)).toEqual([
+		"none",
+	]);
+});
+
+/** `n` modules that each have the file src/shared.rs as a module, the last with a function of its own. */
+const sharing = (n: number): Files => {
+	const names = Array.from({ length: n }, (_, i) => `m${i}`);
+	return {
+		"src/lib.rs": `mod common; ${names.map((name) => `mod ${name};`).join(" ")}`,
+		"src/common.rs": "pub fn hit() {}",
+		"src/shared.rs": "pub fn run() { super::hit(); crate::common::hit(); }",
+		...Object.fromEntries(
+			names.map((name, i) => [
+				`src/${name}.rs`,
+				`#[path = "shared.rs"] mod shared; ${i < n - 1 ? "use crate::common::hit;" : "pub fn hit() {}"}`,
+			]),
+		),
+	};
+};
+
+it.each([2, 4, 5, 64, 65, 70])(
+	"does not leave out any of %i modules that one file is",
+	async (n) => {
+		const files = sharing(n);
+		expect(
+			targets(await analyze(files), "src/shared.rs::run", "hit").sort(),
+		).toEqual(["::hit", "src/common.rs::hit"]);
+		expect(
+			edges(files).filter((edge) => edge.endsWith("-> src/shared.rs")),
+		).toHaveLength(n);
+	},
+);
+
+it("links through the parent of a file that many modules are", async () => {
+	const files = sharing(20);
+	files["src/m19.rs"] = files["src/m0.rs"];
+	expect(targets(await analyze(files), "src/shared.rs::run", "hit")).toEqual([
+		"src/common.rs::hit",
+		"src/common.rs::hit",
+	]);
+});
+
+const chain = (length: number, isReversed: boolean): string => {
+	const modules = Array.from(
+		{ length },
+		(_, i) => `pub mod m${i} { pub use crate::m${i + 1}::f; }`,
+	);
+	modules.push(`pub mod m${length} { pub fn f() {} }`);
+	if (isReversed) modules.reverse();
+	return modules.join("\n");
+};
+
+it.each([
+	[18, false],
+	[23, false],
+	[300, false],
+	[300, true],
+])("follows a chain of %i imports", async (length, isReversed) => {
+	const source = `${chain(length, isReversed)}\nfn run() { m0::f(); }`;
+	expect(await callsIn(source, "f")).toEqual([`m${length}.f`]);
+});
+
+it("follows a chain of imports in a body", async () => {
+	const uses = Array.from(
+		{ length: 60 },
+		(_, i) => `use n${i + 1} as n${i};`,
+	).join(" ");
+	const source = `mod a { pub fn f() {} } fn run() { ${uses} use a as n60; n0::f(); }`;
+	expect(await callsIn(source, "f")).toEqual(["a.f"]);
+});
+
+it("leaves an import open that others change for ever", async () => {
+	const source = `mod a { pub use crate::b::x as f; pub use crate::b::f as x; }
+		mod b { pub use crate::a::x as f; pub use crate::a::f as x; }
+		pub fn f() {} fn run() { a::f(); crate::f(); }`;
+	expect((await callsIn(source, "f")).sort()).toEqual(["::f", "f"]);
+});

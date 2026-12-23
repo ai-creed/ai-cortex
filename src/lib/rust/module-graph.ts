@@ -9,7 +9,13 @@ export type Resolution =
 	| { kind: "module"; file: string }
 	| { kind: "outside"; path: readonly string[] } // certainly not in the repo; the full path, such as std::fmt::Display
 	| { kind: "body"; items: Node[] } // an item of a function body
-	| { kind: "unknown" };
+	| { kind: "unknown"; under?: Under };
+
+/** What a path is for code where each of `ways` holds. */
+export type Under = { ways: Ways[]; found: Resolution };
+
+/** Lists of `cfg(...)` texts, of which one has to hold as a whole. */
+export type Ways = readonly (readonly string[])[];
 
 /** The declarations of a body that share a name: more than one when `cfg` picks between them. */
 export type BodyItem = Record<"type" | "value", ListEntry[]>;
@@ -25,19 +31,31 @@ export type Scope = {
 	file: string;
 	modPath: readonly string[];
 	locals: readonly BodyBlock[]; // the blocks around, from the inside out
+	at?: number; // an offset in the file under the `cfg` attributes that hold for the code
 };
+
+/** The scope of what is written in `decl`. */
+export const scopeAt = ({ file, modPath, node }: Decl): Scope => ({
+	file,
+	modPath,
+	locals: [],
+	at: node.startIndex,
+});
 
 export type TraitName = { decl: Decl } | { path: readonly string[] }; // a repo trait, or the full path of another one
 
 export const NAMESPACES = ["type", "value", "macro"] as const;
 export type Namespace = (typeof NAMESPACES)[number];
 
-export type Target =
+export type Target = (
 	| { kind: "decl"; decl: Decl }
 	| { kind: "module"; module: Module }
 	| { kind: "outside"; path: readonly string[] }
 	| { kind: "body"; item: Node } // an item of a function body, or a variant of one
-	| { kind: "unknown" };
+	| { kind: "unknown" }
+) & {
+	unless?: Ways; // it is found through the name of a crate, which a module of the repo hides where one of these holds
+};
 
 export type Visibility = Decl["visibility"];
 
@@ -53,6 +71,7 @@ export type Import = {
 	name: string | null; // what it binds, if anything
 	externCrate: boolean;
 	conditions: readonly string[];
+	mayBeType: boolean; // it is taken to bring no type, though it may: then that hides what a glob calls so
 	// null = not resolved yet, [] = nothing in this namespace
 } & Record<Namespace, Target[] | null>;
 
@@ -101,18 +120,22 @@ export type ModuleGraph = {
 	inherent: Map<string, Decl[]> | null;
 	expanding: Set<Decl>; // the type aliases that a lookup is inside of
 	traitMembers: Set<string> | null;
+	implOwners: Set<string> | null; // the last names of the types that have an `impl` of a trait
+	reading: Set<Import> | null; // gathers the imports that a lookup reads
+	crowded: Set<string>; // the files that are more modules of a crate than the tree has
 };
 
 /** What else may bring a name, besides what was found. */
 export type Doubt = {
 	unresolved: boolean; // a glob whose source is not known
 	hidden: boolean; // the name is there, but private
+	veiled: boolean; // an import may bring it as a type, and then hides it further out
 	macros: Set<string> | null; // item macros that may define it, by the words they were given
 	outside: (readonly string[])[]; // globs from outside the repo
 };
 
-/** `gated`: `cfg` may leave out all that was found. */
-export type Lookup = Doubt & { found: Target[]; gated: boolean };
+/** `gated`: `cfg` may leave out all that was found. `ways`: under what each part of it that is of the repo is there. */
+export type Lookup = Doubt & { found: Target[]; gated: boolean; ways: Ways };
 
 export const KEYWORD_SEGMENTS = new Set(["", "crate", "self", "super", "Self"]);
 export const UNKNOWN: Target = { kind: "unknown" };

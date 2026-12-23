@@ -1,4 +1,5 @@
 import type { Crate } from "./cargo.js";
+import { coversAll } from "./cfg.js";
 import { type Decl, type FileDecls, isFunction } from "./declarations.js";
 import {
 	type ModuleGraph,
@@ -7,6 +8,7 @@ import {
 	type Resolution,
 	type Scope,
 	type Target,
+	type Under,
 } from "./module-graph.js";
 import { localBlocks, resolveImports } from "./module-imports.js";
 import {
@@ -16,7 +18,7 @@ import {
 	resolveSegments,
 	unique,
 } from "./module-lookup.js";
-import { buildTree } from "./module-tree.js";
+import { buildTree, conditionsAt } from "./module-tree.js";
 
 export type { Brings } from "./module-lookup.js";
 export { importEdges, setContainers } from "./module-edges.js";
@@ -133,7 +135,23 @@ export function resolvePath(
 		found = readPath(graph, scope, segments, ns);
 		graph.paths.set(key, found);
 	}
-	return found;
+	return found.kind === "unknown" && found.under
+		? readUnder(graph, scope, found.under)
+		: found;
+}
+
+/** A path that means something else than a crate where the `cfg` attributes around the code hold. */
+function readUnder(
+	graph: ModuleGraph,
+	{ file, modPath, at }: Scope,
+	{ ways, found }: Under,
+): Resolution {
+	const own = at === undefined ? [] : conditionsAt(graph.files.get(file)!, at);
+	return modulesAt(graph, file, modPath).every(({ conditions }) =>
+		ways.every((way) => coversAll(way, [...conditions, ...own])),
+	)
+		? found
+		: { kind: "unknown" };
 }
 
 function readPath(
@@ -154,6 +172,17 @@ function readPath(
 			false,
 		),
 	);
+	const found = joined(perCrate);
+	const ways = perCrate
+		.flat()
+		.flatMap(({ unless }) => (unless ? [unless] : []));
+	if (found.kind !== "unknown" || ways.length === 0) return found;
+	const left = perCrate.map((targets) => targets.filter((t) => !t.unless));
+	return { kind: "unknown", under: { ways, found: joined(left) } };
+}
+
+/** What a path means that every crate of a file reads on its own. */
+function joined(perCrate: Target[][]): Resolution {
 	const resolved = perCrate.filter(
 		(targets) => resolutionOf(targets).kind !== "unknown",
 	);

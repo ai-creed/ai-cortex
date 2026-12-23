@@ -13,7 +13,7 @@ import {
 	isReceiver,
 	subjectOf,
 } from "../lists.js";
-import { addTo, memberKey, segmentsIn } from "../module-graph.js";
+import { addTo, memberKey, scopeAt, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { conditionsOf } from "../module-tree.js";
 import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
@@ -239,6 +239,16 @@ const losesDetail = (t: Ty): boolean =>
 				((t.k === "std" && (t.name === "array" || t.name === "pointer")) ||
 					t.args.some(losesDetail));
 
+const implScope = (
+	{ file }: FileDecls,
+	{ modPath, type }: ImplDecl,
+): Scope => ({
+	file,
+	modPath,
+	locals: [],
+	at: type.startIndex,
+});
+
 /** What the header of an `impl` says about the types that it covers. */
 function headerOf(
 	graph: ModuleGraph,
@@ -249,7 +259,7 @@ function headerOf(
 	const owner = impl.type.parent!;
 	const names = parameterNames(file, impl.generics);
 	const generics = new Map(names.map((n) => [n, parameterType(n)]));
-	const scope = { file: file.file, modPath: impl.modPath, locals: [] };
+	const scope = implScope(file, impl);
 	const read = (node: Node) => typeOf(node, scope, UNKNOWN, generics, graph);
 	const target = read(impl.type);
 	const params = new Map<string, Param>();
@@ -390,7 +400,7 @@ function addImpls(
 			addInherent(index, file, impl, { ...header, methods: byName });
 			continue;
 		}
-		const scope = { file: file.file, modPath: impl.modPath, locals: [] };
+		const scope = implScope(file, impl);
 		const segments = segmentsIn(impl.trait, file.source);
 		const trait: TraitRef = segments
 			? traitAt(graph, scope, segments)
@@ -454,7 +464,8 @@ export function scopeAround(file: FileDecls, node: Node): Scope {
 		const name = up.type === "mod_item" && up.childForFieldName("name");
 		if (name) modPath.unshift(textIn(file.source, name));
 	}
-	return { file: file.file, modPath, locals: blocksAround(file, node) };
+	const locals = blocksAround(file, node);
+	return { file: file.file, modPath, locals, at: node.startIndex };
 }
 
 /** The types of the repo that a written type names; null when that cannot be told. */
@@ -644,6 +655,5 @@ function addTrait(index: MethodIndex, file: FileDecls, decl: Decl): void {
 	const nodes = [decl.node, ...where]
 		.flatMap((node) => entriesOf(node.childForFieldName("bounds"), file.source))
 		.map(({ node }) => node);
-	const scope = { file: decl.file, modPath: decl.modPath, locals: [] };
-	info.supers.push(...readBounds(graph, scope, nodes).bounds);
+	info.supers.push(...readBounds(graph, scopeAt(decl), nodes).bounds);
 }

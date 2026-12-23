@@ -1,4 +1,5 @@
 import { entriesOf, genericsIn } from "../lists.js";
+import { scopeAt } from "../module-graph.js";
 import type { CallScope, TraitName } from "../modules.js";
 import {
 	BLANKET_TRAITS,
@@ -213,8 +214,7 @@ function lastFieldUnsized(
 		return name ? source.slice(name.startIndex, name.endIndex) : "";
 	});
 	const generics = new Map(names.map((n, i) => [n, args[i] ?? UNKNOWN]));
-	const scope = { file: decl.file, modPath: decl.modPath, locals: [] };
-	const field = typeOf(type, scope, t, generics, graph);
+	const field = typeOf(type, scopeAt(decl), t, generics, graph);
 	return field.k === "unknown" ? "no" : unsized(env, field, seen);
 }
 

@@ -854,6 +854,41 @@ it.each([
 	expect(await linked(inBody, "parse")).toEqual(["m.parse"]);
 });
 
+const BOTH_KINDS =
+	"mod a { pub mod parse { pub fn x() {} } pub fn parse() {} } fn parse() {}\n";
+
+it.each<[string, "import" | "value", [string, string | undefined][]]>([
+	["use a::parse::{self};", "import", [["parse", undefined]]],
+	["use a::parse;", "import", [["parse", "a.parse"]]],
+	[
+		"fn f() { custom!({ use a::parse::{self}; take(parse) }); }",
+		"value",
+		[["parse", "parse"]],
+	],
+	["fn f() { custom!({ use a::parse::{self as p}; take(p) }); }", "value", []],
+	[
+		"fn f() { custom!({ use a::parse::{self as p}; take(p::x) }); }",
+		"value",
+		[["x", "a.parse.x"]],
+	],
+	[
+		"fn f() { custom!({ use a::{parse::{self as p}}; take(p::x) }); }",
+		"value",
+		[["x", "a.parse.x"]],
+	],
+	[
+		"fn f() { custom!({ use a::{parse as p}; take(p) }); }",
+		"value",
+		[["p", "a.parse"]],
+	],
+])(
+	"reads self in the braces of a use line as a module only: %s",
+	async (source, kind, expected) => {
+		const found = await rows(BOTH_KINDS + source, kind);
+		expect(found.map(([name, to]) => [name, to])).toEqual(expected);
+	},
+);
+
 it("links a path from Self beside a glob in a macro", async () => {
 	const source = `
 mod m {}
