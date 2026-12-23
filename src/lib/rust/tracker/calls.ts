@@ -363,6 +363,15 @@ function traitCall(
 	};
 }
 
+/** Whether a `::name` belongs to a `<Type>` in front of it whose brackets the grammar took for operators. */
+function isBehindType({ file: { source } }: Walk, callee: Node): boolean {
+	if (callee.type !== "scoped_identifier" || callee.childForFieldName("path"))
+		return false;
+	let at = callee.startIndex - 1;
+	while (/\s/u.test(source[at] ?? "")) at--;
+	return source[at] === ">" && source[at - 1] !== "=";
+}
+
 /** What a call of a name or path calls. `explicit`: the type arguments that it writes. */
 export function pathCall(
 	walk: Walk,
@@ -420,7 +429,7 @@ export function pathCall(
 			: unprovedTarget(name);
 	}
 	const segments = segmentsOf(walk, callee);
-	if (!segments) return unprovedTarget(name);
+	if (!segments || isBehindType(walk, callee)) return unprovedTarget(name);
 	const [head] = segments;
 	/** The target where something of the function may take the place of what the path means in the module. */
 	const doubted = (): Target => {

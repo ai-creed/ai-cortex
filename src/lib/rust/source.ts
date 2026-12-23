@@ -186,6 +186,21 @@ function firstComma(
 	return angles > 0 ? first : undefined;
 }
 
+const BEFORE_TYPES = new Set(["..", "break", "return", "}"]);
+
+/** Offsets of the `<` that may start a `<Type>::name` although the grammar takes them for an operator. */
+function typeStarts(source: string, tokens: Token[]): Set<number> {
+	const found = new Set<number>();
+	tokens.forEach(({ text, start }, i) => {
+		if (text !== "<" || i === 0) return;
+		const previous = tokens[i - 1];
+		const isLabel =
+			source[previous.start] === "'" && tokens[i - 2]?.text === "break";
+		if (isLabel || BEFORE_TYPES.has(previous.text)) found.add(start);
+	});
+	return found;
+}
+
 /**
  * Rewrites `source` so that the grammar reads the arguments of the listed macros as code. No character moves, and names
  * must still be read from `source`.
@@ -198,6 +213,7 @@ export function maskRust(
 	text: string;
 	vecStarts: ReadonlySet<number>;
 	patterns: readonly { from: number; to: number }[]; // of `matches!`, which the grammar does not get to see
+	typeStarts: ReadonlySet<number>; // for `parseRust`
 } {
 	const out = source.split("");
 	const vecStarts = new Set<number>();
@@ -317,7 +333,106 @@ export function maskRust(
 		blanked.push({ from: comma.start, to: close.start });
 	});
 
-	return { text: out.join(""), vecStarts, patterns: blanked };
+	return {
+		text: out.join(""),
+		vecStarts,
+		patterns: blanked,
+		typeStarts: typeStarts(source, tokens),
+	};
+}
+
+// A statement ends behind one of these, where the grammar may go on with an operator.
+const STATEMENTS = new Set([
+	"block",
+	"const_block",
+	"for_expression",
+	"if_expression",
+	"loop_expression",
+	"macro_invocation",
+	"match_expression",
+	"unsafe_block",
+	"while_expression",
+]);
+
+/** Where the statements of all blocks start that are expressions. */
+function statementStarts(tree: Tree): ReadonlySet<number | undefined> {
+	const nodes = tree.rootNode.descendantsOfType([
+		"block",
+		"expression_statement",
+	]);
+	return new Set(
+		nodes.map((node) =>
+			node?.type === "block"
+				? node.namedChildren.filter((child) => !child?.isExtra).at(-1)
+						?.startIndex
+				: node?.startIndex,
+		),
+	);
+}
+
+/**
+ * Rust starts a `<Type>::name` behind an open range, a `break`, a `return` and a block, where the grammar may read a
+ * comparison or a shift. Another operator in place of the range or the word, which `replacedAt` tells from a written
+ * one, or a `;` behind the block makes it read the type.
+ */
+function openTypes(
+	parser: Parser,
+	masked: string,
+	starts: ReadonlySet<number>,
+): string {
+	let text = masked;
+	// Each pass can free the arguments in which the next one stands.
+	for (let pass = 0; starts.size > 0 && pass < MAX_PASSES; pass++) {
+		const tree = parser.parse(text);
+		if (!tree) return text;
+		const out = text.split("");
+		let statements: ReturnType<typeof statementStarts> | undefined;
+		const put = (operator: string, from: number, to: number): void => {
+			for (let i = from; i < to; i++)
+				if (out[i] !== "\n" && out[i] !== "\r")
+					out[i] = operator[i - from] ?? " ";
+		};
+		for (const node of tree.rootNode.descendantsOfType("binary_expression")) {
+			const start = node?.childForFieldName("operator")?.startIndex;
+			const left = node?.childForFieldName("left");
+			if (!left || start === undefined || !starts.has(start)) continue;
+			if (left.type === "range_expression") {
+				const { startIndex, endIndex } = left.lastChild!;
+				put(left.childCount > 1 ? "||" : "-", startIndex, endIndex);
+			} else if (
+				left.type === "break_expression" ||
+				left.type === "return_expression"
+			) {
+				put("-", left.startIndex, left.endIndex);
+			} else if (STATEMENTS.has(left.type)) {
+				statements ??= statementStarts(tree);
+				if (!statements.has(left.startIndex)) continue;
+				const free = findOutsideComments(
+					text,
+					left.endIndex,
+					start,
+					(c) => c === " " || c === "\t",
+				);
+				if (free !== undefined) out[free] = ";";
+			}
+		}
+		tree.delete();
+		const next = out.join("");
+		if (next === text) break;
+		text = next;
+	}
+	return text;
+}
+
+/** What `parseRust` wrote an operator in place of, if it did. */
+export function replacedAt(
+	source: string,
+	{ startIndex }: Node,
+): "range" | "jump" | null {
+	if (source.startsWith("..", startIndex)) return "range";
+	return /^(?:break|return)/u.test(source.slice(startIndex, startIndex + 6))
+		? "jump"
+		: null;
 }
 
 /** Where a `::` stands before type arguments that the grammar could not read. */
@@ -435,9 +550,19 @@ export const heldBy = (macro: Node): Node | null =>
 		? macro
 		: (macro.namedChildren.find((c) => c?.type === "token_tree") ?? null);
 
-/** Parses masked text. Code that is too deep comes out as the call of an unknown macro. */
-export function parseRust(parser: Parser, masked: string): Tree | null {
-	const { tree, text } = parseSeparators(parser, masked);
+/**
+ * Parses masked text. Code that is too deep comes out as the call of an unknown macro. `starts`: the `typeStarts` that
+ * came with the text.
+ */
+export function parseRust(
+	parser: Parser,
+	masked: string,
+	starts: ReadonlySet<number> = new Set(),
+): Tree | null {
+	const { tree, text } = parseSeparators(
+		parser,
+		openTypes(parser, masked, starts),
+	);
 	const deep = tree ? tooDeep(tree) : [];
 	if (deep.length === 0) return tree;
 	const out = text.split("");

@@ -4,6 +4,7 @@ import { nextStep } from "../methods.js";
 import { scopeAt } from "../module-graph.js";
 import { resolvePath } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
+import { replacedAt } from "../source.js";
 import { words } from "../std-table.js";
 import { limited, type Ty, typeOf } from "../types.js";
 import { call, expect, passedByName, structLiteral } from "./calls.js";
@@ -141,11 +142,10 @@ function combine(
 		case "parenthesized_expression":
 			return followsMacro(walk, node, "matches") ? BOOL : first;
 		case "unary_expression": {
-			const operator = node.child(0)?.type;
-			if (operator === "*") return dereferenced(walk, value);
-			return operator === "!" && value.k === "std" && value.name === "bool"
-				? value
-				: UNKNOWN;
+			const operator = node.child(0)!;
+			if (operator.type === "*") return dereferenced(walk, value);
+			if (operator.type === "-") return replaced(walk, operator, [value]);
+			return value.k === "std" && value.name === "bool" ? value : UNKNOWN;
 		}
 		case "reference_expression":
 			if (value.k === "maybeRef") return value;
@@ -160,13 +160,26 @@ function combine(
 			return type ? written(walk, type, frame, context) : UNKNOWN;
 		}
 		case "binary_expression": {
-			expression(walk, node.childForFieldName("right"), frame, context);
-			const operator = node.childForFieldName("operator")?.type ?? "";
-			return COMPARISONS.has(operator) ? BOOL : UNKNOWN;
+			const right = node.childForFieldName("right");
+			const type = settled(expression(walk, right, frame, context));
+			const operator = node.childForFieldName("operator");
+			if (operator && replacedAt(walk.file.source, operator))
+				return replaced(walk, operator, [value, type]);
+			return COMPARISONS.has(operator?.type ?? "") ? BOOL : UNKNOWN;
 		}
 		default:
 			return UNKNOWN;
 	}
+}
+
+const rangeOf = (ends: Ty[]): Ty =>
+	std("Range", ends.find((t) => t.k !== "unknown") ?? UNKNOWN);
+
+/** The type of what `parseRust` wrote an operator into, between `ends`. */
+function replaced(walk: Walk, operator: Node, ends: Ty[]): Ty {
+	const what = replacedAt(walk.file.source, operator);
+	if (what === "range") return rangeOf(ends);
+	return what === "jump" ? NEVER : UNKNOWN;
 }
 
 function indexed(value: Ty, index: Node | undefined, type: Ty): Ty {
@@ -401,10 +414,8 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 		}
 		case "closure_expression":
 			return closure(walk, node, [], frame, context);
-		case "range_expression": {
-			const ends = each(childrenOf(node)).map(settled);
-			return std("Range", ends.find((t) => t.k !== "unknown") ?? UNKNOWN);
-		}
+		case "range_expression":
+			return rangeOf(each(childrenOf(node)).map(settled));
 		case "return_expression":
 		case "break_expression":
 		case "continue_expression":

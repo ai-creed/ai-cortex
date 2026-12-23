@@ -86,7 +86,7 @@ export function analyzeRust(
 		for (const { file, source, tokens } of lexed) {
 			try {
 				const masked = maskRust(source, tokens, repoMacros);
-				const tree = parseRust(parser, masked.text);
+				const tree = parseRust(parser, masked.text, masked.typeStarts);
 				patterns.set(file, masked.patterns);
 				if (!tree) continue;
 				trees.push(tree);

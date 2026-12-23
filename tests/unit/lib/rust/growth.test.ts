@@ -56,6 +56,13 @@ it.each<[string, number, (n: number) => string]>([
 			).join("") +
 			`fn f(s: u8) { ${Array.from({ length: n }, (_, i) => `m${i}!(s);`).join(" ")} }`,
 	],
+	["shifts of blocks", 2000, (n) => `fn f() { ${rep(n, "{} << ")}1; }`],
+	[
+		"ranges that end in a type",
+		1000,
+		(n) =>
+			`struct X; impl X { fn c() {} } fn f() { ${rep(n, "0..<X>::c(); ")} }`,
+	],
 	[
 		"imports that lead to one another",
 		400,
