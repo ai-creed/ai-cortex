@@ -680,6 +680,11 @@ it.each([
 		"fn p() {} fn f() { #[cfg(windows)] use std::fs::open as p; #[cfg(unix)] use std::fs::create as p; p {} }",
 		["f", "::open"],
 	],
+	[
+		"a plain call by a repo name, where both are outside and no macro brings it",
+		"mod other { pub fn open() {} } #[cfg(windows)] use std::mem::drop as open; #[cfg(unix)] use std::mem::forget as open; fn f() { open(1u8) }",
+		["f", "::drop"],
+	],
 ])(
 	"does not take a repo function for the outside one of its name: %s",
 	async (_, snippet, row) => {
@@ -697,16 +702,32 @@ it.each([
 		"#[cfg(windows)] use winapi::create as parse; cfg_if! { if #[cfg(windows)] {} else { use a::parse; } } fn f() { parse() }",
 		["f", "::parse"],
 	],
-	[
-		"a tuple struct constructor",
-		`${TYPE_PAIR} fn f() { P(1); }`,
-		["f", "::S"],
-	],
+	["a tuple struct constructor", `${TYPE_PAIR} fn f() { P(1); }`, ["f", "::S"]],
 	["a struct literal", `${TYPE_PAIR} fn f() { P { x: 1 }; }`, ["f", "::S"]],
 	[
 		"a variant",
 		"#[cfg(windows)] use winapi::T as P; #[cfg(unix)] use a::E::V as P; fn f() { P(1); }",
 		["f", "::V"],
+	],
+	[
+		"a tuple struct behind a renaming `pub use`",
+		"mod r { pub use crate::a::S as R; } #[cfg(windows)] use winapi::T as P; #[cfg(unix)] use crate::r::R as P; fn f() { P(1); }",
+		["f", "::S"],
+	],
+	[
+		"a struct literal behind a type alias",
+		"pub type Al = crate::a::S; #[cfg(windows)] use winapi::T as P; #[cfg(unix)] use crate::Al as P; fn f() { P { x: 1 }; }",
+		["f", "::S"],
+	],
+	[
+		"a variant behind a renaming `pub use`",
+		"mod r { pub use crate::a::E::V as R; } #[cfg(windows)] use winapi::T as P; #[cfg(unix)] use crate::r::R as P; fn f() { P(1); }",
+		["f", "::V"],
+	],
+	[
+		"a repo function of the written name that a glob may bring",
+		"mod other { pub fn open() {} } #[cfg(windows)] use std::mem::drop as open; #[cfg(unix)] use other::*; fn f() { open(1u8) }",
+		["f", "::open"],
 	],
 ])(
 	"names the repo item of a cfg pair or of a written name: %s",

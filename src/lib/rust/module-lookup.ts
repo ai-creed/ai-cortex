@@ -826,22 +826,32 @@ export function implTypes(
 			return name && textIn(file.source, name) === segments[0];
 		});
 	if (isParameter) return [];
-	let targets = modulesAt(graph, file.file, impl.modPath).flatMap((module) =>
+	const targets = modulesAt(graph, file.file, impl.modPath).flatMap((module) =>
 		resolveSegments(graph, module, [], segments, "type", undefined, false),
 	);
+	return typesBehind(
+		graph,
+		targets.flatMap((t) => (t.kind === "decl" ? [t.decl] : [])),
+	);
+}
+
+/** The types among `decls`, with the aliases followed to what they stand for. */
+export function typesBehind(graph: ModuleGraph, decls: Decl[]): Decl[] {
 	const found = new Map<string, Decl>();
 	const followed = new Set<Decl>();
-	while (targets.length > 0) {
-		const later: Target[] = [];
-		for (const target of targets) {
-			if (target.kind !== "decl" || !TYPE_KINDS.has(target.decl.kind)) continue;
-			if (target.decl.kind !== "type") found.set(target.decl.key, target.decl);
-			else if (!followed.has(target.decl)) {
-				followed.add(target.decl);
-				later.push(...aliased(graph, target.decl));
+	let left = decls;
+	while (left.length > 0) {
+		const later: Decl[] = [];
+		for (const decl of left) {
+			if (!TYPE_KINDS.has(decl.kind)) continue;
+			if (decl.kind !== "type") found.set(decl.key, decl);
+			else if (!followed.has(decl)) {
+				followed.add(decl);
+				for (const t of aliased(graph, decl))
+					if (t.kind === "decl") later.push(t.decl);
 			}
 		}
-		targets = later;
+		left = later;
 	}
 	return [...found.values()];
 }

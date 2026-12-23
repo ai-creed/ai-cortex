@@ -280,6 +280,31 @@ it("asks for the calls of a definition once, however many paths reach it", () =>
 	expect(asked).toHaveLength(new Set(asked).size);
 });
 
+it("goes through a trait method's calls once a hop, however many implement it", () => {
+	const impls = Array.from({ length: 20 }, (_, i) =>
+		impl(`T${i}.save`, "Storage.save"),
+	);
+	let reads = 0;
+	const calls: LinkedCall[] = Array.from({ length: 30 }, (_, i) => ({
+		...linked(`run${i}`, "Storage.save"),
+		get traitDispatch() {
+			reads++;
+			return true;
+		},
+	}));
+	for (let i = 0; i < 20; i++) calls.push(linked(`T${i}.save`, "t"));
+	const walk = walkRustCallers(
+		key("t"),
+		{
+			callsTo: (to) => calls.filter((c) => c.to === to),
+			traitImplsOf: (method) => impls.filter((r) => r.methodKey === method),
+		},
+		5,
+	);
+	expect(walk.viaTrait).toHaveLength(30);
+	expect(reads).toBe(30);
+});
+
 it("without extra data keeps today's fields and counts kept-out calls", () => {
 	const r = queryBlastRadius(
 		{ file: W, qualifiedName: "helper_default" },

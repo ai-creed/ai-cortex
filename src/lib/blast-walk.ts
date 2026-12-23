@@ -41,6 +41,8 @@ type Definition = {
 type Level = {
 	seen: Set<string>;
 	next: Map<string, Definition>;
+	// The steps to a trait's method that were taken: each finds the same calls again.
+	stepped: Set<string>;
 };
 
 const idOf = ({ key, def }: { key: string; def?: number }): string =>
@@ -144,9 +146,12 @@ export function walkRustCallers(
 		for (const row of traitImplsOf(node.key)) {
 			const trait = row.traitMethodKey;
 			if (!trait || (!isTarget && row.methodDef !== node.def)) continue;
+			const viaKey = node.viaKey ?? trait;
+			const step = `${trait}\0${viaKey}`;
+			if (viaLevel.stepped.has(step)) continue;
+			viaLevel.stepped.add(step);
 			for (const call of callsTo(trait))
-				if (call.traitDispatch)
-					reach(viaLevel, hop, call, node.viaKey ?? trait);
+				if (call.traitDispatch) reach(viaLevel, hop, call, viaKey);
 		}
 	};
 
@@ -159,8 +164,13 @@ export function walkRustCallers(
 		hop < maxHops && provedFrontier.length + viaFrontier.length > 0;
 		hop++
 	) {
-		const provedLevel: Level = { seen: provedSeen, next: new Map() };
-		const viaLevel: Level = { seen: viaSeen, next: new Map() };
+		const levelOf = (seen: Set<string>): Level => ({
+			seen,
+			next: new Map(),
+			stepped: new Set(),
+		});
+		const provedLevel = levelOf(provedSeen);
+		const viaLevel = levelOf(viaSeen);
 		for (const node of [provedFrontier, viaFrontier].flat())
 			expand(node, provedLevel, viaLevel);
 		for (const [level, all] of [

@@ -902,6 +902,36 @@ describe("blast_radius walks definitions", () => {
 		expect(r.tiers[0].hits[1].callSite?.line).toBe(7);
 	});
 
+	it("takes `exported` from the definition that was reached", async () => {
+		const repo = initRepo(path.join(root, "vis"), {
+			"Cargo.toml":
+				'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+			"src/lib.rs": [
+				"pub struct X;",
+				"pub trait S { fn save(&self); }",
+				"impl X { fn save(&self) {} }",
+				"impl S for X { fn save(&self) { helper() } }",
+				"pub fn helper() {}",
+				"",
+			].join("\n"),
+		});
+		const { repoKey, worktreeKey, calls, functions, symbols } =
+			await indexRepo(repo);
+		const target = { file: "src/lib.rs", qualifiedName: "helper" };
+		const db = getCacheDbFilePath(repoKey, worktreeKey);
+		for (const r of [
+			queryBlastRadiusDb(db, target),
+			queryBlastRadius(
+				target,
+				calls,
+				functions,
+				{},
+				{ symbols, refs: [], imports: [] },
+			),
+		])
+			expect(r.tiers[0].hits.map((h) => h.exported)).toEqual([true]);
+	});
+
 	it("takes a caller that is no function from its symbol", async () => {
 		const repo = initRepo(path.join(root, "kinds"), {
 			"Cargo.toml":

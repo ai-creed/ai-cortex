@@ -2,9 +2,11 @@ import type { Node } from "web-tree-sitter";
 import { rangeFromNode } from "../../adapters/_range.js";
 import type { CallEdge } from "../../models.js";
 import { blockAt } from "../blocks.js";
+import type { Decl, FileDecls } from "../declarations.js";
 import { genericsIn } from "../lists.js";
 import type { Outcome } from "../methods.js";
 import { KEYWORD_SEGMENTS, segmentsIn } from "../module-graph.js";
+import { typesBehind } from "../module-lookup.js";
 import {
 	type Brings,
 	innermostBrings,
@@ -300,14 +302,46 @@ export function originalName(
 	const { any, made } = repoNamesOf(walk.graph);
 	const isOurs = (own: string): boolean =>
 		made.has(own) || (isCall && any.has(own));
-	const meantByUse = originals.find(
-		(path) =>
-			isOurs(path.at(-1)!) &&
-			resolve(walk, path, ns, frame, context).kind !== "outside",
+	const resolved = originals.map((path) => ({
+		own: path.at(-1)!,
+		found: resolve(walk, path, ns, frame, context),
+	}));
+	for (const { own, found: behind } of resolved) {
+		if (isOurs(own) && behind.kind !== "outside") return own;
+		const second = behind.kind === "decls" && madeName(walk, behind.decls);
+		if (second) return second;
+	}
+	// A macro or a glob may bring the repo item of the written name, where no `use` line shows it.
+	const isOnlyOutside =
+		resolved.length > 0 &&
+		resolved.every((r) => r.found.kind === "outside") &&
+		!mayBringUnseen(walk, frame);
+	return isOurs(name) && !isOnlyOutside ? name : (resolved[0]?.own ?? name);
+}
+
+/** The one name of the structs and variants behind `decls`, such as behind a type alias. */
+function madeName(walk: Walk, decls: Decl[]): string | undefined {
+	const made = decls
+		.flatMap((d) => (d.kind === "type" ? typesBehind(walk.graph, [d]) : [d]))
+		.filter((d) => d.kind === "struct" || d.kind === "enum_member");
+	return made.every((d) => d.name === made[0].name) ? made[0]?.name : undefined;
+}
+
+const hasMacroCall = new WeakMap<FileDecls, boolean>();
+
+function mayBringUnseen(walk: Walk, frame: Frame): boolean {
+	const { file } = walk;
+	let hasMacro = hasMacroCall.get(file);
+	if (hasMacro === undefined) {
+		hasMacro =
+			file.tree.rootNode.descendantsOfType("macro_invocation").length > 0;
+		hasMacroCall.set(file, hasMacro);
+	}
+	return (
+		hasMacro ||
+		file.uses.some((u) => u.glob) ||
+		frame.locals.some(({ uses }) => uses.some(({ use }) => use.glob))
 	);
-	if (meantByUse) return meantByUse.at(-1)!;
-	// A macro may bring the repo item of the written name, where no `use` line shows it.
-	return isOurs(name) ? name : (originals[0]?.at(-1) ?? name);
 }
 
 export function record(
