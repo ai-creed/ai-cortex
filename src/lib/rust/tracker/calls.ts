@@ -30,6 +30,7 @@ import {
 import {
 	childrenOf,
 	lookupName,
+	macroAt,
 	nameOf,
 	namesOf,
 	originalNames,
@@ -777,12 +778,10 @@ export function call(
 	}
 
 	const nameNode = callee.childForFieldName("name") ?? callee;
-	const name = textOf(walk, nameNode);
-	// A listed macro, whose `!` the masking took into the name.
-	if (name.endsWith("!")) {
+	const macro = macroAt(walk, node.childForFieldName("arguments"));
+	if (macro) {
 		const types = walkArgs(() => []);
 		walk.visited.add(nameNode.startIndex);
-		const macro = name.slice(0, -1).trim();
 		if (NEVER_MACROS.has(macro)) return NEVER;
 		if (UNIT_MACROS.has(macro)) return UNIT;
 		if (macro === "format") return std("String");

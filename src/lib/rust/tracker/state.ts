@@ -49,6 +49,7 @@ export type Walk = {
 	graph: ModuleGraph;
 	index: MethodIndex;
 	called: ReadonlySet<number>; // where the names stand that the tokens show as called
+	macros: ReadonlyMap<number, string>; // the listed macros, by the start of their arguments
 	visited: Set<number>;
 	calls: TrackedCall[];
 	values: RefEdge[]; // the functions that are named without being called

@@ -280,6 +280,33 @@ describe("maskRust", () => {
 		"f::<u8> < b",
 		"x as u8 & y < z",
 		"(x as u8) < z",
+		"|a: u8, b| a()",
+		"move |a, b| a()",
+		"async move |a, b| a()",
+		"|a, b| -> Map<u8, u8> { c }",
+		`|a, b| ${PATH}::a()`,
+		"|a, b| a < b",
+		"|a, b| a | b",
+		"|a: Map<u8, u8>, (b, c)| a",
+		"|a, b| |c, d| a",
+		"|| |c, d| a",
+		"a = |b, c| b",
+		"a || (|b, c| b)(1, 2)",
+		"|x| x || y",
+		"a | b",
+		"a || b",
+		"a | b | c",
+		"a || b || c",
+		'"a" | b',
+		"'a' | b",
+		"1 | b",
+		"a? | b",
+		"a[0] | b",
+		"a.await | b",
+		"x as u8 | b",
+		"f::<u8>() | b",
+		"f::<u8> | b",
+		"self | b",
 	])("ends the first argument of matches at its comma: %s", (first) => {
 		const src = `fn f() { matches!(${first}, K::A(y)); }`;
 		const from = src.indexOf(", K::A");
@@ -295,7 +322,7 @@ describe("maskRust", () => {
 		const src =
 			'fn f() {\r\n\tmatches!(a(), Some(x) if assert!(x, "\u{1F600}") && vec![&raw].is_empty()\r\n\t);\r\n}';
 		expect(callsIn(src)).toEqual([`a@${src.indexOf("a()")}`]);
-		expect(masked(src).vecStarts.size).toBe(0);
+		expect([...masked(src).macros.values()]).toEqual(["matches"]);
 		expectClean(src);
 	});
 
@@ -326,18 +353,27 @@ describe("maskRust", () => {
 		);
 	});
 
-	it("records the bracket of each vec", () => {
-		const src = "fn f() { let v = vec![vec!(1)]; let a = [1]; }";
-		expect([...masked(src).vecStarts]).toEqual([
-			src.indexOf("["),
-			src.indexOf("(1"),
+	it("records where the arguments of each macro start", () => {
+		const src = "fn f() { let v = vec![vec!(1)]; let a = [1]; dbg !{a}; }";
+		expect([...masked(src).macros]).toEqual([
+			[src.indexOf("["), "vec"],
+			[src.indexOf("(1"), "vec"],
+			[src.indexOf("{a"), "dbg"],
 		]);
 		expect(mask(src)).toContain("[    [1]]");
 	});
 
-	it("leaves a spaced or unclosed macro as it is", () => {
+	it("reads a macro whose `!` stands apart", () => {
+		const src =
+			"fn f() { assert !(a()); std :: vec\r\n\t! // [\n [b()]; print/**/!{ c() } }";
+		expect(callsIn(src).filter((name) => /^[abc]@/u.test(name))).toEqual(
+			["a", "b", "c"].map((name) => `${name}@${src.indexOf(`${name}()`)}`),
+		);
+		expectClean(src);
+	});
+
+	it("leaves an unclosed macro and an operator as they are", () => {
 		for (const src of [
-			"fn f() { assert !(a()); }",
 			"fn f() { assert!(a(); ",
 			"fn f() { if vec != (1) {} }",
 		]) {

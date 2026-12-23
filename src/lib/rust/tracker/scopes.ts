@@ -49,19 +49,11 @@ export const textOf = (walk: Walk, node: Node): string =>
 export const nameOf = (walk: Walk, node: Node): string =>
 	textOf(walk, node).replace(/^r#/u, "");
 
-/** Whether `node` stands where the arguments of the listed macro `name!` stood. */
-export function followsMacro(walk: Walk, node: Node, name: string): boolean {
-	const { source } = walk.file;
-	let end = node.startIndex;
-	const back = () => {
-		while (/\s/u.test(source[end - 1] ?? "")) end--;
-	};
-	back();
-	if (source[end - 1] !== "!") return false;
-	end--;
-	back();
-	return source.slice(end - name.length, end) === name;
-}
+/** The listed macro in place of whose arguments a node stands. */
+export const macroAt = (
+	walk: Walk,
+	node: Node | null | undefined,
+): string | undefined => (node ? walk.macros.get(node.startIndex) : undefined);
 
 /** The segments of a path without generic arguments; null for `<T>::name` and the like. */
 export const segmentsOf = (walk: Walk, node: Node): string[] | null =>

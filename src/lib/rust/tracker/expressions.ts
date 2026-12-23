@@ -14,9 +14,9 @@ import {
 	bindGated,
 	blockFrame,
 	childrenOf,
-	followsMacro,
 	hideByMacro,
 	lookupName,
+	macroAt,
 	nameOf,
 	newFrame,
 	positions,
@@ -142,7 +142,7 @@ function combine(
 			return indexed(value, index, type);
 		}
 		case "parenthesized_expression":
-			return followsMacro(walk, node, "matches") ? BOOL : first;
+			return macroAt(walk, node) === "matches" ? BOOL : first;
 		case "unary_expression": {
 			const operator = node.child(0)!;
 			if (operator.type === "*") return dereferenced(walk, value);
@@ -350,7 +350,7 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			const types = each(items.map((item) => item.node));
 			if (length) expression(walk, length, frame, context);
 			return std(
-				followsMacro(walk, node, "vec") ? "Vec" : "array",
+				macroAt(walk, node) === "vec" ? "Vec" : "array",
 				items.length === 0 ? FREE : settled(mergeGated(items, types)),
 			);
 		}

@@ -60,18 +60,26 @@ const OPERATORS = new Set([
 	"else",
 ]);
 
+const OPERAND_KEYWORDS = new Set([
+	"self",
+	"Self",
+	"super",
+	"crate",
+	"true",
+	"false",
+]);
+
+/** Whether the token is a word that ends an operand, and not one in front of it such as `return`. */
+const isOperandWord = (token: Token): boolean =>
+	isIdentifier(token) &&
+	(!KEYWORDS.has(token.text) || OPERAND_KEYWORDS.has(token.text));
+
 /** Index of the first token of the path that ends in the name at `at`, such as `::std::vec`. */
 function pathStart(tokens: Token[], at: number): number {
 	let start = at;
-	// The adjacency keeps `return ::std::vec!` from taking `return` as a segment.
 	while (tokens[start - 1]?.text === "::") {
 		const segment = tokens[start - 2];
-		if (
-			!segment ||
-			!isIdentifier(segment) ||
-			segment.end !== tokens[start - 1].start
-		)
-			return start - 1;
+		if (!segment || !isOperandWord(segment)) return start - 1;
 		start -= 2;
 	}
 	return tokens[start - 1]?.text === "$" ? start - 1 : start;
@@ -114,14 +122,6 @@ function findOutsideComments(
 	return undefined;
 }
 
-const OPERAND_KEYWORDS = new Set([
-	"self",
-	"Self",
-	"super",
-	"crate",
-	"true",
-	"false",
-]);
 const CLOSERS = new Set([")", "]", "}", "?"]);
 
 /** Whether the path that ends in the token at `at` is the type behind an `as`, a `->` or a `:`. */
@@ -147,9 +147,9 @@ function firstComma(
 	let angles = 0;
 	let lastClosed: number | undefined;
 	let first: Token | undefined;
-	const opensGenerics = (i: number): boolean => {
+	/** Whether an operand starts at `i`, so that what stands there is no operator between two of them. */
+	const startsOperand = (i: number): boolean => {
 		const previous = tokens[i - 1];
-		if (angles > 0 || previous.text === "::") return true;
 		// A string or char literal gives no token.
 		if (
 			findOutsideComments(source, previous.end, tokens[i].start, (c) =>
@@ -158,20 +158,32 @@ function firstComma(
 		)
 			return false;
 		if (i === from) return true;
-		if (previous.text === "<" && previous.end === tokens[i].start) return false;
-		const endsOperand =
+		return !(
 			CLOSERS.has(previous.text) ||
 			i - 1 === lastClosed ||
 			/^\d/u.test(previous.text) ||
-			(isIdentifier(previous) &&
-				(!KEYWORDS.has(previous.text) || OPERAND_KEYWORDS.has(previous.text)));
-		return !endsOperand || endsWrittenType(tokens, i - 1);
+			isOperandWord(previous)
+		);
+	};
+	const touches = (i: number): boolean =>
+		tokens[i - 1].text === tokens[i].text &&
+		tokens[i - 1].end === tokens[i].start;
+	const opensGenerics = (i: number): boolean => {
+		if (angles > 0 || tokens[i - 1].text === "::") return true;
+		if (i > from && touches(i)) return false;
+		return startsOperand(i) || endsWrittenType(tokens, i - 1);
 	};
 	for (let i = from; i < to; i++) {
 		const { text } = tokens[i];
 		const close = pairs.get(i);
 		if (close !== undefined) {
 			i = close;
+		} else if (text === "|") {
+			if (startsOperand(i)) {
+				// The parameters of a closure run to the next one.
+				do i = pairs.get(i) ?? i;
+				while (++i < to && tokens[i].text !== "|");
+			} else if (tokens[i + 1] && touches(i + 1)) i++;
 		} else if (text === "<" && opensGenerics(i)) {
 			angles++;
 		} else if (text === ">" && angles > 0) {
@@ -211,12 +223,12 @@ export function maskRust(
 	repoMacros: ReadonlySet<string>,
 ): {
 	text: string;
-	vecStarts: ReadonlySet<number>;
+	macros: ReadonlyMap<number, string>; // the names of the masked ones, by the start of their arguments
 	patterns: readonly { from: number; to: number }[]; // of `matches!`, which the grammar does not get to see
 	typeStarts: ReadonlySet<number>; // for `parseRust`
 } {
 	const out = source.split("");
-	const vecStarts = new Set<number>();
+	const macros = new Map<number, string>();
 	const pairs = matchingBrackets(tokens);
 	const attributes = attributeEnds(tokens, pairs);
 	const blanked: { from: number; to: number }[] = [];
@@ -281,12 +293,7 @@ export function maskRust(
 		if (!LISTED_MACROS.has(token.text) || repoMacros.has(token.text)) return;
 		const bang = tokens[i + 1];
 		const closeIndex = pairs.get(i + 2);
-		if (
-			bang?.text !== "!" ||
-			bang.start !== token.end ||
-			closeIndex === undefined
-		)
-			return;
+		if (bang?.text !== "!" || closeIndex === undefined) return;
 		const open = tokens[i + 2];
 		const close = tokens[closeIndex];
 		const following = tokens[closeIndex + 1];
@@ -317,15 +324,13 @@ export function maskRust(
 		const isVec = token.text === "vec";
 		out[open.start] = isVec ? "[" : "(";
 		out[close.start] = isVec ? "]" : ")";
+		macros.set(open.start, token.text);
 		if (!isVec && token.text !== "matches") {
-			out[bang.start] = MARK;
+			out[bang.start] = bang.start === token.end ? MARK : " ";
 			return;
 		}
 		blank(tokens[start].start, open.start);
-		if (isVec) {
-			vecStarts.add(open.start);
-			return;
-		}
+		if (isVec) return;
 		// The other arguments of `matches!` are a pattern, which is not an expression.
 		const comma = firstComma(source, tokens, i + 3, closeIndex, pairs);
 		if (!comma) return;
@@ -335,7 +340,7 @@ export function maskRust(
 
 	return {
 		text: out.join(""),
-		vecStarts,
+		macros,
 		patterns: blanked,
 		typeStarts: typeStarts(source, tokens),
 	};

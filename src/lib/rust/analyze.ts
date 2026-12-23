@@ -81,13 +81,17 @@ export function analyzeRust(
 
 	const trees: Tree[] = [];
 	const files: FileDecls[] = [];
-	const patterns = new Map<string, ReturnType<typeof maskRust>["patterns"]>();
+	const maskedOf = new Map<
+		string,
+		Pick<ReturnType<typeof maskRust>, "macros" | "patterns">
+	>();
 	try {
 		for (const { file, source, tokens } of lexed) {
 			try {
 				const masked = maskRust(source, tokens, repoMacros);
-				const tree = parseRust(parser, masked.text, masked.typeStarts);
-				patterns.set(file, masked.patterns);
+				const { text, typeStarts, macros, patterns } = masked;
+				const tree = parseRust(parser, text, typeStarts);
+				maskedOf.set(file, { macros, patterns });
 				if (!tree) continue;
 				trees.push(tree);
 				files.push(collectDeclarations(file, source, tree));
@@ -115,10 +119,16 @@ export function analyzeRust(
 			let values: RefEdge[] = [];
 			let isUnwalked = false;
 			const { tokens, strings } = lexedOf.get(file.file)!;
+			const { macros, patterns } = maskedOf.get(file.file)!;
 			const called = callTokens(tokens);
 			const calledAt = new Set(called.map((call) => call.start));
 			try {
-				calls = trackFile(file, graph, index, visited, values, calledAt);
+				calls = trackFile(file, graph, index, {
+					visited,
+					values,
+					called: calledAt,
+					macros,
+				});
 			} catch {
 				// The calls of the file are lost, so the sweeps have to see all of it again.
 				visited = new Set();
@@ -135,7 +145,7 @@ export function analyzeRust(
 					{
 						tokens,
 						strings,
-						patterns: patterns.get(file.file)!,
+						patterns,
 						isUnwalked,
 					},
 					visited,
