@@ -1517,6 +1517,9 @@ it.each([
 	["Err::<A, &B>(a).unwrap().hit()", IN_A],
 	["Box::<&gone::B>::new(a).hit()", MISS],
 	["Some::<&gone::B>(a).unwrap().hit()", MISS],
+	["Ok::<&gone::B, _>(a).unwrap().hit()", MISS],
+	["Box::<(&gone::B, _)>::new((a, a)).0.hit()", MISS],
+	["Box::<(&gone::B, _)>::new((a, a)).1.hit()", IN_A],
 	["Lost::new(a).hit()", MISS],
 	["Box::new(a).hit()", IN_A],
 	["Any::new(a).hit()", IN_A],
@@ -1530,6 +1533,46 @@ it.each([
 	["Box::<Rc<_>>::new(Rc::new(a)).hit()", IN_A],
 ])("takes the written type argument over the value: %s", async (code, want) => {
 	expect(await probe(COERCED, "a: &A", `${code};`, "hit")).toEqual([want]);
+});
+
+it.each([
+	["o.map::<T, _>(|_| a).unwrap()"],
+	["o.map::<T, fn(u8) -> &A>(f).unwrap()"],
+	["o.and_then::<T, _>(|_| Some(a)).unwrap()"],
+	["o.ok_or_else::<T, _>(|| a).unwrap_err()"],
+	["r.map::<T, _>(|_| a).unwrap()"],
+	["r.map_err::<T, _>(|_| a).unwrap_err()"],
+	["r.and_then::<T, _>(|_| Ok(a)).unwrap()"],
+	["r.or_else::<T, _>(|_| Err(a)).unwrap_err()"],
+	["v.iter().map::<T, _>(|_| a).next().unwrap()"],
+	["v.iter().filter_map::<T, _>(|_| Some(a)).next().unwrap()"],
+	["v.iter().map_while::<T, _>(|_| Some(a)).next().unwrap()"],
+	["v.iter().find_map::<T, _>(|_| Some(a)).unwrap()"],
+	["v.iter().flat_map::<Vec<T>, _>(|_| vec![a]).next().unwrap()"],
+	["[1].map::<_, T>(|_| a)[0]"],
+	["true.then::<T, _>(|| a).unwrap()"],
+])("takes the written type argument of a method: %s", async (code) => {
+	const params = "a: &A, o: Option<u8>, r: Result<u8, u8>, v: Vec<u8>";
+	const of = (type: string) =>
+		probe(COERCED, params, `${code.replace("T", type)}.hit();`, "hit");
+	expect(await of("&B")).toEqual([IN_B]);
+	expect(await of("&gone::B")).toEqual([MISS]);
+	expect(await of("_")).toEqual([code.includes("(f)") ? MISS : IN_A]);
+});
+
+it("takes a trait object that a type argument of a method writes", async () => {
+	const items = `${COERCED}
+pub trait Tr { fn hit(&self) {} }
+impl Tr for A {}`;
+	const made = "|_| Box::new(A(B))";
+	for (const code of [`o.map(${made})`, `o.map::<Box<_>, _>(${made})`])
+		expect(
+			await probe(items, "o: Option<u8>", `${code}.unwrap().hit();`, "hit"),
+		).toEqual([IN_A]);
+	const code = `o.map::<Box<dyn Tr>, _>(${made}).unwrap().hit();`;
+	expect(await probe(items, "o: Option<u8>", code, "hit")).toEqual([
+		"src/lib.rs::Tr.hit+trait",
+	]);
 });
 
 /** Adds the file to the keys of a list, except to "none" and to an unproved name. */

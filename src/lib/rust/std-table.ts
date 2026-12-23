@@ -565,6 +565,17 @@ const METHODS: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
 	).map(([name, methods]) => [name, byName(methods)]),
 );
 
+// What the written type arguments of a method say about the closure's result, where that is not just the first of them.
+// U and V: the first and the second.
+const WRITTEN: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
+	Object.entries<Methods>({
+		Option: { and_then: "Option<U>" },
+		Result: { and_then: "Result<U,?>", or_else: "Result<?,U>" },
+		Iterator: { "filter_map map_while find_map": "Option<U>" },
+		array: { map: "V" },
+	}).map(([name, methods]) => [name, byName(methods)]),
+);
+
 const UNKNOWN: Ty = { k: "unknown" };
 
 const std = (name: string, args: Ty[] = []): Ty => ({ k: "std", name, args });
@@ -697,6 +708,13 @@ const entryOf = (receiver: Ty, name: string): string | undefined =>
 
 export const hasStdMethod = (receiver: Ty, name: string): boolean =>
 	entryOf(receiver, name) !== undefined;
+
+/** The result of the closure of a std method that is called with the type arguments `written`. */
+export function writtenResult(receiver: Ty, name: string, written: Ty[]): Ty {
+	const own = receiver.k === "std" && WRITTEN.get(receiver.name)?.get(name);
+	const [U = UNKNOWN, V = UNKNOWN] = written;
+	return own ? build(tokensOf(own), { U, V }) : U;
+}
 
 /**
  * Result and closure parameter types of a std method; unknown when there is no entry. What std returns by value keeps

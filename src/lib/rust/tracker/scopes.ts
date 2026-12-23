@@ -49,13 +49,6 @@ export const textOf = (walk: Walk, node: Node): string =>
 export const nameOf = (walk: Walk, node: Node): string =>
 	textOf(walk, node).replace(/^r#/u, "");
 
-/**
- * Whether written types leave a part open with `_`. Only that is taken from the value: a type that is not known may
- * convert the value into another one.
- */
-export const hasHole = (walk: Walk, node: Node): boolean =>
-	/(^|[<([,&;\s])_($|[>)\],;\s])/u.test(textOf(walk, node));
-
 /** Whether `node` stands where the arguments of the listed macro `name!` stood. */
 export function followsMacro(walk: Walk, node: Node, name: string): boolean {
 	const { source } = walk.file;

@@ -470,7 +470,11 @@ class StatementReader {
 		if (tokens.isWord(at)) {
 			// `let _` names nothing.
 			if (BETWEEN.has(tokens.text(at)) || tokens.text(at) === "_") return false;
-			// The keyword may be `use`, whose line holds more names than that of any other item.
+			if (!["::", "as", ";"].includes(tokens.text(at + 1))) {
+				this.item(at - 1);
+				return true;
+			}
+			// The keyword may be `use`, whose line holds many names.
 			const most = at + MOST_STEPS;
 			if (this.useLine(at - 1, Math.min(to, most)) === most - 1)
 				this.found.any = true;

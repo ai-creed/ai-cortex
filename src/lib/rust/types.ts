@@ -63,7 +63,10 @@ const MAX_ALIASES = 16;
 const MAX_PARTS = 256;
 
 /** The type of what has more parts than any real type. */
-export const TOO_LARGE: Ty = { k: "unknown" };
+const TOO_LARGE: Ty = { k: "unknown" };
+
+/** What a written type leaves to rustc to infer: `_`, or a type argument that is not there. */
+export const HOLE: Ty = { k: "unknown" };
 
 /**
  * `t` unless it has too many parts. A line can make a type of twice the size of the one before out of parts that both
@@ -208,7 +211,7 @@ const contextOf = (context: Context, decl: Decl, generics: Names): Context => ({
 	budget: context.budget,
 });
 
-/** One type for each type or const parameter of `decl`: the one written, else the default unless rustc infers it. */
+/** One type for each type or const parameter of `decl`: the one written, else the default, else what rustc infers. */
 function parametersOf(
 	context: Context,
 	decl: Decl,
@@ -229,13 +232,11 @@ function parametersOf(
 		const name = node.childForFieldName("name");
 		const fallback = node.childForFieldName("default_type");
 		const [first, last] = ranges[i];
-		const arg =
-			first < last
-				? UNKNOWN
-				: (written[first] ??
-					(fallback && !inferred && !context.aliases.has(decl)
-						? read(inside, fallback)
-						: UNKNOWN));
+		const unwritten = (): Ty => {
+			if (!fallback || inferred) return HOLE;
+			return context.aliases.has(decl) ? UNKNOWN : read(inside, fallback);
+		};
+		const arg = first < last ? UNKNOWN : (written[first] ?? unwritten());
 		args.push(arg);
 		if (name) generics.set(textOf(inside, name), arg);
 	});
@@ -311,7 +312,7 @@ function fromOutside(
 	const known = STD_TYPES.get(inside);
 	if (!known) return UNKNOWN;
 	const list = args();
-	while (list.length < known.arity) list.push(UNKNOWN);
+	while (list.length < known.arity) list.push(HOLE);
 	return std(known.name, list);
 }
 
@@ -322,6 +323,7 @@ function named(context: Context, node: Node, inExpression = false): Ty {
 	const { segments, args } = path;
 	const [head] = segments;
 	const alone = segments.length === 1 && !args;
+	if (head === "_") return HOLE;
 	if (head === "Self") return alone ? context.self : UNKNOWN;
 	const generic = context.generics.get(head);
 	if (generic) return alone ? generic : UNKNOWN;

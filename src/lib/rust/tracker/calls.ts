@@ -16,8 +16,8 @@ import {
 import type { Resolution } from "../modules.js";
 import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { STD_TRAIT_MODULES, STD_TRAITS } from "../std-names.js";
-import { stdMethod, words } from "../std-table.js";
-import { namedType, type Ty } from "../types.js";
+import { stdMethod, words, writtenResult } from "../std-table.js";
+import { HOLE, namedType, type Ty } from "../types.js";
 import { repoNamesOf, unresolvedRows } from "../values.js";
 import {
 	constructorOf,
@@ -29,7 +29,6 @@ import {
 } from "./repo-decls.js";
 import {
 	childrenOf,
-	hasHole,
 	lookupName,
 	nameOf,
 	namesOf,
@@ -230,25 +229,15 @@ const localTarget: Target = {
 	kind: "call",
 };
 
-/** The type arguments that a call writes. `isOpen`: one of them is `_`, or there are none. */
-type Explicit = { types: Ty[]; isOpen: boolean };
-
-const NOT_WRITTEN: Explicit = { types: [], isOpen: true };
-
-/** What `Some`, `Ok` or `Err` makes of a value. */
-function wrapped(constructor: string, value: Ty, explicit: Explicit): Ty {
+/** What `Some`, `Ok` or `Err` makes of a value. `explicit`: the type arguments that the call writes. */
+function wrapped(constructor: string, value: Ty, explicit: Ty[]): Ty {
 	const isErr = constructor === "Err";
 	const own = isErr ? 1 : 0;
 	const args = constructor === "Some" ? [value] : [FREE, FREE];
 	args[own] = value;
-	const { types, isOpen } = explicit;
 	return std(
 		constructor === "Some" ? "Option" : "Result",
-		...args.map((arg, i) => {
-			const type = types[i];
-			if (!type) return arg;
-			return isOpen ? fill(type, arg) : type;
-		}),
+		...args.map((arg, i) => fill(explicit[i] ?? HOLE, arg)),
 	);
 }
 
@@ -257,7 +246,7 @@ function resolved(
 	walk: Walk,
 	found: Resolution,
 	segments: readonly string[],
-	explicit: Explicit,
+	explicit: Ty[],
 	frame: Frame,
 	context: Context,
 ): Target {
@@ -294,7 +283,7 @@ function resolved(
 			outcome: link,
 			kind: "call",
 			takes: () => parametersOfAll(walk, decls, null, false),
-			type: () => resultOfAll(walk, decls, null, explicit.types),
+			type: () => resultOfAll(walk, decls, null, explicit),
 		};
 	if (first.kind === "struct" || first.kind === "enum_member")
 		return {
@@ -344,7 +333,7 @@ function traitCall(
 	trait: TraitRef,
 	name: string,
 	self: Ty | undefined,
-	explicit: Explicit,
+	explicit: Ty[],
 	frame: Frame,
 	context: Context,
 ): Target {
@@ -368,43 +357,17 @@ function traitCall(
 				outcome: found.outcome,
 				kind: "call",
 				takes: () => [],
-				type: (args) =>
-					functionResult(
-						walk,
-						found,
-						type,
-						name,
-						explicit.types,
-						args,
-						() => false,
-					),
+				type: (args) => functionResult(walk, found, type, name, explicit, args),
 			};
 		},
 	};
 }
 
-/** Whether the type that a path starts with has arguments that it does not write. */
-function leavesOpen(
-	walk: Walk,
-	type: Node,
-	frame: Frame,
-	context: Context,
-): boolean {
-	if (type.childForFieldName("type_arguments")) return hasHole(walk, type);
-	const segments = segmentsOf(walk, type);
-	const found =
-		segments && resolve(walk, segments, "type", frame, context, type);
-	return (
-		found?.kind !== "decls" ||
-		found.decls.every((decl) => decl.node.childForFieldName("type_parameters"))
-	);
-}
-
-/** What a call of a name or path calls. */
+/** What a call of a name or path calls. `explicit`: the type arguments that it writes. */
 export function pathCall(
 	walk: Walk,
 	callee: Node,
-	explicit: Explicit,
+	explicit: Ty[],
 	frame: Frame,
 	context: Context,
 ): Target {
@@ -414,11 +377,7 @@ export function pathCall(
 	const scope = scopeOf(walk, frame, context, callee);
 	const meantBy = (path: readonly string[], ns: "value" | "type") =>
 		resolve(walk, path, ns, frame, context, callee);
-	const onType = (
-		type: Ty,
-		isOpen: () => boolean = () => false,
-		owner?: string,
-	): Target => {
+	const onType = (type: Ty, owner?: string): Target => {
 		const found = findFunction(
 			walk.index,
 			type,
@@ -435,8 +394,7 @@ export function pathCall(
 				outcome.kind === "linked"
 					? parametersOfAll(walk, outcome.candidates, found.owner, false)
 					: [],
-			type: (args) =>
-				functionResult(walk, found, type, name, explicit.types, args, isOpen),
+			type: (args) => functionResult(walk, found, type, name, explicit, args),
 		};
 	};
 
@@ -444,9 +402,7 @@ export function pathCall(
 		const [inner] = childrenOf(prefix);
 		if (!inner) return unprovedTarget(name);
 		if (inner.type !== "qualified_type")
-			return onType(written(walk, inner, frame, context), () =>
-				hasHole(walk, inner),
-			);
+			return onType(written(walk, inner, frame, context));
 		const type = inner.childForFieldName("type");
 		const alias = inner.childForFieldName("alias");
 		const segments = alias && segmentsOf(walk, alias);
@@ -570,12 +526,7 @@ export function pathCall(
 		return traitCall(walk, trait, name, undefined, explicit, frame, context);
 
 	const named = namedType(prefix, scope, context.self, names, walk.graph);
-	if (named.k !== "unknown")
-		return onType(
-			named,
-			() => leavesOpen(walk, prefix, frame, context),
-			segments.at(-2),
-		);
+	if (named.k !== "unknown") return onType(named, segments.at(-2));
 	if (owner.kind === "decls") return unprovedTarget(name);
 	// A trait's method named under an owner that is not known may run as the method of an `impl`.
 	if (found.kind === "decls" && found.decls.some((d) => d.kind === "method"))
@@ -587,7 +538,6 @@ export function pathCall(
 	)
 		return onType(
 			{ k: "outside", name: owner.path.join("::") },
-			undefined,
 			segments.at(-2),
 		);
 	return whole();
@@ -678,21 +628,20 @@ function methodCall(
 	});
 	record(walk, nameNode, node, "method", found.outcome, context);
 	const { outcome } = found;
+	const explicit = typeArguments(walk, turbofish, frame, context);
 	if (outcome.kind === "linked")
-		return resultOfAll(
-			walk,
-			outcome.candidates,
-			found.owner,
-			typeArguments(walk, turbofish, frame, context).types,
-		);
+		return resultOfAll(walk, outcome.candidates, found.owner, explicit);
 	if (outcome.kind !== "outside") return UNKNOWN;
 	const [index, type] = certain ? [args[0]?.node, types[0]] : [];
 	return join(
-		found.chosen.map((chosen) =>
-			hasOwnToOwned(walk, chosen, name)
-				? UNKNOWN
-				: outsideResult(chosen, name, closureResult, index, type ?? UNKNOWN),
-		),
+		found.chosen.map((chosen) => {
+			if (hasOwnToOwned(walk, chosen, name)) return UNKNOWN;
+			// The value that the closure gives is converted to the type that is written.
+			const result = turbofish
+				? fill(writtenResult(chosen, name, explicit), closureResult)
+				: closureResult;
+			return outsideResult(chosen, name, result, index, type ?? UNKNOWN);
+		}),
 	);
 }
 
@@ -745,7 +694,7 @@ export function passedByName(
 		lookupName(walk, frame, nameOf(walk, nameNode), "value", context)?.k ===
 			"generic";
 	if (isConst) return;
-	const { outcome } = pathCall(walk, path, NOT_WRITTEN, frame, context);
+	const { outcome } = pathCall(walk, path, [], frame, context);
 	const name = nameOf(walk, nameNode);
 	const from = context.from?.key;
 	const row: RefEdge = {
@@ -837,12 +786,7 @@ const typeArguments = (
 	turbofish: Node | null,
 	frame: Frame,
 	context: Context,
-): Explicit =>
-	turbofish
-		? {
-				types: childrenOf(turbofish)
-					.filter((child) => !["lifetime", "type_binding"].includes(child.type))
-					.map((child) => written(walk, child, frame, context)),
-				isOpen: hasHole(walk, turbofish),
-			}
-		: NOT_WRITTEN;
+): Ty[] =>
+	childrenOf(turbofish)
+		.filter((child) => !["lifetime", "type_binding"].includes(child.type))
+		.map((child) => written(walk, child, frame, context));
