@@ -17,6 +17,7 @@ import {
 	resolvePath,
 	type Scope,
 } from "./modules.js";
+import { around, nest, type Nested } from "./nested.js";
 
 // Stands for a part of a path that is no name, so that the path resolves to nothing.
 const NO_NAME = "<";
@@ -87,13 +88,6 @@ export function pathAt(tokens: Token[], at: number): string[] {
 			return token.text === "crate" ? after() : after(NO_NAME);
 	}
 	return after();
-}
-
-/** A pair of brackets, and the nearest pair of the same list around it. */
-interface Nested<T> {
-	from: number;
-	to: number;
-	outer: T | null;
 }
 
 /** The brackets around some `use` lines, and the paths that the lines between them give one name. */
@@ -172,32 +166,6 @@ function isExported(tokens: Token[], at: number): boolean {
 		i -= 2;
 	}
 	return false;
-}
-
-/** Sorts the pairs of one list by where they open, and tells each the nearest of the list around it. */
-function nest<T extends Nested<T>>(list: T[]): T[] {
-	list.sort((a, b) => a.from - b.from);
-	let last: T | null = null;
-	for (const pair of list) {
-		while (last && last.to <= pair.from) last = last.outer;
-		pair.outer = last;
-		last = pair;
-	}
-	return list;
-}
-
-/** The innermost pair of a nested list around the token at `at`. */
-function around<T extends Nested<T>>(list: readonly T[], at: number): T | null {
-	let low = 0;
-	let high = list.length;
-	while (low < high) {
-		const middle = (low + high) >> 1;
-		if (list[middle].from < at) low = middle + 1;
-		else high = middle;
-	}
-	let found: T | null = list[low - 1] ?? null;
-	while (found && found.to <= at) found = found.outer;
-	return found;
 }
 
 /**

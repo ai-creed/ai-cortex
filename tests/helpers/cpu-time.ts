@@ -9,3 +9,26 @@ export function cpuTimer(): () => number {
 		return (user + system) / 1000;
 	};
 }
+
+/**
+ * How many times the CPU time of `run` grows when its size grows fourfold: about 4 when each part is read once, and 16
+ * or more when each part is read once per other part.
+ */
+export async function growth(
+	run: (size: number) => unknown,
+	size: number,
+): Promise<number> {
+	const fastest = async (of: number): Promise<number> => {
+		let least = Infinity;
+		// What else runs, such as the garbage collector, only adds.
+		for (let round = 0; round < 3; round++) {
+			const spent = cpuTimer();
+			await run(of);
+			least = Math.min(least, spent());
+		}
+		return least;
+	};
+	await run(size);
+	const small = await fastest(size);
+	return (await fastest(4 * size)) / small;
+}

@@ -75,20 +75,52 @@ export function stringValue(literal: string): string | null {
 	return /^r?(#*)"(.*)"\1$/su.exec(literal)?.[2] ?? null;
 }
 
-/** The attributes written in front of `node`. */
-export function attributesOf(node: Node): Node[] {
+/**
+ * The nodes that have a child of this type. The parser finds a parent on a walk from the root over all that is before
+ * it, so each is asked for once.
+ */
+export function parentsOf(tree: Tree, type: string): Node[] {
 	const found: Node[] = [];
-	let previous = node.previousNamedSibling;
-	while (
-		previous &&
-		["attribute_item", "line_comment", "block_comment"].includes(previous.type)
-	) {
-		const attribute = previous.namedChildren[0];
-		if (previous.type === "attribute_item" && attribute) found.push(attribute);
-		previous = previous.previousNamedSibling;
+	const seen = new Set<number>();
+	for (const node of tree.rootNode.descendantsOfType(type)) {
+		const parent = node && !seen.has(node.id) ? node.parent : null;
+		if (!parent) continue;
+		found.push(parent);
+		for (const child of parent.namedChildren)
+			if (child?.type === type) seen.add(child.id);
 	}
 	return found;
 }
+
+type Attributed = { node: Node; attributes: Node[] };
+
+const attributed = new WeakMap<Tree, ReadonlyMap<number, Attributed>>();
+
+/** The nodes of a tree with attributes in front of them, by their id. */
+export function attributedIn(tree: Tree): ReadonlyMap<number, Attributed> {
+	const known = attributed.get(tree);
+	if (known) return known;
+	const found = new Map<number, Attributed>();
+	for (const parent of parentsOf(tree, "attribute_item")) {
+		let attributes: Node[] = [];
+		for (const node of parent.namedChildren) {
+			if (!node || node.type.includes("comment")) continue;
+			if (node.type === "attribute_item") {
+				const attribute = node.namedChildren[0];
+				if (attribute) attributes.push(attribute);
+			} else if (attributes.length > 0) {
+				found.set(node.id, { node, attributes: attributes.reverse() });
+				attributes = [];
+			}
+		}
+	}
+	attributed.set(tree, found);
+	return found;
+}
+
+/** The attributes written in front of `node`, the nearest first. */
+export const attributesOf = (node: Node): readonly Node[] =>
+	attributedIn(node.tree).get(node.id)?.attributes ?? [];
 
 export const isFunction = (decl: Decl): boolean =>
 	decl.kind === "function" || decl.kind === "method";

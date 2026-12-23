@@ -2,9 +2,11 @@ import path from "node:path";
 import type { Node, Tree } from "web-tree-sitter";
 import type { Crate } from "./cargo.js";
 import {
+	attributedIn,
 	attributesOf,
 	type Decl,
 	type FileDecls,
+	parentsOf,
 	readVisibility,
 	stringValue,
 	type UseDecl,
@@ -26,6 +28,7 @@ import {
 	textIn,
 	UNKNOWN,
 } from "./module-graph.js";
+import { around, nest, type Nested } from "./nested.js";
 
 // A file that several `mod` lines name is one module for each; more than this is not real code.
 const MAX_MODULES_PER_FILE = 4;
@@ -53,34 +56,52 @@ function derivedName(node: Node, source: string): string | undefined {
 	return attribute && wordsIn(textIn(source, attribute))[1];
 }
 
-// Reading the children of a node once per item in it takes quadratic time in a large file.
-const innerConditions = new WeakMap<Tree, Map<number, string[]>>();
-
-function cfgText(attributes: Node[], source: string): string[] {
+function cfgText(attributes: readonly Node[], source: string): string[] {
 	return attributes
 		.filter((attribute) => attributeHead(attribute, source) === "cfg")
 		.map((attribute) => textIn(source, attribute).replace(/\s/gu, ""));
 }
 
-function innerConditionsOf(node: Node, source: string): string[] {
-	let known = innerConditions.get(node.tree);
-	if (!known) {
-		known = new Map();
-		for (const inner of node.tree.rootNode.descendantsOfType(
-			"inner_attribute_item",
-		)) {
-			const id = inner?.parent?.id;
-			const attribute = inner?.namedChildren[0];
-			if (id === undefined || !attribute) continue;
-			known.set(id, [
-				...(known.get(id) ?? []),
-				...cfgText([attribute], source),
-			]);
-		}
-		innerConditions.set(node.tree, known);
-	}
-	return known.get(node.id) ?? [];
+/** The range of a node that has `cfg` attributes, in front of it or at the start of its content. */
+interface Gate extends Nested<Gate> {
+	conditions: string[];
 }
+
+const gates = new WeakMap<Tree, readonly Gate[]>();
+
+function gatesIn(tree: Tree, source: string): readonly Gate[] {
+	const known = gates.get(tree);
+	if (known) return known;
+	const found: Gate[] = [];
+	const add = (node: Node, attributes: readonly Node[]): void => {
+		const conditions = cfgText(attributes, source);
+		const { startIndex: from, endIndex: to } = node;
+		if (conditions.length > 0)
+			found.push({ from, to, conditions, outer: null });
+	};
+	// Of two nodes with one range, the one with attributes in front of it is the outer one.
+	for (const { node, attributes } of attributedIn(tree).values())
+		add(node, attributes);
+	for (const node of parentsOf(tree, "inner_attribute_item")) {
+		const inner = node.namedChildren.filter(
+			(child) => child?.type === "inner_attribute_item",
+		);
+		add(
+			node,
+			inner.flatMap((child) => child?.namedChildren[0] ?? []),
+		);
+	}
+	const nested = nest(found);
+	gates.set(tree, nested);
+	return nested;
+}
+
+/** The offset of the function around a node, or one before the file. */
+const functionStart = (node: Node): number => {
+	let up = node.parent;
+	while (up && up.type !== "function_item") up = up.parent;
+	return up?.startIndex ?? -1;
+};
 
 /** The `cfg` attributes on `node` and on everything around it, up to the function around it when `inFunction`. */
 export function conditionsOf(
@@ -89,13 +110,10 @@ export function conditionsOf(
 	inFunction = false,
 ): string[] {
 	const found: string[] = [];
-	for (let current: Node | null = node; current; current = current.parent) {
-		if (inFunction && current.type === "function_item") break;
-		found.push(
-			...cfgText(attributesOf(current), source),
-			...innerConditionsOf(current, source),
-		);
-	}
+	const start = inFunction ? functionStart(node) : -1;
+	let gate = around(gatesIn(node.tree, source), node.startIndex + 1);
+	for (; gate && gate.from > start; gate = gate.outer)
+		found.push(...gate.conditions);
 	return found;
 }
 
