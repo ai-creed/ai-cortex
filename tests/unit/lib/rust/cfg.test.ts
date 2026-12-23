@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { coversAll } from "../../../../src/lib/rust/cfg.js";
+import { certainNames, coversAll } from "../../../../src/lib/rust/cfg.js";
 
 it.each<[string, string[][], string[], boolean]>([
 	["a predicate", [["cfg(unix)"]], [], false],
@@ -53,4 +53,62 @@ it.each<[string, string[][], string[], boolean]>([
 	],
 ])("tells whether cfg leaves nothing out: %s", (_name, ways, held, want) => {
 	expect(coversAll(ways, held)).toBe(want);
+});
+
+const OS = ["linux", "macos", "ios", "android", "netbsd", "openbsd"];
+const isOs = (name: string): string => `target_os="${name}"`;
+
+it.each<[string, string, string, boolean]>([
+	["another system", 'not(target_os="redox")', 'target_os="linux"', true],
+	["the same system", 'not(target_os="linux")', 'target_os="linux"', false],
+	[
+		"one of two other systems",
+		'not(target_os="redox")',
+		'any(target_os="linux",target_os="macos")',
+		true,
+	],
+	[
+		"one of two systems",
+		'not(target_os="macos")',
+		'any(target_os="linux",target_os="macos")',
+		false,
+	],
+	["another processor", 'not(target_arch="arm")', 'target_arch="x86"', true],
+	["another key", 'not(target_arch="arm")', 'target_os="linux"', false],
+	["another way to panic", 'not(panic="abort")', 'panic="unwind"', true],
+	["Windows by its short name", "windows", 'target_os="windows"', true],
+	["Windows by its long name", 'target_os="windows"', "windows", true],
+	["the family of Windows", 'target_family="windows"', "windows", true],
+	["the family of Unix", 'target_family="unix"', "unix", true],
+	["Windows on Unix", "not(windows)", "unix", true],
+	["Windows on another system", "not(windows)", 'target_os="linux"', true],
+	["Unix on a system of it", "unix", 'target_os="linux"', false],
+	["a family beside Unix", 'not(target_family="wasm")', "unix", false],
+	[
+		"two things that a processor can have",
+		'not(target_feature="sse2")',
+		'target_feature="avx"',
+		false,
+	],
+	["two features", 'not(feature="a")', 'feature="b"', false],
+	[
+		"more systems than other names can be tried",
+		`not(any(${[...OS, "ios"].map(isOs)},windows,target_os="hurd"))`,
+		'target_os="freebsd"',
+		true,
+	],
+])("knows what a target has only one of: %s", (_name, way, held, want) => {
+	const all = [`cfg(${held})`];
+	expect(coversAll([[`cfg(${way})`]], all)).toBe(want);
+	const names = new Set(all.flatMap(certainNames));
+	expect(coversAll([[`cfg(${way})`]], [], names)).toBe(want && names.size > 0);
+});
+
+it("tries every system where each has a branch of its own", () => {
+	const all = [...OS, "windows", "freebsd", "dragonfly"].map(isOs);
+	const rest = `cfg(not(any(${all})))`;
+	const ways = [...all.map((os) => [`cfg(${os})`]), [rest]];
+	expect(coversAll(ways, [])).toBe(true);
+	expect(coversAll(ways.slice(1), [])).toBe(false);
+	expect(coversAll(ways.slice(0, -1), [])).toBe(false);
 });

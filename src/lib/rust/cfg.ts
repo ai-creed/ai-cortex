@@ -5,8 +5,30 @@ type Predicate =
 	| { k: "atom"; text: string }
 	| { k: "all" | "any" | "not"; of: Predicate[] };
 
-// Every combination of the atoms is tried.
-const MAX_ATOMS = 8;
+// Every combination of the atoms that a target can have is tried.
+const MOST_CASES = 256;
+
+// So it is on every target that rustc has got.
+const SAME = new Map([
+	['target_family="unix"', "unix"],
+	['target_family="windows"', "windows"],
+	['target_os="windows"', "windows"],
+]);
+
+// `target_family`, `target_feature` and `target_has_atomic` can have several values at once.
+const ONE_VALUE =
+	/^(target_(?:abi|arch|endian|env|os|pointer_width|vendor)|panic)=/u;
+
+const keyOf = (atom: string): string | undefined =>
+	atom === "windows" ? "target_os" : ONE_VALUE.exec(atom)?.[1];
+
+/** Whether no target has both atoms. */
+function exclude(a: string, b: string): boolean {
+	if (a === b) return false;
+	if (a === "unix" || b === "unix") return a === "windows" || b === "windows";
+	const key = keyOf(a);
+	return key !== undefined && key === keyOf(b);
+}
 
 /** A `cfg(...)` text; an operator that is not known, such as `version(...)`, is an atom. */
 function parse(text: string): Predicate | null {
@@ -34,7 +56,8 @@ function parse(text: string): Predicate | null {
 			if (name === "all" || name === "any" || name === "not")
 				return { k: name, of };
 		} else if (tokens[at]?.startsWith('"')) at++;
-		return { k: "atom", text: tokens.slice(from, at).join("") };
+		const atom = tokens.slice(from, at).join("");
+		return { k: "atom", text: SAME.get(atom) ?? atom };
 	};
 	const whole = tokens.length > 0 ? one() : null;
 	return at === tokens.length ? whole : null;
@@ -131,29 +154,34 @@ export function coversAll(
 	held: Iterable<string>,
 	certain: ReadonlySet<string> = new Set(),
 ): boolean {
-	const read = ways.map((way) => way.map(parse));
-	if (read.flat().includes(null)) return false;
-	const all = read as Predicate[][];
-	const openIn = (predicate: Predicate): string[] =>
-		atomsIn(predicate).filter((atom) => !certain.has(atom));
-	const atoms = new Set(all.flat().flatMap(openIn));
-	if (atoms.size > MAX_ATOMS) return false;
+	const parsed = ways.map((way) => way.map(parse));
+	if (parsed.flat().includes(null)) return false;
+	const all = parsed as Predicate[][];
+	const atoms = [...new Set(all.flat().flatMap(atomsIn))].filter(
+		(atom) => !certain.has(atom),
+	);
+	const says = (atom: string): boolean =>
+		atoms.some((other) => atom === other || exclude(atom, other));
 	const given = Array.from(held).flatMap((text) => {
 		const predicate = parse(text);
-		return predicate && atomsIn(predicate).some((atom) => atoms.has(atom))
-			? [predicate]
-			: [];
+		return predicate && atomsIn(predicate).some(says) ? [predicate] : [];
 	});
-	const names = [...new Set([...atoms, ...given.flatMap(openIn)])];
-	if (names.length > MAX_ATOMS) return false;
-	return Array.from({ length: 2 ** names.length }, (_, bits) => {
-		const on = new Set([
-			...certain,
-			...names.filter((_name, i) => bits & (1 << i)),
-		]);
+	const read = new Set([...all.flat(), ...given].flatMap(atomsIn));
+	const surely = [...certain].filter(
+		(name) => read.has(name) || [...read].some((atom) => exclude(name, atom)),
+	);
+	let cases: (readonly string[])[] = [surely];
+	for (const atom of read) {
+		if (certain.has(atom)) continue;
+		const withIt = cases.filter((on) => !on.some((o) => exclude(o, atom)));
+		cases = [...cases, ...withIt.map((on) => [...on, atom])];
+		if (cases.length > MOST_CASES) return false;
+	}
+	return cases.every((names) => {
+		const on = new Set(names);
 		return (
 			!given.every((p) => holds(p, on)) ||
 			all.some((way) => way.every((p) => holds(p, on)))
 		);
-	}).every(Boolean);
+	});
 }

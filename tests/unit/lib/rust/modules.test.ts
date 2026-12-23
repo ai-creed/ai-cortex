@@ -642,7 +642,7 @@ it.each([
 it("lists the imports that leave the repo", () => {
 	const { graph } = build({
 		"src/lib.rs": `mod all; use anyhow::Context; use crate::all::*; use crate::nope::X;
-			mod tests { use super::*; }`,
+			mod nope {} mod tests { use super::*; }`,
 		"src/all.rs": "pub use dep::prelude::*; pub use std::fmt::Write;",
 	});
 	expect(outsideImports(graph, scopeOf("src/lib.rs", "tests"))).toEqual([
@@ -1514,7 +1514,8 @@ it.each([
 		"#[cfg(any(windows, test))] fn run() { util::go(); }",
 		"::go",
 	],
-	["another cfg", "#[cfg(unix)] fn run() { util::go(); }", "::go"],
+	["another cfg", "#[cfg(test)] fn run() { util::go(); }", "::go"],
+	["no other system", "#[cfg(unix)] fn run() { util::go(); }", "none"],
 	["a use line", "#[cfg(windows)] use util::go; fn run() { go(); }", "util.go"],
 	[
 		"a use line of a body",
