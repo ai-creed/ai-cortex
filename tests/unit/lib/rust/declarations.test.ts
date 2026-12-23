@@ -292,6 +292,16 @@ outer function e -`
 			"unsafe extern { pub safe static X: u8; static mut Y: u8; }",
 			["X variable e -", "Y variable - -"],
 		],
+		[
+			"an unsafe static",
+			'unsafe extern "C" { pub unsafe static X: u8; pub(crate) unsafe static mut Y: u8; unsafe static Z: u8; }',
+			["X variable e -", "Y variable e -", "Z variable - -"],
+		],
+		[
+			"a raw ABI",
+			'unsafe extern r#"C"# { pub fn a(); } extern r"C" { pub fn b(); } pub extern r"C" fn c() {}',
+			["a function ed -", "b function ed -", "c function e -"],
+		],
 	])("reads an unsafe extern block with %s", async (_n, source, expected) => {
 		expect(await rows(source)).toEqual(expected);
 	});

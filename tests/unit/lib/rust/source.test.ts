@@ -179,6 +179,20 @@ describe("maskRust", () => {
 		}
 	});
 
+	it.each([
+		"fn f() { if matches!{a(), true} { b(); } }",
+		"fn f() { if x && matches!{a(), true} { b(); } else if dbg!{a()} {} }",
+		"fn f() { while matches!{a(), true} {} }",
+		"fn f() { while matches!{a(), true}{} }",
+		"fn f() { match matches!{a(), true} { _ => {} } }",
+		"fn f() { if let 1 = dbg!{a()} {} }",
+		"fn f() { for _ in vec!{a()} {} }",
+		"fn f() { match x { _ if matches!{a(), true} => b(), _ => {} } }",
+	])("reads a braced macro in a condition: %s", (src) => {
+		expect(callsIn(src)).toContain(`a@${src.indexOf("a()")}`);
+		expectClean(src);
+	});
+
 	it("keeps the value of a braced macro that ends its block", () => {
 		const src = 'fn f() -> String { let x = 1; format!{"{}", a()} }';
 		expect(mask(src)).toBe(
@@ -220,6 +234,61 @@ describe("maskRust", () => {
 		expectClean(
 			"fn f() { matches!(<Pair<A, B>>::get(), 1); matches!(); matches!(x); }",
 		);
+	});
+
+	const PATH = "<X as Tr<u8, u8>>";
+	it.each([
+		`&${PATH}::a()`,
+		`&&${PATH}::a()`,
+		`*${PATH}::a()`,
+		`!${PATH}::a()`,
+		`-${PATH}::a()`,
+		`a() == ${PATH}::a()`,
+		`a && ${PATH}::a()`,
+		`a < ${PATH}::a()`,
+		`a > ${PATH}::a()`,
+		`a >= ${PATH}::a()`,
+		`a >> ${PATH}::a()`,
+		`a << ${PATH}::a()`,
+		`a..${PATH}::a()`,
+		`f::<${PATH}::A>()`,
+		`<${PATH}::A as Tr<u8, u8>>::a()`,
+		`x as ${PATH}::A`,
+		"x as HashMap<u8, u8>",
+		"x as *const HashMap<u8, u8>",
+		"x as *mut std::HashMap<u8, Vec<u8>>",
+		"x as ::std::HashMap<u8, u8>",
+		"x as &'a HashMap<u8, u8>",
+		"x as fn(u8) -> Result<u8, u8>",
+		"a < b",
+		"(a) < b",
+		"a[0] < b",
+		"a.0 < b",
+		"a? < b",
+		"a.await < b",
+		"self < b",
+		"r#type < b",
+		"1 < b",
+		'"a" < b',
+		"'a' < b",
+		'a == "a" /* < */ < b',
+		"a << b",
+		"a << 1 << b",
+		"a <= b",
+		"a < b && c > d",
+		"f::<u8>() < b",
+		"f::<u8> < b",
+		"x as u8 & y < z",
+		"(x as u8) < z",
+	])("ends the first argument of matches at its comma: %s", (first) => {
+		const src = `fn f() { matches!(${first}, K::A(y)); }`;
+		const from = src.indexOf(", K::A");
+		expect(masked(src).patterns).toEqual([{ from, to: from + 9 }]);
+	});
+
+	it("ends it at the first comma where an angle is never closed", () => {
+		const src = "fn f() { matches!(&<X, K::A(y)); }";
+		expect(callsIn(src)).toEqual([]);
 	});
 
 	it("never writes back into the blanked rest of matches", () => {
@@ -519,8 +588,31 @@ describe("unsafe extern blocks", () => {
 		expect(parse(mask(source)).rootNode.hasError).toBe(false);
 	});
 
+	it("blanks `unsafe` in front of a static", () => {
+		const source =
+			'unsafe extern "C" {\n\tpub unsafe static A: u8;\n\tunsafe static mut B: u8;\n\tpub unsafe fn c();\n}';
+		expect(mask(source)).toBe(
+			'       extern "C" {\n\tpub        static A: u8;\n\t       static mut B: u8;\n\tpub unsafe fn c();\n}',
+		);
+		expect(parse(mask(source)).rootNode.hasError).toBe(false);
+	});
+
+	it.each([
+		['extern r"C" { fn a(); }', 'extern  "C" { fn a(); }'],
+		['extern r#"C"# { fn a(); }', 'extern   "C"  { fn a(); }'],
+		['unsafe extern /* r" */ r"C" {}', '       extern /* r" */  "C" {}'],
+		['pub extern r"C" fn a() {}', 'pub extern  "C" fn a() {}'],
+		['type A = extern r"C" fn(u8);', 'type A = extern  "C" fn(u8);'],
+		['extern crate a; static B: &str = r"C";', undefined],
+		['extern fn a() { b(r"C") }', undefined],
+	])("writes a raw ABI as a plain one: %s", (source, text) => {
+		expect(mask(source)).toBe(text ?? source);
+		expect(parse(mask(source)).rootNode.hasError).toBe(false);
+	});
+
 	it.each([
 		'unsafe extern "C" fn x() {}',
+		'extern "C" fn a() { unsafe { b() } }',
 		"fn safe() {} struct safe; static safe: u8 = 0;",
 		'unsafe extern "C" { fn safe(); static safe: u8; }',
 		'extern "C" { fn a(); } fn f() { let safe = 1; unsafe { safe }; }',

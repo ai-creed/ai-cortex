@@ -39,6 +39,17 @@ describe("code in more blocks than the index follows", () => {
 		]);
 	});
 
+	it.each(["'a: {", "'a : /* { */ {", "unsafe {", "loop {", "'a: loop {"])(
+		"lists the call in a block that opens with `%s` below the limit",
+		async (open) => {
+			const body = `${nest(MAX_NESTING - 1, "{", `${open} go(); }`)} go();`;
+			const a = await lib(`fn go() {} fn t() { ${body} } fn after() { go(); }`);
+			expect(targets(a, T, "go")).toEqual(["::go", GO]);
+			expect(targets(a, "src/lib.rs::after", "go")).toEqual([GO]);
+			expect(rowsTo(a, "go")).toHaveLength(3);
+		},
+	);
+
 	it.each([
 		["mod m {", "}"],
 		["fn a() { struct S; impl S {", "}}"],

@@ -2,6 +2,8 @@ import type { Node, Parser, Tree } from "web-tree-sitter";
 import {
 	blockCommentEnd,
 	isIdentifier,
+	KEYWORDS,
+	lexRust,
 	matchingBrackets,
 	type Token,
 } from "./lexer.js";
@@ -89,20 +91,22 @@ function attributeEnds(
 	return ends;
 }
 
-/** Offset of the first space or tab between `from` and `to` that is not part of a comment. */
-function blankBetween(
+/** Offset of the first character that `is` accepts between `from` and `to` and that is not part of a comment. */
+function findOutsideComments(
 	source: string,
 	from: number,
 	to: number,
+	is: (character: string) => boolean,
 ): number | undefined {
 	let i = from;
 	while (i < to) {
-		if (source[i] === " " || source[i] === "\t") return i;
 		if (source.startsWith("//", i)) {
 			const newline = source.indexOf("\n", i);
 			i = newline < 0 ? to : newline;
 		} else if (source.startsWith("/*", i)) {
 			i = blockCommentEnd(source, i);
+		} else if (is(source[i])) {
+			return i;
 		} else {
 			i++;
 		}
@@ -110,31 +114,76 @@ function blankBetween(
 	return undefined;
 }
 
+const OPERAND_KEYWORDS = new Set([
+	"self",
+	"Self",
+	"super",
+	"crate",
+	"true",
+	"false",
+]);
+const CLOSERS = new Set([")", "]", "}", "?"]);
+
+/** Whether the path that ends in the token at `at` is the type behind an `as`, a `->` or a `:`. */
+function endsWrittenType(tokens: Token[], at: number): boolean {
+	if (!isIdentifier(tokens[at])) return false;
+	let before = pathStart(tokens, at) - 1;
+	const isPrefix = ({ text, start, end }: Token): boolean =>
+		/^(?:[&*]|mut|const|dyn)$/u.test(text) ||
+		// A lifetime.
+		text.length < end - start;
+	while (tokens[before] && isPrefix(tokens[before])) before--;
+	return /^(?:as|->|:)$/u.test(tokens[before]?.text ?? "");
+}
+
 /** The comma that ends the first argument of the call whose arguments run from `from` to `to`. */
 function firstComma(
+	source: string,
 	tokens: Token[],
 	from: number,
 	to: number,
 	pairs: Map<number, number>,
 ): Token | undefined {
 	let angles = 0;
+	let lastClosed: number | undefined;
+	let first: Token | undefined;
+	const opensGenerics = (i: number): boolean => {
+		const previous = tokens[i - 1];
+		if (angles > 0 || previous.text === "::") return true;
+		// A string or char literal gives no token.
+		if (
+			findOutsideComments(source, previous.end, tokens[i].start, (c) =>
+				/\S/u.test(c),
+			) !== undefined
+		)
+			return false;
+		if (i === from) return true;
+		if (previous.text === "<" && previous.end === tokens[i].start) return false;
+		const endsOperand =
+			CLOSERS.has(previous.text) ||
+			i - 1 === lastClosed ||
+			/^\d/u.test(previous.text) ||
+			(isIdentifier(previous) &&
+				(!KEYWORDS.has(previous.text) || OPERAND_KEYWORDS.has(previous.text)));
+		return !endsOperand || endsWrittenType(tokens, i - 1);
+	};
 	for (let i = from; i < to; i++) {
 		const { text } = tokens[i];
 		const close = pairs.get(i);
 		if (close !== undefined) {
 			i = close;
-		} else if (
-			text === "<" &&
-			(angles > 0 || i === from || tokens[i - 1].text === "::")
-		) {
+		} else if (text === "<" && opensGenerics(i)) {
 			angles++;
 		} else if (text === ">" && angles > 0) {
 			angles--;
-		} else if (text === "," && angles === 0) {
-			return tokens[i];
+			lastClosed = i;
+		} else if (text === ",") {
+			if (angles === 0) return tokens[i];
+			first ??= tokens[i];
 		}
 	}
-	return undefined;
+	// An angle that never closes was an operator.
+	return angles > 0 ? first : undefined;
 }
 
 /**
@@ -168,7 +217,8 @@ export function maskRust(
 		)
 			return;
 
-		// The grammar knows neither `unsafe extern` blocks nor the `safe` items in them. The ABI string gives no token.
+		// The grammar knows neither `unsafe extern` blocks nor the `safe` items and `unsafe` statics in them. The ABI string
+		// gives no token.
 		if (
 			token.text === "unsafe" &&
 			tokens[i + 1]?.text === "extern" &&
@@ -177,9 +227,27 @@ export function maskRust(
 			blank(token.start, token.end);
 			const end = pairs.get(i + 2) ?? tokens.length;
 			for (let j = i + 3; j < end; j++) {
+				const word = tokens[j].text;
 				const item = tokens[j + 1]?.text;
-				if (tokens[j].text === "safe" && (item === "fn" || item === "static"))
+				if (
+					(word === "safe" && (item === "fn" || item === "static")) ||
+					(word === "unsafe" && item === "static")
+				)
 					blank(tokens[j].start, tokens[j].end);
+			}
+		}
+
+		// Nor does it know a raw string as the ABI.
+		if (token.text === "extern" && tokens[i + 1]) {
+			const strings: Token[] = [];
+			const behind = token.end;
+			lexRust(source.slice(behind, tokens[i + 1].start), strings);
+			const [abi] = strings;
+			if (abi?.text.startsWith("r")) {
+				const quote = abi.text.indexOf('"');
+				const last = abi.text.lastIndexOf('"');
+				blank(behind + abi.start, behind + abi.start + quote);
+				blank(behind + abi.start + last + 1, behind + abi.end);
 			}
 		}
 
@@ -215,11 +283,16 @@ export function maskRust(
 				previous === "}" ||
 				previous === ";" ||
 				attributes.has(start - 1);
-			const continues = !isStatement && OPERATORS.has(following.text);
-			if (!continues) {
-				if (!isStatement && previous !== "=>") return;
+			const isArm = previous === "=>" && !OPERATORS.has(following.text);
+			// Anywhere else, as in front of the block of an `if`, the code goes on.
+			if (isStatement || isArm) {
 				// With the next code at column 0 or right against the brace, no character is free for the separator.
-				const at = blankBetween(source, close.end, following.start);
+				const at = findOutsideComments(
+					source,
+					close.end,
+					following.start,
+					(c) => c === " " || c === "\t",
+				);
 				if (at === undefined) return;
 				out[at] = isStatement ? ";" : ",";
 			}
@@ -238,7 +311,7 @@ export function maskRust(
 			return;
 		}
 		// The other arguments of `matches!` are a pattern, which is not an expression.
-		const comma = firstComma(tokens, i + 3, closeIndex, pairs);
+		const comma = firstComma(source, tokens, i + 3, closeIndex, pairs);
 		if (!comma) return;
 		blank(comma.start, close.start);
 		blanked.push({ from: comma.start, to: close.start });
@@ -338,8 +411,14 @@ function tooDeep(tree: Tree): { from: number; to: number }[] {
 		while (ends.length > 0 && ends[ends.length - 1] <= node.startIndex)
 			ends.pop();
 		ends.push(node.endIndex);
-		if (ends.length === MAX_NESTING + 1)
-			found.push({ from: node.startIndex, to: node.endIndex });
+		if (ends.length === MAX_NESTING + 1) {
+			// A block starts with its label.
+			const brace = node.children.find((child) => child?.type === "{");
+			found.push({
+				from: brace?.startIndex ?? node.startIndex,
+				to: node.endIndex,
+			});
+		}
 	}
 	return found;
 }
