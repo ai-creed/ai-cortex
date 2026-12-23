@@ -8,6 +8,7 @@ import {
 	type Namespace,
 	NAMESPACES,
 	type Target,
+	TOO_MANY,
 	UNKNOWN,
 } from "./module-graph.js";
 import {
@@ -48,22 +49,30 @@ function settle(
 	});
 }
 
-/** Imports depend on each other in any order and in cycles, so they are resolved again until nothing changes. */
-export function resolveImports(graph: ModuleGraph): void {
+/**
+ * Imports depend on each other in any order and in cycles, so they are resolved again until nothing changes. `round`
+ * resolves each once, and gives those that changed.
+ */
+function untilSettled(round: () => [Import, Namespace[]][]): void {
 	let unsettled: [Import, Namespace[]][] = [];
-	for (let round = 0; round < MAX_ROUNDS; round++) {
-		unsettled = [];
-		for (const module of graph.modules) {
-			for (const imp of module.imports) {
-				const changed = settle(imp, (ns) => resolveUse(graph, module, imp, ns));
-				if (changed.length > 0) unsettled.push([imp, changed]);
-			}
-		}
+	for (let i = 0; i < MAX_ROUNDS; i++) {
+		unsettled = round();
 		if (unsettled.length === 0) return;
 	}
 	// A name can be settled as a type while its value goes on changing.
 	for (const [imp, changing] of unsettled)
 		for (const ns of changing) imp[ns] = [UNKNOWN];
+}
+
+export function resolveImports(graph: ModuleGraph): void {
+	untilSettled(() =>
+		graph.modules.flatMap((module) =>
+			module.imports.flatMap((imp): [Import, Namespace[]][] => {
+				const changed = settle(imp, (ns) => resolveUse(graph, module, imp, ns));
+				return changed.length > 0 ? [[imp, changed]] : [];
+			}),
+		),
+	);
 }
 
 /**
@@ -98,7 +107,7 @@ function broughtBy(
 	ns: Namespace,
 	targets: Target[],
 ): Target[] {
-	if (targets.every((t) => t.kind === "unknown")) return [];
+	if (targets.every((t) => t.kind === "unknown" && t !== TOO_MANY)) return [];
 	return ns === "type"
 		? targets.filter((t) => !hasNameOfItsCrate(graph, module, imp, t))
 		: targets;
@@ -176,12 +185,12 @@ export function localBlocks(
 		return broughtBy(graph, module, imp, ns, targets);
 	};
 	// They may name each other in any order, so each round sees what the one before found.
-	for (let round = 0; round <= imports.length; round++) {
-		let changed = false;
-		for (const imp of imports)
-			if (settle(imp, (ns) => resolve(imp, ns)).length > 0) changed = true;
-		if (!changed) break;
-	}
+	untilSettled(() =>
+		imports.flatMap((imp): [Import, Namespace[]][] => {
+			const changed = settle(imp, (ns) => resolve(imp, ns));
+			return changed.length > 0 ? [[imp, changed]] : [];
+		}),
+	);
 	graph.blocks.set(key, blocks);
 	return blocks;
 }

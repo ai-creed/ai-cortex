@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { analyze, targets } from "../../../helpers/rust-analyze.js";
 
 const BAD = "src/bad.rs";
@@ -38,10 +38,20 @@ vi.mock("../../../../src/lib/rust/refs.js", async (original) => {
 });
 
 describe("a step that throws on one file", () => {
-	it.each(["tracker", "calls", "values", "syntax"])(
-		"leaves the rows of the other files: %s",
-		async (step) => {
+	// The tracker says nothing, since the sweeps then show the calls of the file as unproved.
+	it.each<[string, string | null]>([
+		["tracker", null],
+		["calls", "call sweep"],
+		["values", "value sweep"],
+		["syntax", "reference pass"],
+	])(
+		"leaves the rows of the other files, and names what was lost: %s",
+		async (step, named) => {
 			failOn.step = step;
+			const written = vi
+				.spyOn(process.stderr, "write")
+				.mockImplementation(() => true);
+			onTestFinished(() => written.mockRestore());
 			const b = await analyze({
 				"src/lib.rs":
 					"mod bad;\npub fn go() {}\nstruct S;\nfn f(s: S) { go(); }\n",
@@ -50,6 +60,13 @@ describe("a step that throws on one file", () => {
 			expect(targets(b, "src/lib.rs::f", "go")).toEqual(["src/lib.rs::go"]);
 			expect(b.refs!.some((r) => r.kind === "type")).toBe(true);
 			expect(b.symbols.map((s) => s.name)).toContain("g");
+			expect(written.mock.calls.map(([line]) => line)).toEqual(
+				named
+					? [
+							`ai-cortex: Rust ${named} failed in ${BAD}: RangeError: Maximum call stack size exceeded\n`,
+						]
+					: [],
+			);
 		},
 	);
 });

@@ -12,6 +12,7 @@ import {
 import type { ModuleGraph, Resolution } from "./modules.js";
 import { callers, notCalls, rangesIn } from "./sweep.js";
 import {
+	type Brought,
 	isGenericAt,
 	macroUses,
 	mayNameAt,
@@ -226,17 +227,18 @@ export function sweepValues(
 	};
 
 	/**
-	 * Takes the row of a path, if it can mean a repo function. `brought`: the paths that `use` lines inside a macro
-	 * bring under the one name of the path, which are read in its place.
+	 * Takes the row of a path, if it can mean a repo function. `used`: what the `use` lines inside a macro say of the
+	 * first name of the path, which is read from them.
 	 */
 	const take = (
 		start: number,
 		end: number,
 		segments: string[],
-		brought?: readonly (readonly string[])[],
+		used?: Brought,
 	): void => {
 		const name = segments[segments.length - 1];
 		if (segments.length === 1 && isGenericAt(file, start, name)) return;
+		const brought = used?.paths?.map((p) => [...p, ...segments.slice(1)]);
 		const paths = brought ?? [segments];
 		const resolved = paths.map((p) =>
 			resolveAt(graph, file, start, p, "value"),
@@ -247,7 +249,7 @@ export function sweepValues(
 			if (found.kind !== "unknown") return false;
 			if (path.length === 1) return mayBeFunction(start, path);
 			// A `use` line cannot name a method.
-			const reachable = brought ? free : any;
+			const reachable = brought && segments.length === 1 ? free : any;
 			if (!reachable.has(name) && !reachable.has(path.at(-1)!)) return false;
 			// A module of the name is what the path means, as in `serde(with = "..")`, unless a function may share it.
 			return (
@@ -255,7 +257,8 @@ export function sweepValues(
 				mayBeFunction(start, path)
 			);
 		});
-		if (mayBeMeant) found.push({ start, end, name, to: keyOf(resolved) });
+		const to = used?.isDoubtful ? undefined : keyOf(resolved);
+		if (mayBeMeant) found.push({ start, end, name, to });
 	};
 
 	const wanted = new Set<number>();
@@ -286,8 +289,7 @@ export function sweepValues(
 		)
 			continue;
 		const path = pathAt(tokens, at);
-		const brought = path.length === 1 ? usedInMacro(at, path[0]) : undefined;
-		take(token.start, token.end, path, brought);
+		take(token.start, token.end, path, usedInMacro(at, path[0]));
 	}
 
 	for (const { name, from, to } of attributes) {

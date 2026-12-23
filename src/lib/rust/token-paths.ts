@@ -88,13 +88,24 @@ export function pathAt(tokens: Token[], at: number): string[] {
 	return after();
 }
 
-/** The brackets around some `use` lines, and the paths that the lines between them give one name. */
-type MacroUse = {
+/** A pair of brackets, and the nearest pair of the same list around it. */
+interface Nested<T> {
 	from: number;
 	to: number;
+	outer: T | null;
+}
+
+/** The brackets around some `use` lines, and the paths that the lines between them give one name. */
+interface MacroUse extends Nested<MacroUse> {
 	paths: string[][];
-	outer: MacroUse | null; // the nearest pair around this one that brings the name too
-};
+	inRules: boolean;
+}
+
+/** The body of a `mod` that is written inside a macro. */
+type MacroMod = Nested<MacroMod>;
+
+// A path that starts with one of these means the same wherever a macro is used.
+const FIXED_HEADS = new Set(["crate", "", "std", "core", "alloc"]);
 
 // No real path is this long, and a longer one would be copied once for each name in its braces.
 const LONGEST_PATH = 64;
@@ -133,86 +144,192 @@ function linePaths(
 			if (path.length > 1 && path.at(-1) === "self") path.pop();
 			found.push([alias ? plain(alias.text) : path.at(-1)!, path.slice()]);
 			if (alias) i += 2;
-		} else if (text !== "*") {
+		} else if (text === "*") {
+			found.push(["*", path.slice()]);
+		} else {
 			add(NO_NAME);
 		}
 	}
 	return found;
 }
 
-/**
- * The `use` lines inside macro calls and macro bodies, which the tree does not show, by the name that they bring and in
- * the order in which their brackets open.
- */
-function usesInMacros(
-	file: FileDecls,
-	tokens: Token[],
-): Map<string, MacroUse[]> {
-	const macros = file.tree.rootNode
-		.descendantsOfType(["macro_invocation", "macro_definition"])
-		.flatMap((node) => (node ? [[node.startIndex, node.endIndex]] : []));
-	const found = new Map<string, MacroUse[]>();
-	if (macros.length === 0) return found;
-	const pairs = matchingBrackets(tokens);
-	const open: number[] = [];
-	let macro = 0;
-	let end = 0;
-	tokens.forEach(({ text, start }, i) => {
-		while (open.length > 0 && (pairs.get(open.at(-1)!) ?? Infinity) <= i)
-			open.pop();
-		if (pairs.has(i)) open.push(i);
-		while (macro < macros.length && macros[macro][0] <= start)
-			end = Math.max(end, macros[macro++][1]);
-		if (text !== "use" || start >= end || tokens[i + 1]?.text === "<") return;
-		const from = open.at(-1) ?? -1;
-		const to = pairs.get(from) ?? tokens.length;
-		for (const [name, path] of linePaths(tokens, i, to)) {
-			const use = { from, to, paths: [path], outer: null };
-			const uses = found.get(name);
-			if (uses) uses.push(use);
-			else found.set(name, [use]);
-		}
-	});
-	for (const [name, uses] of found) {
-		const nested: MacroUse[] = [];
-		// A line behind an inner pair of brackets belongs to a pair that opened before it.
-		for (const use of uses.sort((a, b) => a.from - b.from)) {
-			let outer: MacroUse | null = nested.at(-1) ?? null;
-			if (outer?.from === use.from) {
-				outer.paths.push(use.paths[0]);
-				continue;
-			}
-			while (outer && outer.to <= use.from) outer = outer.outer;
-			use.outer = outer;
-			nested.push(use);
-		}
-		found.set(name, nested);
+/** Sorts the pairs of one list by where they open, and tells each the nearest of the list around it. */
+function nest<T extends Nested<T>>(list: T[]): T[] {
+	list.sort((a, b) => a.from - b.from);
+	let last: T | null = null;
+	for (const pair of list) {
+		while (last && last.to <= pair.from) last = last.outer;
+		pair.outer = last;
+		last = pair;
 	}
+	return list;
+}
+
+/** The innermost pair of a nested list around the token at `at`. */
+function around<T extends Nested<T>>(list: readonly T[], at: number): T | null {
+	let low = 0;
+	let high = list.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (list[middle].from < at) low = middle + 1;
+		else high = middle;
+	}
+	let found: T | null = list[low - 1] ?? null;
+	while (found && found.to <= at) found = found.outer;
 	return found;
 }
 
 /**
- * The paths that the `use` lines inside a macro, the nearest around the token at `at`, bring under `name`: several
- * when `cfg` picks between them.
+ * The `use` lines inside macro calls and macro bodies, which the tree does not show, by the name that they bring (`*`
+ * for a glob), and the bodies of the modules that are written there.
  */
+function usesInMacros(
+	file: FileDecls,
+	tokens: Token[],
+): { uses: Map<string, MacroUse[]>; mods: MacroMod[] } {
+	const macros = file.tree.rootNode
+		.descendantsOfType(["macro_invocation", "macro_definition"])
+		.flatMap((node) => (node ? [[node.startIndex, node.endIndex]] : []));
+	const uses = new Map<string, MacroUse[]>();
+	const mods: MacroMod[] = [];
+	if (macros.length === 0) return { uses, mods };
+	const pairs = matchingBrackets(tokens);
+	// The open pairs, each with what holds for the tokens in it.
+	const open: { from: number; inMod: boolean; inRules: boolean }[] = [];
+	let macro = 0;
+	let end = 0;
+	tokens.forEach(({ text, start }, i) => {
+		while (open.length > 0 && (pairs.get(open.at(-1)!.from) ?? Infinity) <= i)
+			open.pop();
+		while (macro < macros.length && macros[macro][0] <= start)
+			end = Math.max(end, macros[macro++][1]);
+		const outer = open.at(-1);
+		const close = pairs.get(i);
+		if (close !== undefined) {
+			const isMod = start < end && tokens[i - 2]?.text === "mod";
+			if (isMod) mods.push({ from: i, to: close, outer: null });
+			open.push({
+				from: i,
+				inMod: isMod || !!outer?.inMod,
+				inRules: !!outer?.inRules || tokens[i - 3]?.text === "macro_rules",
+			});
+		}
+		if (text !== "use" || start >= end || tokens[i + 1]?.text === "<") return;
+		const from = outer?.from ?? -1;
+		const to = pairs.get(from) ?? tokens.length;
+		for (const [name, written] of linePaths(tokens, i, to)) {
+			// `self` and `super` in a module of a macro mean what is around it there, which the module tree has not.
+			const path =
+				outer?.inMod && ["self", "super"].includes(written[0])
+					? [NO_NAME, ...written.slice(1)]
+					: written;
+			const use = {
+				from,
+				to,
+				paths: [path],
+				inRules: !!outer?.inRules,
+				outer: null,
+			};
+			const list = uses.get(name);
+			if (list) list.push(use);
+			else uses.set(name, [use]);
+		}
+	});
+	for (const [name, list] of uses) {
+		const merged: MacroUse[] = [];
+		// A line behind an inner pair of brackets belongs to a pair that opened before it.
+		for (const use of list.sort((a, b) => a.from - b.from)) {
+			const last = merged.at(-1);
+			if (last?.from === use.from) last.paths.push(use.paths[0]);
+			else merged.push(use);
+		}
+		uses.set(name, nest(merged));
+	}
+	return { uses, mods: nest(mods) };
+}
+
+/** Whether the token at `i` can bind the name that it is, or is inside a `let` pattern. */
+function binds(tokens: Token[], i: number, inLet: boolean): boolean {
+	const previous = tokens[i - 1]?.text;
+	const next = tokens[i + 1]?.text;
+	if (
+		inLet ||
+		["fn", "for", "static", "const", "mut", "ref", "|"].includes(previous)
+	)
+		return true;
+	if (next === ":" || next === "|" || next === "=>") return true;
+	// The one name in the brackets of an arm, as in `Some(x) =>`.
+	return (
+		(previous === "(" || previous === ",") &&
+		next === ")" &&
+		tokens[i + 2]?.text === "=>"
+	);
+}
+
+/** Where each name is bound, or may be, in the order of the tokens. */
+function bindings(tokens: Token[]): Map<string, number[]> {
+	const found = new Map<string, number[]>();
+	let inLet = false;
+	tokens.forEach((token, i) => {
+		const { text } = token;
+		if (text === "let") inLet = true;
+		else if (text === "=" || text === ";") inLet = false;
+		if (!isPathName(token) || !binds(tokens, i, inLet)) return;
+		const list = found.get(plain(text));
+		if (list) list.push(i);
+		else found.set(plain(text), [i]);
+	});
+	return found;
+}
+
+/** What the `use` lines inside a macro say of a name at a token. */
+export type Brought = {
+	// Those of the nearest lines around that bring it: several when `cfg` picks between them.
+	paths: readonly (readonly string[])[] | undefined;
+	// The name may mean something else than the lines, or the module around, would give.
+	isDoubtful: boolean;
+};
+
 export function macroUses(
 	file: FileDecls,
 	tokens: Token[],
-): (at: number, name: string) => readonly (readonly string[])[] | undefined {
-	const uses = usesInMacros(file, tokens);
-	return (at, name) => {
-		const list = uses.get(name);
-		if (!list) return undefined;
+): (at: number, name: string) => Brought {
+	const { uses, mods } = usesInMacros(file, tokens);
+	let bound: Map<string, number[]> | undefined;
+	const isBound = (name: string, { from, to }: MacroUse): boolean => {
+		bound ??= bindings(tokens);
+		const list = bound.get(name) ?? [];
 		let low = 0;
 		let high = list.length;
 		while (low < high) {
 			const middle = (low + high) >> 1;
-			if (list[middle].from < at) low = middle + 1;
+			if (list[middle] <= from) low = middle + 1;
 			else high = middle;
 		}
-		let use: MacroUse | null = list[low - 1] ?? null;
-		while (use && use.to <= at) use = use.outer;
-		return use?.paths;
+		return list[low] < to;
+	};
+	return (at, name) => {
+		// A module sees no line around it.
+		const floor = around(mods, at)?.from ?? -1;
+		const nearest = (key: string): MacroUse | null => {
+			const use = around(uses.get(key) ?? [], at);
+			return use && use.from >= floor ? use : null;
+		};
+		const use = nearest(name);
+		// A glob may bring any name, but not one that starts a path in its own way.
+		if (!use)
+			return {
+				paths: undefined,
+				isDoubtful:
+					!["crate", "", "self", "super"].includes(name) &&
+					nearest("*") !== null,
+			};
+		return {
+			paths: use.paths,
+			isDoubtful:
+				isBound(name, use) ||
+				(use.inRules && !use.paths.every((p) => FIXED_HEADS.has(p[0]))),
+		};
 	};
 }
 

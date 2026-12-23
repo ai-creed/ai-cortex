@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { Language, Parser } from "web-tree-sitter";
 import { beforeAll, describe, expect, it } from "vitest";
+import { analyze, targets } from "../../../helpers/rust-analyze.js";
 import { blocksAround } from "../../../../src/lib/rust/blocks.js";
 import { readCrates } from "../../../../src/lib/rust/cargo.js";
 import {
@@ -1296,7 +1297,6 @@ describe("imports that bring one name more than once", () => {
 		["std", thrice("use std;")],
 		["std with more in braces", thrice("use std::{self, fmt};")],
 		["a public line", thrice("pub use libc;")],
-		["lines in a function body", `fn g() {\n${thrice("use libc;")}}\n`],
 		[
 			"paths that grow from one another",
 			`${["x", "y", "z"].map((n) => `#[cfg(${n})] use libc::${n} as libc;\n`).join("")}`,
@@ -1306,4 +1306,46 @@ describe("imports that bring one name more than once", () => {
 		expect(at(files, "src/lib.rs", "f")).toBe("src/lib.rs::f");
 		expect(() => at(files, "src/lib.rs", "libc::go")).not.toThrow();
 	});
+});
+
+describe("a name with many imports", () => {
+	const many = (n: number, line: (i: number) => string): string =>
+		Array.from({ length: n }, (_, i) => `#[cfg(v${i})] ${line(i)}\n`).join("");
+	const called = async (source: string, name: string): Promise<string[]> =>
+		targets(await analyze({ "src/lib.rs": source }), "src/lib.rs::g", name);
+	const facade = (lines: string): string =>
+		`mod facade {\n${lines}pub mod f { pub fn inner() {} } }\nfn f() {}\nfn g() { use facade::f; f(); }\n`;
+
+	it("links through many cfg variants of one item", async () => {
+		const source = facade(many(33, () => "pub fn f() {}"));
+		expect(await called(source, "f")).toEqual(["src/lib.rs::facade.f#0"]);
+	});
+
+	// Only the code of a body asks for what its `use` lines bring.
+	it("settles lines in a function body", async () => {
+		const uses = many(5, () => "use libc;");
+		expect(await called(`fn f() {}\nfn g() {\n${uses}f(); }\n`, "f")).toEqual([
+			"src/lib.rs::f",
+		]);
+	});
+
+	it("stays unknown when the outside paths are too many to list", async () => {
+		const source = facade(many(33, (i) => `pub use dep::a${i}::f;`));
+		expect(await called(source, "f")).toEqual(["::f"]);
+	});
+
+	it("keeps each of many modules that share a name", async () => {
+		const modules = many(40, (i) => `mod a${i} { pub fn f${i}() {} }`);
+		const uses = many(40, (i) => `pub use crate::a${i} as m;`);
+		const source = `${modules}mod facade {\n${uses}}\nfn g() { use facade::m; m::f7(); }\n`;
+		expect(await called(source, "f7")).toEqual(["src/lib.rs::a7.f7"]);
+	});
+
+	it("settles self-lengthening imports in a function body in a short time", async () => {
+		const uses = many(150, (i) => `use libc::x${i} as libc;`);
+		const started = process.cpuUsage();
+		await called(`fn g() {\n${uses}libc(); }\n`, "libc");
+		const { user, system } = process.cpuUsage(started);
+		expect((user + system) / 1000).toBeLessThan(6_000);
+	}, 120_000);
 });

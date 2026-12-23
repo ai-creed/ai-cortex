@@ -533,3 +533,12 @@ mod t { use super::*; item!{} fn f() { custom!(p()); } }
 `;
 	expect(await unproved(source)).toEqual([["t.f", "::b1"]]);
 });
+
+it("reads a path whose head a use line inside a macro brings", async () => {
+	const source = `
+mod m { pub mod inner { pub fn parse() {} pub use self::parse as q; } }
+mod inner { pub fn go() {} pub use self::go as q; }
+fn f() { custom!({ use m::inner; inner::q(); }) }
+`;
+	expect(await unproved(source)).toEqual([["f", "::parse"]]);
+});

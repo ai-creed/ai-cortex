@@ -16,6 +16,7 @@ import {
 	namespacesOf,
 	type Target,
 	textIn,
+	TOO_MANY,
 	UNKNOWN,
 	type Visibility,
 } from "./module-graph.js";
@@ -649,7 +650,7 @@ function mayBeRepoMember(graph: ModuleGraph, path: readonly string[]): boolean {
 }
 
 // Far more than the `cfg` branches of real code give one name.
-const MOST_TARGETS = 32;
+const MOST_OUTSIDE_PATHS = 32;
 
 /**
  * `exclude` is the import being resolved, which must not answer for itself. `inUse`: the path is that of a `use`
@@ -677,6 +678,7 @@ export function resolveSegments(
 			inUse,
 		});
 	for (let i = start?.next ?? 1; i < segments.length; i++) {
+		if (targets.includes(TOO_MANY)) break;
 		// Behind the repo the rest is only appended, and at once: a long path would be copied once per segment.
 		const [only] = targets;
 		if (targets.length === 1 && only.kind === "outside") {
@@ -701,11 +703,13 @@ export function resolveSegments(
 		);
 		targets = found.length > 0 ? unique(found.flat()) : [UNKNOWN];
 	}
+	if (targets.includes(TOO_MANY)) return [TOO_MANY];
 	if (inUse) {
 		// Imports of one name take each other's targets, and would list them again in every round.
 		const distinct = unique(targets);
-		// Paths that lengthen one another still multiply.
-		return distinct.length > MOST_TARGETS ? [UNKNOWN] : distinct;
+		// Outside paths can lengthen one another and so multiply, while the items of the repo are a fixed number.
+		const outside = distinct.filter((t) => t.kind === "outside");
+		return outside.length > MOST_OUTSIDE_PATHS ? [TOO_MANY] : distinct;
 	}
 	return targets.map((t) =>
 		t.kind === "outside" && mayBeRepoMember(graph, t.path) ? UNKNOWN : t,
@@ -724,7 +728,9 @@ export function unique(targets: Target[]): Target[] {
 						? target.path.join("::")
 						: target.kind === "body"
 							? target.item.startIndex
-							: target.kind;
+							: target === TOO_MANY
+								? target
+								: target.kind;
 		found.set(key, target);
 	}
 	return [...found.values()];

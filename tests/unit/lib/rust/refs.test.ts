@@ -661,3 +661,59 @@ it("reads many use lines inside macros in a short time", async () => {
 	const { user, system } = process.cpuUsage(started);
 	expect((user + system) / 1000).toBeLessThan(6_000);
 }, 120_000);
+
+const NAMED = `mod m { pub fn parse() {} pub mod inner { pub fn parse() {} } }
+mod n { pub fn parse() {} }
+`;
+
+it.each<[string, string, [string, string | undefined, string | undefined][]]>([
+	[
+		"a module written in the macro does not see a use line around it",
+		"custom! { use m::parse; mod inner { fn parse() {} fn f() { take(parse); } } }",
+		[],
+	],
+	[
+		"super in a module written in the macro is the module around it there",
+		"fn parse() {}\nmod a { pub fn parse() {} custom! { mod t { use super::parse; fn f() { take(parse); } } } }",
+		[["parse", undefined, undefined]],
+	],
+	[
+		"the macro binds the name with let",
+		"fn f() { custom!({ use m::parse; let parse = other(); take(parse) }); }",
+		[["parse", undefined, "f"]],
+	],
+	[
+		"the macro binds the name in a closure",
+		"fn f() { custom!({ use m::parse; let c = |a, parse: fn()| take(parse); }); }",
+		[["parse", undefined, "f"]],
+	],
+	[
+		"the macro declares a function of the name",
+		"fn f() { custom!({ use m::parse; { fn parse() {} take(parse) } }); }",
+		[["parse", undefined, "f"]],
+	],
+	[
+		"a relative path in a macro_rules body",
+		"macro_rules! two { () => {{ use m::parse; take(parse) }}; }",
+		[["parse", undefined, "two"]],
+	],
+	[
+		"a path from the crate in a macro_rules body",
+		"macro_rules! two { () => {{ use $crate::m::parse; take(parse) }}; }",
+		[["parse", "m.parse", "two"]],
+	],
+	[
+		"a glob in the macro may bring the name",
+		"fn parse() {}\nfn f() { custom!({ use m::*; take(parse) }); }",
+		[["parse", undefined, "f"]],
+	],
+	[
+		"the head of a path is brought by a use line",
+		"mod inner { pub fn parse() {} }\nfn f() { custom!({ use m::inner; take(inner::parse); }) }",
+		[["parse", "m.inner.parse", "f"]],
+	],
+])(
+	"links a name in a macro only where its use line settles it: %s",
+	async (_, snippet, expected) =>
+		expect(await rows(NAMED + snippet, "value")).toEqual(expected),
+);

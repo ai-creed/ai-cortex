@@ -16,10 +16,13 @@ import { sweepValues } from "./values.js";
 type NumberOf = ReturnType<typeof definitionNumbers>;
 
 /** A defect that one file sets off must not cost the rows of the other files. */
-function rowsOrNone<T>(step: () => T[]): T[] {
+function rowsOrNone<T>(name: string, file: string, step: () => T[]): T[] {
 	try {
 		return step();
-	} catch {
+	} catch (err) {
+		process.stderr.write(
+			`ai-cortex: Rust ${name} failed in ${file}: ${String(err)}\n`,
+		);
 		return [];
 	}
 }
@@ -93,10 +96,10 @@ export function analyzeRust(
 				isUnwalked = true;
 			}
 			const { tokens, strings } = lexedOf.get(file.file)!;
-			const rest = rowsOrNone(() =>
+			const rest = rowsOrNone("call sweep", file.file, () =>
 				sweepCalls(file, graph, tokens, visited, repoNames),
 			);
-			const swept = rowsOrNone(() =>
+			const swept = rowsOrNone("value sweep", file.file, () =>
 				sweepValues(
 					file,
 					graph,
@@ -109,7 +112,9 @@ export function analyzeRust(
 					visited,
 				),
 			);
-			const syntax = rowsOrNone(() => syntaxRefs(file, graph));
+			const syntax = rowsOrNone("reference pass", file.file, () =>
+				syntaxRefs(file, graph),
+			);
 			for (const ref of [values, swept, syntax].flat()) otherRefs.push(ref);
 			return [calls, rest].flat();
 		});

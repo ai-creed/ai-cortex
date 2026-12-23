@@ -433,11 +433,7 @@ describe("a file that is changed back", () => {
 					'util = { path = "../util" }',
 				),
 		],
-		[
-			"a TypeScript file",
-			TS,
-			(repo) => edit(repo, TS, "{ a(); }", "{ b(); }"),
-		],
+		["a TypeScript file", TS, (repo) => edit(repo, TS, "{ a(); }", "{ b(); }")],
 	];
 
 	const ways: [string, (repo: string, file: string) => void][] = [

@@ -116,6 +116,8 @@ export type Lookup = Doubt & { found: Target[]; gated: boolean };
 
 export const KEYWORD_SEGMENTS = new Set(["", "crate", "self", "super", "Self"]);
 export const UNKNOWN: Target = { kind: "unknown" };
+/** Unknown because there are too many to list: unlike nothing found, this has to stay with every name that leads here. */
+export const TOO_MANY: Target = { kind: "unknown" };
 
 export const scopeKey = (file: string, modPath: readonly string[]): string =>
 	`${file}\0${modPath.join(".")}`;

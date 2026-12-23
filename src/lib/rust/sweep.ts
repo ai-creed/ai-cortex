@@ -269,10 +269,11 @@ export function sweepCalls(
 	): string | undefined => {
 		const path = pathAt(tokens, at);
 		// One row is the limit, so the first of the lines that `cfg` picks between.
-		const brought = path.length === 1 ? usedInMacro(at, name)?.[0] : undefined;
+		const brought = usedInMacro(at, path[0]).paths?.[0];
 		if (brought) {
-			const last = brought.at(-1)!;
-			const found = resolveAt(graph, file, start, brought, "value");
+			const written = [...brought, ...path.slice(1)];
+			const last = written.at(-1)!;
+			const found = resolveAt(graph, file, start, written, "value");
 			// Where the path is in doubt, a `use` elsewhere in the file may still tell what an alias stands for.
 			const elsewhere =
 				found.kind === "unknown" && !repoNames.has(last) && renamed.get(last);
