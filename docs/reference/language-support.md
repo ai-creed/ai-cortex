@@ -191,9 +191,15 @@ Confidence can be:
 | Value | Meaning |
 |---|---|
 | `full` | No unresolved call edges affected the result |
-| `partial` | Some dynamic or unresolved call sites were present |
+| `partial` | Some dynamic or unresolved call sites were present, or, for Rust, one of the points below is not met |
 
-For a Rust target, `full` takes all of this: no unproved caller, no caller via a trait, no trait from outside the repo that the target implements, and a target that the index holds, whose uses it records as calls (a function, method or constructor) and, for a trait's method, with no unrecognized `impl` that may implement it. Anything else is `partial`. So a method that is only reached through its trait never answers "no callers" with `full`, and neither does a `Display` implementation.
+For a Rust target, `full` takes all of this:
+
+- no unproved caller, no caller via a trait, and no trait from outside the repo that the target implements
+- a target that the index holds as a function or method
+- for a trait's method, no unrecognized `impl` that writes the trait's own name and may implement it
+
+Anything else is `partial`. So a method that is only reached through its trait never answers "no callers" with `full`, and neither does a `Display` implementation. A constructor (a struct or an enum variant) is always `partial`: its calls are listed, but not its uses by name, as in `.map_err(Error::Io)`, or inside macros that are not read as code.
 
 In every language, `unprovedCallers` lists the sites behind the unresolved edges. [MCP tools](./mcp-tools.md#blast_radius) describes each section of the answer.
 

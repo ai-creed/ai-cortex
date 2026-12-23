@@ -750,19 +750,22 @@ export function createServer(): McpServer {
 
 	server.tool(
 		"blast_radius",
-		"List the callers of a function before you change it, to judge risk and plan tests; " +
-			"only functions, methods and constructors are covered. " +
-			"For class methods, use Class.method (e.g. 'Ranker.score').\n" +
+		"List the callers of a function, method or constructor before you change it, to judge risk and plan tests. " +
+			"For a class method, use Class.method (e.g. 'Ranker.score'); for a constructor, use the class or struct " +
+			"itself ('Ranker', not 'Ranker.constructor').\n" +
 			"- tiers: direct and transitive callers by hop, with export visibility; for Rust they are proved.\n" +
 			"- callersViaTrait (Rust): these call a trait's method, so they may run this implementation.\n" +
 			"- unprovedCallers: call sites that could reach the target. At most 20 are listed, total counts all. " +
 			"Check each unproved entry before relying on it.\n" +
 			"- implementations (Rust): the known methods behind a trait's method.\n" +
-			"- externalTraits (Rust): traits from outside the repo. Calls through them are listed nowhere, " +
-			"those in the repo included (.into(), ?, .to_string(), ==, for).\n" +
-			"confidence is 'full' when none of this is left open; outside Rust it also leaves out calls at " +
-			"module scope, so a mistyped name gives empty lists and 'full'. For a Rust target, empty lists " +
-			"with 'partial' can mean that the target may not be indexed.",
+			"- externalTraits (Rust): traits from outside the repo. Calls through them are mostly not listed, " +
+			"even those in the repo (.into(), ?, .to_string(), ==, for).\n" +
+			"confidence is 'full' when there is no unproved caller, no caller via a trait and no external trait. " +
+			"Outside Rust the lists leave out method calls on a property or a call result (this.store.save()), " +
+			"calls at the top level of a file, uses by name without a call, and some constructor calls (super()), " +
+			"so 'full' with no callers does not mean unused; a mistyped name gives it too. " +
+			"In Rust a constructor is always 'partial', because its uses by name and in some macros are not listed; " +
+			"empty lists with 'partial' can also mean that the target is not indexed.",
 		{
 			qualifiedName: z.string().min(1),
 			file: z.string().min(1),

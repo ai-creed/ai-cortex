@@ -59,21 +59,24 @@ Dynamic calls, computed method names, and higher-order call targets can remain u
 
 In every language:
 
-- Only functions, methods and constructors are covered.
+- Only functions, methods and constructors are covered. For a constructor, ask for the class or struct (`K`), not for `K.constructor`, `K.__init__` or `K.K`.
 - A target is named by its file and qualified name. When several definitions share that name, the answer lists the callers of all of them.
 - An unproved caller is found by the called name, so some entries are calls of something else. The list is not followed to further callers.
 
 In TypeScript, JavaScript, Python, C and C++:
 
 - A call at module scope, outside every function, is not reported. A function that is only called from the top level of a file can show no callers and `full`. So does a mistyped name.
-- A function that is passed by name without being called is not listed.
+- A method call on a property or on the result of a call, such as `this.store.save()` or `open().save()`, is not reported. A method that is only called this way shows no callers and `full`. A call on a single name, such as `store.save()`, is listed, as unproved where the target is not known.
+- A place that uses a function by name without calling it, such as `.map(parse)`, a JSX element or a Python decorator, is not listed.
+- For a constructor, `new K()` and `K()` are listed. Not listed are `super()` in a subclass and, in C++, a declaration (`K k(1);`), braces (`K{1}`), a base class initializer and `make_unique<K>()`.
 
 In Rust:
 
 - A call outside every function and other item has no caller to show. It is listed when it reaches the target itself. The same call of a caller further up, and a place that passes such a caller by name, are not listed. The caller itself is.
-- Calls through a trait from outside the repo are listed nowhere, those in the repo included, such as `.into()`, `?`, `.to_string()`, `==` and `for`. For a method that implements such a trait, `externalTraits` names it and the answer is `partial`. The list also ends at a caller that implements one: what reaches that caller through the trait is not listed, and the answer about the target can be `full`.
-- `implementations` never lists an `impl` inside a function body or one that a macro writes. A trait's method that only those implement can answer `full` with no implementations.
-- Uses of macros, constants, statics, enums, traits, types, fields, modules, unit structs and unit variants are not recorded as calls, so such a target answers `partial`.
+- Calls through a trait from outside the repo are mostly not listed, even those in the repo, such as `.into()`, `?`, `.to_string()`, `==` and `for`. For a method that implements such a trait, `externalTraits` names it and the answer is `partial`. The list also ends at a caller that implements one: what reaches that caller through the trait is not listed, and the answer about the target can be `full`.
+- `implementations` never lists an `impl` inside a function body or one that a macro writes. A trait's method that only those implement can answer `full` with no implementations. So can one with an `impl` whose trait the index did not recognize, when that `impl` names the trait by an alias (`use Storage as St`).
+- A constructor, that is, a struct or an enum variant, always answers `partial`. Its calls and struct literals are listed. Its uses by name, such as `.map_err(Error::Io)`, those inside macros that are not read as code, and patterns are not.
+- Uses of macros, constants, statics, enums, traits, types, fields and modules are not recorded as calls, so such a target answers `partial`.
 - A function that only `#[serde(with = "..")]` uses, the `serialize` or `deserialize` of the named module, can show no callers and `full`.
 - A call that a macro builds from a bare name is not seen, such as `make!(a, save)` where the macro body writes `value.$name()`.
 - A call through a name that another file renames, or that a `use` inside a macro brings in, may be missing. So may a call where `cfg` or a macro arranges names in unusual ways.

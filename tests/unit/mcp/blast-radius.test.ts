@@ -163,10 +163,12 @@ describe("MCP blast_radius on Rust", () => {
 			/tiers[^.]*for Rust they are proved/u,
 			/callersViaTrait[^.]*may run this implementation/u,
 			/[Cc]heck each unproved entry before relying on it/u,
-			/only functions, methods and constructors are covered/u,
-			/listed nowhere[^.]*in the repo[^.]*\.into\(\)/u,
-			/outside Rust[^.]*module scope/u,
-			/Rust target[^.]*partial[^.]*may not be indexed/u,
+			/callers of a function, method or constructor/u,
+			/for a constructor[^.]*the class or struct itself[^.]*not 'Ranker\.constructor'/u,
+			/mostly not listed[^.]*in the repo[^.]*\.into\(\)/u,
+			/Outside Rust[^.]*leave out[^.]*this\.store\.save\(\)[^.]*top level of a file[^.]*'full'/u,
+			/Rust a constructor is always 'partial'[^.]*by name[^.]*not listed/u,
+			/empty lists with 'partial'[^.]*not indexed/u,
 		])
 			expect(description).toMatch(statement);
 	});

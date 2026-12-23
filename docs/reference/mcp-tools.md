@@ -115,7 +115,11 @@ The first semantic call downloads the local embedding model. Use `suggest_files`
 
 Use before modifying a function or class method. It returns affected callers by hop distance and export visibility. Only functions, methods and constructors are covered. The answer comes as JSON text, and as structured content that adds `cacheStatus`.
 
-For class methods, use `Class.method` format. The target is named by `qualifiedName` and `file`. If several definitions in one file share a name, the answer lists the callers of all of them.
+The target is named by `qualifiedName` and `file`. If several definitions in one file share a name, the answer lists the callers of all of them.
+
+- For a class method, use `Class.method`.
+- For a constructor, ask for the class or struct (`K`), not for `K.constructor`, `K.__init__` or `K.K`: calls such as `new K()`, `K()` and, in Rust, `K { .. }` are recorded for the class. Under `K.constructor` or `K.K` they are missing, and the answer is still `full`. For a Rust enum variant, use `Enum.Variant`.
+- `K` does not show the calls that a subclass makes through `super()`. In Python, ask for `K.__init__` as well: it shows `super().__init__()` and other calls that write `__init__`.
 
 #### What the answer separates
 
@@ -123,7 +127,7 @@ The answer keeps what the index is sure of apart from what you still have to che
 
 - **Proved** (`tiers`): for Rust, the index followed the source to this definition. Nothing is matched by name alone.
 - **Via a trait** (`callersViaTrait`, Rust only): the code calls a trait's method, so which implementation runs is decided while the program runs. It may be yours.
-- **Unproved** (`unprovedCallers`): a place that could be a call of your function, where the source does not settle it.
+- **Unproved** (`unprovedCallers`): a place that could be a call of your function, where the source does not settle it. Not every such place is found.
 
 For example, for `DiskStorage.save`, which implements `Storage.save` (ranges and some fields left out):
 
@@ -149,7 +153,7 @@ Here `flush` calls `DiskStorage.save`, `run` calls `save` on a `&dyn Storage`, a
 
 #### `unprovedCallers`
 
-There is one entry for each call site. `total` counts all of them and equals `unresolvedEdges`; at most 20 are listed, those in files that import the target's file first. An entry has the `file`, the `callSite` range (which starts at the receiver of a method call), the `text` of the line that names the function, and a `reason`. `qualifiedName` is the function or other item around the site, and is left out when there is none. `text` is left out when the file or the name is no longer where the index saw it.
+There is one entry for each call site. `total` counts all of them and equals `unresolvedEdges`; at most 20 are listed, those in files that import the target's file first. An entry has the `file`, the `callSite` range (which starts at the receiver of a method call), the `text` of the line that names the function, and a `reason`. `qualifiedName` is the function or other item around the site, and is left out when there is none. `text` is left out when the file or the name is no longer where the index saw it, and when the name stands in the site more than once and it is unclear which one is called.
 
 | `reason` | What the site is | Languages |
 |---|---|---|
@@ -160,23 +164,26 @@ There is one entry for each call site. `total` counts all of them and equals `un
 
 Check each entry before relying on it: open the line and decide whether it can reach your function. If it can, treat it as a caller. The index does not follow an unproved caller to its own callers, so run `blast_radius` on it when that matters.
 
+The list is not complete. Outside Rust, a method call on a property or on the result of a call, such as `this.store.save()` or `open().save()`, is in no list.
+
 #### `callersViaTrait`, `implementations` and `externalTraits`
 
 These are for Rust targets and are left out when empty.
 
 - `callersViaTrait` lists code that may run the target because it calls a trait's method, or because a function on the way up does. It has the same hop tiers as `tiers`, and `via` names the trait method. A caller that also reaches the target without a trait is only in `tiers`.
-- `implementations` is present when the target is a trait's method. It lists the methods in the repo that the index knows to implement it, so a change to the signature has to change them too. Never listed: an `impl` inside a function body, and one that a macro writes. An `impl` whose trait the index did not recognize, such as one of a name that a glob brings, is not listed either; the answer is then `partial`.
-- `externalTraits` is present when the target implements a method of a trait that is not found in the repo, such as `Display`, `Add` or `Iterator`. Calls through such a trait are listed nowhere, those in the repo included: `.into()` and `?` (`From`), `.to_string()` and `println!` (`Display`), `==` (`PartialEq`), `for` (`Iterator`), and calls on a generic bound or a `dyn` value of the trait.
+- `implementations` is present when the target is a trait's method. It lists the methods in the repo that the index knows to implement it, so a change to the signature has to change them too. Never listed: an `impl` inside a function body, and one that a macro writes. An `impl` whose trait the index did not recognize, such as one of a name that a glob brings, is not listed either. The answer is then `partial` if the `impl` writes the trait's own name. If it names the trait by an alias (`use Storage as St`), there is no sign of it, and the answer can be `full`.
+- `externalTraits` is present when the target implements a method of a trait that is not found in the repo, such as `Display`, `Add` or `Iterator`. Calls through such a trait are mostly not listed, even those in the repo: `.into()` and `?` (`From`), `.to_string()` and `println!` (`Display`), `==` (`PartialEq`), `for` (`Iterator`). A call that names the method, such as `d.next()`, can be in `tiers` or `unprovedCallers`.
 
 #### `confidence`
 
 `full` means that there is no unproved caller, no caller via a trait and no external trait. Anything else is `partial`. A Rust target is also `partial` in these cases:
 
 - The index does not hold it. Empty lists with `partial` can mean that the target may not be indexed: a wrong `file`, a method named without its type, or Rust left out because the repo is above the size limits.
-- Its uses are not recorded as calls: a macro, constant, static, enum, trait, type, field, module, unit struct or unit variant.
+- It is a constructor, that is, a struct or an enum variant. Its calls are listed, but its uses by name, as in `.map_err(Error::Io)`, and those inside macros that are not read as code are not.
+- Its uses are not recorded as calls: a macro, constant, static, enum, trait, type, field or module.
 - It is a trait's method, and an `impl` the index did not recognize has a trait of that name with a method of that name.
 
-In the other languages a call at module scope is not reported, so a mistyped name gives empty lists and `full`. `full` is not a proof: see [Limitations](./limitations.md#blast-radius) for what is never listed.
+In the other languages `full` means only that there is no unproved caller. A function that is only called at the top level of a file, or a method that is only called as `this.store.save()`, shows no callers and `full`. So does a name that is mistyped or is no function. `full` is not a proof in any language: see [Limitations](./limitations.md#blast-radius) for what is never listed.
 
 ## Session Continuity
 
