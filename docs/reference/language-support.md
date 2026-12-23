@@ -17,7 +17,7 @@ ai-cortex can index any git repository at the file level, but parser-backed stru
 
 File discovery can still return unsupported-language files by path and content signals. Call graph and blast-radius analysis depend on parser-backed language adapters.
 
-## Navigation index (3.2)
+## Navigation index
 
 Besides the call graph, the index records `symbols` (declarations with a declaration range and an identifier range) and `refs` (identifier occurrences with resolved targets). TypeScript and JavaScript are complete; Python, C-family and Rust are best effort, so omissions there are not a contract violation. The union of kinds is advertised in `meta.navCapabilities`.
 

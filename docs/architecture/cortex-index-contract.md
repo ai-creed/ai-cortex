@@ -203,7 +203,7 @@ CREATE TABLE reexports (
 
 One row per named export-from specifier; `export * from` produces no row.
 
-### `meta` keys added in 3.2
+### `meta` keys
 
 | key | Value | Meaning |
 |---|---|---|
@@ -212,7 +212,8 @@ One row per named export-from specifier; `export * from` produces no row.
 | `indexSeq` | integer as text | Increases on every successful write, full or incremental, including the empty-diff timestamp-only refresh and dirty-worktree reindexes under an unchanged `fingerprint`. Every successful write publishes a value strictly greater than the previous one for that store path. A path with no prior store and no sidecar starts at `1`. |
 | `contentFingerprint` | hex text | sha1 (lowercase hex) over the lines `${path}\t${content_hash ?? ""}`, one per `files` row, sorted by UTF-16 code unit, and joined by `\n` with no trailing newline. Consumers should treat it as opaque and compare it only for equality. Unchanged when only `indexedAt` moves, so a consumer can skip re-ingest when content is the same even though `indexSeq` moved. |
 
-`fingerprint` (the git HEAD), `indexedAt`, and `dirtyAtIndex` are unchanged.
+3.2 added `navCapabilities`, `indexSeq`, and `contentFingerprint`. `fingerprint` (the git HEAD), `indexedAt`, and
+`dirtyAtIndex` are older and unchanged.
 
 `dirtyAtIndex` says that the worktree had uncommitted or untracked files when the store was written. A full index records
 it too, not only an incremental refresh. While it is set, a refresh compares the content of every file, so a file that was
@@ -228,10 +229,10 @@ is not `2` is discarded and rebuilt on first use. Legacy
 transcoded to `.db` in place on first read; any other legacy JSON is deleted
 and the caller reindexes.
 
-## 8. Navigation index (v3.2)
+## 8. Navigation index
 
-Readers detect the navigation index via `meta.navCapabilities`; when it is
-absent they fall back to `functions`.
+Added in 3.2. Readers detect the navigation index via `meta.navCapabilities`;
+when it is absent they fall back to `functions`.
 
 ### `symbols` rules
 
