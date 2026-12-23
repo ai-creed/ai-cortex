@@ -24,11 +24,16 @@ export type {
 	BlastHit,
 } from "./models.js";
 export { queryBlastRadius } from "./blast-radius.js";
-export type { UnprovedCaller, UnprovedReason } from "./blast-unproved.js";
+export type {
+	Unproved,
+	UnprovedCaller,
+	UnprovedReason,
+} from "./blast-unproved.js";
 export type {
 	BlastExtra,
 	BlastRadiusResult,
 	BlastTier,
+	Implementation,
 } from "./blast-radius.js";
 export { extractCallGraph } from "./call-graph.js";
 export type {

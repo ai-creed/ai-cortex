@@ -115,7 +115,62 @@ The first semantic call downloads the local embedding model. Use `suggest_files`
 
 Use before modifying a function or class method. It returns affected callers by hop distance and export visibility.
 
-For class methods, use `Class.method` format.
+For class methods, use `Class.method` format. The target is named by `qualifiedName` and `file`. If several definitions in one file share a name, the answer lists the callers of all of them.
+
+#### What the answer separates
+
+The answer keeps what the index is sure of apart from what you still have to check.
+
+- **Proved** (`tiers`): for Rust, the index followed the source to this definition. Nothing is matched by name alone.
+- **Via a trait** (`callersViaTrait`, Rust only): the code calls a trait's method, so which implementation runs is decided while the program runs. It may be yours.
+- **Unproved** (`unprovedCallers`): a place that could be a call of your function, where the source does not settle it.
+
+For example, for `DiskStorage.save`, which implements `Storage.save` (ranges and some fields left out):
+
+```json
+{
+	"target": { "qualifiedName": "DiskStorage.save", "file": "src/lib.rs" },
+	"confidence": "partial",
+	"tiers": [{ "hop": 1, "hits": [{ "qualifiedName": "flush", "file": "src/lib.rs" }] }],
+	"callersViaTrait": {
+		"totalAffected": 1,
+		"tiers": [{ "hop": 1, "hits": [{ "qualifiedName": "run", "file": "src/lib.rs", "via": "Storage.save" }] }]
+	},
+	"unprovedCallers": {
+		"total": 1,
+		"entries": [
+			{ "qualifiedName": "sync_all", "file": "src/lib.rs", "text": "store.save();", "reason": "unknown target" }
+		]
+	}
+}
+```
+
+Here `flush` calls `DiskStorage.save`, `run` calls `save` on a `&dyn Storage`, and `sync_all` calls `save` on a value of a generic type without bounds.
+
+#### `unprovedCallers`
+
+There is one entry for each call site. `total` counts all of them and equals `unresolvedEdges`; at most 20 are listed, those in files that import the target's file first. An entry has the `file`, the `callSite` range (which starts at the receiver of a method call), the `text` of the line that names the function, and a `reason`. `qualifiedName` is the function or other item around the site, and is left out when there is none. `text` is left out when the file or the name is no longer where the index saw it.
+
+| `reason` | What the site is | Languages |
+|---|---|---|
+| `unknown target` | a call of this name whose target could not be settled | all |
+| `passed by name` | the function is named without being called, as in `.map(parse)`, and may be called later | Rust |
+| `module scope` | a call outside every function and other item, so there is no caller to list | Rust |
+| `shared name` | a call of a name that several definitions share, where the source does not say which one is meant | Rust |
+
+Check each entry before relying on it: open the line and decide whether it can reach your function. If it can, treat it as a caller. The index does not follow an unproved caller to its own callers, so run `blast_radius` on it when that matters.
+
+#### `callersViaTrait`, `implementations` and `externalTraits`
+
+These are for Rust targets and are left out when empty.
+
+- `callersViaTrait` lists code that may run the target because it calls a trait's method, or because a function on the way up does. It has the same hop tiers as `tiers`, and `via` names the trait method. A caller that also reaches the target without a trait is only in `tiers`.
+- `implementations` is present when the target is a trait's method. It lists every method in the repo that implements it, so a change to the signature has to change them too.
+- `externalTraits` is present when the target implements a method of a trait that is not found in the repo, such as `Display`, `Add` or `Iterator`. Code outside the repo, operators and `for` loops can call it where the index cannot see.
+
+#### `confidence`
+
+`full` means that there is no unproved caller, no caller via a trait and no external trait. Anything else is `partial`. A Rust target that the index does not hold is `partial` too, so empty lists with `partial` can mean that the target may not be indexed: a wrong `file`, a method named without its type, or Rust left out because the repo is above the size limits. `full` is not a proof: see [Limitations](./limitations.md#blast-radius) for what is never listed.
 
 ## Session Continuity
 

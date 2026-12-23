@@ -53,6 +53,27 @@ Python limitations:
 
 Dynamic calls, computed method names, and higher-order call targets can remain unresolved. Blast-radius results should be treated as partial when unresolved edges exist.
 
+## Blast Radius
+
+`blast_radius` reads the source. It does not run it, and a `full` answer covers only what the index can see.
+
+In every language:
+
+- A target is named by its file and qualified name. When several definitions share that name, the answer lists the callers of all of them.
+- An unproved caller is found by the called name, so some entries are calls of something else. The list is not followed to further callers.
+
+In TypeScript, JavaScript, Python, C and C++:
+
+- A call at module scope, outside every function, is not reported. A function that is only called from the top level of a file can show no callers and `full`.
+- A function that is passed by name without being called is not listed.
+
+In Rust:
+
+- A call outside every function and other item has no caller to show. It is listed when it reaches the target itself. The same call of a caller further up, and a place that passes such a caller by name, are not listed. The caller itself is.
+- A call that a macro builds from a bare name is not seen, such as `make!(a, save)` where the macro body writes `value.$name()`.
+- A call through a name that another file renames, or that a `use` inside a macro brings in, may be missing. So may a call where `cfg` or a macro arranges names in unusual ways.
+- A repo above the [size limits](./language-support.md#rust) gets no Rust analysis. A query on a Rust target then answers with empty lists and `partial`.
+
 ## File Discovery
 
 `suggest_files` is a relevance ranker, not a replacement for exact search.

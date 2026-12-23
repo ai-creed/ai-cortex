@@ -163,6 +163,8 @@ Known limits:
 - `mod name;` inside an item macro such as `cfg_if!` is not followed.
 - A renaming `use` inside such a macro is not seen by code outside the macro.
 - A function passed by name under an alias whose target is in doubt may be missed.
+- A call that a macro builds from a bare name, as in `make!(a, save)`, is not seen.
+- A call through a name that another file renames may be missed.
 - Items inside function bodies are not listed, and a call to one has no `calls` row.
 
 ## Unsupported Languages
@@ -191,7 +193,11 @@ Confidence can be:
 | `full` | No unresolved call edges affected the result |
 | `partial` | Some dynamic or unresolved call sites were present |
 
-Treat `partial` as a useful impact hint, not a complete proof.
+For a Rust target, `full` takes all of this: no unproved caller, no caller via a trait, no trait from outside the repo that the target implements, and a target that the index holds. Anything else is `partial`. So a method that is only reached through its trait never answers "no callers" with `full`, and neither does a `Display` implementation.
+
+In every language, `unprovedCallers` lists the sites behind the unresolved edges. [MCP tools](./mcp-tools.md#blast_radius) describes each section of the answer.
+
+Treat `partial` as a useful impact hint, not a complete proof. `full` has [limits](./limitations.md#blast-radius) too.
 
 ## Adapter Model
 
@@ -205,6 +211,8 @@ type LanguageAdapter = {
 		callGraph: boolean;
 		symbolIndex: boolean;
 	};
+	symbolKinds: SymbolKind[];
+	referenceKinds: RefKind[];
 	extractImports(...): Promise<RawImportSite[]>;
 	extractCallGraph?(...): Promise<RawCallData>;
 	/** For a language whose files cannot be resolved one at a time. `contents` is keyed by repo-relative path. */
@@ -214,9 +222,11 @@ type LanguageAdapter = {
 
 Built-in adapters are registered on first use.
 
+`analyzeRepo` is a hook for a language that has to see the whole repo at once. An adapter that has it receives every file of its extensions, with the `Cargo.toml` and `Cargo.lock` files, in one call, and returns the symbols, calls, references, imports, trait implementations and module-scope calls of all of them. Only the Rust adapter uses it; the other adapters work one file at a time.
+
 ## Related Docs
 
-- [CLI reference](./cli.md): `suggest`, `suggest-deep`, `suggest-semantic`, and `blast_radius`.
+- [CLI reference](./cli.md): `suggest`, `suggest-deep`, and `suggest-semantic`.
 - [MCP tools](./mcp-tools.md): `suggest_files` and `blast_radius`.
 - [Library API](./library-api.md): exported adapter and call graph types.
 - [Limitations](./limitations.md): broader system limitations.

@@ -81,6 +81,25 @@ function memoryDefinitions(symbols: SymbolNode[]) {
 		)[(def ?? 1) - 1];
 }
 
+/** What the traits of a target add to its callers. A list that would be empty is left out. */
+function traitSections(implementing: string[], external: string[]) {
+	const implementations = [...new Set(implementing)]
+		.map((key) => {
+			const { file, name } = splitKey(key);
+			return { qualifiedName: name, file };
+		})
+		.sort(
+			(a, b) =>
+				a.file.localeCompare(b.file) ||
+				a.qualifiedName.localeCompare(b.qualifiedName),
+		);
+	const externalTraits = [...new Set(external)].sort();
+	return {
+		...(implementations.length > 0 ? { implementations } : {}),
+		...(externalTraits.length > 0 ? { externalTraits } : {}),
+	};
+}
+
 /**
  * Without `extra` there are no traits to walk through, and the calls that the Rust walk keeps out of `tiers` count as
  * unresolved.
@@ -113,6 +132,20 @@ export function rustInMemory(
 		shared: { keys: walk.sharedKeys, calls: walk.sharedName },
 		// With `extra` these are listed as callers via a trait.
 		keptOut: extra ? 0 : walk.keptOut.length,
+		sections: traitSections(
+			(extra?.traitImpls ?? []).flatMap((row) =>
+				row.traitMethodKey === targetKey ? [row.methodKey] : [],
+			),
+			(extra?.traitImpls ?? []).flatMap((row) =>
+				row.methodKey === targetKey && !row.traitMethodKey
+					? [row.traitName]
+					: [],
+			),
+		),
+		// Nothing is known about a target without a symbol, so its empty lists prove nothing.
+		isIndexed:
+			!extra ||
+			extra.symbols.some((s) => `${s.file}::${s.qualifiedName}` === targetKey),
 	};
 }
 
@@ -204,8 +237,23 @@ export function rustFromDb(
 		if (reached.site) hit.callSite = reached.site;
 		return hit;
 	};
+	const implementing = db
+		.prepare(
+			"SELECT method_key AS k FROM trait_impls WHERE trait_method_key = ?",
+		)
+		.all(targetKey) as Array<{ k: string }>;
+	const external = db
+		.prepare(
+			"SELECT trait_name AS n FROM trait_impls WHERE method_key = ? AND trait_method_key IS NULL",
+		)
+		.all(targetKey) as Array<{ n: string }>;
 	return {
 		...rustTiers(walk.proved, walk.viaTrait, toHit),
 		shared: { keys: walk.sharedKeys, calls: walk.sharedName },
+		sections: traitSections(
+			implementing.map((r) => r.k),
+			external.map((r) => r.n),
+		),
+		isIndexed: definitions.get(targetKey) !== undefined,
 	};
 }

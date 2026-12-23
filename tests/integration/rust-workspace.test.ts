@@ -1187,3 +1187,164 @@ describe("blast_radius lists unproved callers", () => {
 		});
 	});
 });
+
+describe("blast_radius says what it cannot see", () => {
+	const W = "crates/core/src/walk.rs";
+	const H = "crates/core/src/shared.rs";
+	const blast = (
+		file: string,
+		qualifiedName: string,
+		path = dbPath,
+	): BlastRadiusResult => queryBlastRadiusDb(path, { file, qualifiedName });
+	const inMemory = (
+		file: string,
+		qualifiedName: string,
+		of: RepoCache = cache,
+	): BlastRadiusResult =>
+		queryBlastRadius({ file, qualifiedName }, of.calls, of.functions, {}, of);
+
+	it("lists every implementation of a trait method", () => {
+		expect(blast(W, "Storage.save").implementations).toEqual([
+			{ qualifiedName: "DiskStorage.save", file: W },
+			{ qualifiedName: "MemStorage.save", file: W },
+		]);
+		expect(blast(W, "DiskStorage.save").implementations).toBeUndefined();
+	});
+
+	it("reports external traits", () => {
+		const r = blast(W, "DiskStorage.fmt");
+		expect([r.externalTraits, r.confidence]).toEqual([["Display"], "partial"]);
+		expect(blast(W, "DiskStorage.save").externalTraits).toBeUndefined();
+	});
+
+	it("lists each implementation and trait of a shared key once, sorted", async () => {
+		const repo = initRepo(path.join(root, "sections"), {
+			"Cargo.toml":
+				'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+			"src/lib.rs": [
+				"pub mod z;",
+				"pub mod a;",
+				"pub struct X;",
+				"pub trait T { fn go(&self); }",
+				"impl std::fmt::Display for X { fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } }",
+				"impl std::fmt::Debug for X { fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } }",
+				"impl std::fmt::Binary for X { fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } }",
+				"",
+			].join("\n"),
+			"src/z.rs":
+				"pub struct Z;\nimpl crate::T for Z { fn go(&self) {} }\n#[cfg(x)]\nimpl crate::T for u8 { fn go(&self) {} }\n#[cfg(not(x))]\nimpl crate::T for u8 { fn go(&self) {} }\n",
+			"src/a.rs": "pub struct A;\nimpl crate::T for A { fn go(&self) {} }\n",
+		});
+		const built = await indexRepo(repo);
+		const db = getCacheDbFilePath(built.repoKey, built.worktreeKey);
+		const all = [
+			{ qualifiedName: "A.go", file: "src/a.rs" },
+			{ qualifiedName: "u8.go", file: "src/z.rs" },
+			{ qualifiedName: "Z.go", file: "src/z.rs" },
+		];
+		for (const r of [
+			blast("src/lib.rs", "T.go", db),
+			inMemory("src/lib.rs", "T.go", built),
+		])
+			expect(r.implementations).toEqual(all);
+		for (const r of [
+			blast("src/lib.rs", "X.fmt", db),
+			inMemory("src/lib.rs", "X.fmt", built),
+		])
+			expect(r.externalTraits).toEqual(["Binary", "Debug", "Display"]);
+	});
+
+	it.each([
+		["nothing open", H, "helper_two", "full"],
+		["unproved callers only", W, "pass", "partial"],
+		["via a trait only", W, "helper", "partial"],
+		["external trait only", W, "DiskStorage.fmt", "partial"],
+	])("is full only when nothing is open: %s", (open, file, name, want) => {
+		const r = blast(file, name);
+		expect([
+			r.unprovedCallers!.total > 0,
+			r.callersViaTrait !== undefined,
+			r.externalTraits !== undefined,
+			r.confidence,
+		]).toEqual([
+			open === "unproved callers only",
+			open === "via a trait only",
+			open === "external trait only",
+			want,
+		]);
+		expect(inMemory(file, name).confidence).toBe(want);
+	});
+
+	it.each([
+		["a wrong file", "crates/core/src/nope.rs", "helper_two"],
+		["a name without its type", W, "fmt"],
+	])(
+		"is partial for a Rust target that is not indexed: %s",
+		(_, file, name) => {
+			for (const r of [blast(file, name), inMemory(file, name)])
+				expect([r.totalAffected, r.confidence]).toEqual([0, "partial"]);
+		},
+	);
+
+	it("is partial for a Rust target above the size limit", async () => {
+		const repo = freshCopy();
+		const identity = resolveRepoIdentity(repo);
+		vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const skipped = await withLimit({ bytes: 1 }, () => indexRepo(repo));
+		vi.restoreAllMocks();
+		const db = getCacheDbFilePath(identity.repoKey, identity.worktreeKey);
+		for (const r of [
+			blast(H, "helper_two", db),
+			inMemory(H, "helper_two", skipped),
+		])
+			expect(r).toMatchObject({
+				totalAffected: 0,
+				unresolvedEdges: 0,
+				confidence: "partial",
+				tiers: [],
+				unprovedCallers: { total: 0, entries: [] },
+			});
+	});
+
+	it("leaves other languages as they were", () => {
+		for (const r of [
+			blast("web/loose.ts", "nope"),
+			inMemory("web/loose.ts", "nope"),
+		]) {
+			expect(r.confidence).toBe("full");
+			expect("implementations" in r || "externalTraits" in r).toBe(false);
+		}
+	});
+
+	it("both versions agree for every Rust function", () => {
+		const bareHits = (tiers: BlastTier[]) =>
+			tiers.map((tier) => ({
+				...tier,
+				hits: tier.hits.map(
+					({ range: _range, callSite: _callSite, ...hit }) => hit,
+				),
+			}));
+		const bare = ({ target, ...r }: BlastRadiusResult) => {
+			const { range: _range, ...named } = target;
+			return {
+				...r,
+				target: named,
+				tiers: bareHits(r.tiers),
+				...(r.callersViaTrait
+					? {
+							callersViaTrait: {
+								...r.callersViaTrait,
+								tiers: bareHits(r.callersViaTrait.tiers),
+							},
+						}
+					: {}),
+			};
+		};
+		const rust = cache.functions.filter((f) => f.file.endsWith(".rs"));
+		expect(rust.length).toBeGreaterThan(20);
+		for (const { file, qualifiedName } of rust)
+			expect(bare(inMemory(file, qualifiedName))).toEqual(
+				bare(blast(file, qualifiedName)),
+			);
+	});
+});

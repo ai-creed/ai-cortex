@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## v0.21.0 (unreleased)
+
+This release adds Rust. Before it, a `.rs` file was only a path: no functions, no imports and no answer to "who calls this". ai-cortex now reads a Rust repo as a whole, follows types through the source, and links a call only when the source proves which function it reaches. What it cannot prove is not guessed. `blast_radius` shows it separately, and that list of unproved callers is new for TypeScript, JavaScript, Python, C and C++ too, where the answer used to hold only a count.
+
+### Added
+- **Rust in the index.** Symbols, import edges, references and a call graph for `.rs` files, with crates and dependencies read from `Cargo.toml` and `Cargo.lock`. Matching by name alone never creates a link, because a wrong caller costs an agent more than a missing one that is shown as open. ai-cortex never runs `cargo`, `rustc`, build scripts or project code, so there is nothing to install and nothing from the repo executes. `suggest_files` finds Rust files by function name and import graph.
+- **`unprovedCallers` in `blast_radius`, for every language.** Each call site that could reach the target and is not proved to, with its file, range, line of code and reason. At most 20 are listed and `total` counts all. A bare count told an agent that something was open but not where to look.
+- **Rust sections of `blast_radius`.** `callersViaTrait` lists code that calls a trait's method and so may run the target, `implementations` lists the methods behind a trait's method, and `externalTraits` names traits from outside the repo, such as `Display`, whose callers the index cannot see. Mixing any of these into the proved callers would make that list untrustworthy.
+
+### Changed
+- **The cache is rebuilt once after the upgrade.** The index contract moves to 3.3, so a 3.2 store is rebuilt on first use. The contract only gains: three nullable columns on `calls` and the tables `trait_impls` and `module_calls`, which hold rows for Rust only.
+- **A `.rs` target no longer answers `full` by default.** Until now any `.rs` target answered with no callers and `full`. `full` now requires that there is no unproved caller, no caller via a trait and no external trait, and that the index holds the target. A target that is not indexed, such as one in a repo above the size limits, answers `partial`, because empty lists say nothing about it. For other languages `confidence` and `unresolvedEdges` are as before.
+- **`queryBlastRadius` takes an optional fifth argument.** Passing the cache adds `unprovedCallers` and the Rust sections. Without it, results for other languages are as before.
+
+### Fixed
+- **A change that is undone is now noticed.** A file edited and indexed, then changed back with an editor, `git checkout` or `git stash`, kept its old rows while the tree was dirty or after it became clean. The next refresh now compares every file when the last index was made from a dirty tree, and records that state for a full index too.
+- **A file that is not valid UTF-8 has one hash.** A full index hashed its decoded text while a refresh hashed its bytes. Both now hash the bytes.
+
+### Internal
+- **One analysis of the whole repo for Rust.** A new optional `analyzeRepo` hook on language adapters receives all `.rs` and Cargo files at once, because a type in one file decides what a call in another means. It runs again when any of them changes. Other adapters are unchanged.
+- **Two new dependencies.** `tree-sitter-rust` for parsing and `smol-toml` to read manifests.
+- **A release gate against rust-analyzer.** `scripts/acceptance-rust.sh` compares every link with the answers of rust-analyzer on a real repo. It is run by hand on a trusted repo, because making those answers runs that repo's build scripts.
+
+### Known limitations
+- **Large Rust repos get no Rust analysis.** Above 15,000,000 bytes or 4,000,000 tokens of `.rs` files, only the other languages are indexed.
+- **Macros hide code.** Code that a macro generates is not seen, and a call that a macro builds from a bare name, as in `make!(a, save)`, appears in no list.
+- **Some names may be missed.** A call through a name that another file renames, or that a `use` inside a macro brings in, may be in no list.
+- **Module scope.** In Rust, a call outside every function to a caller above the target, and a place that passes such a caller by name, are not listed. In other languages, calls at module scope are still not reported.
+- **Method calls can stay unproved.** External crates are not read, so near an import from a dependency that ai-cortex has no table for, a method call is often unproved.
+
 ## v0.20.0 (2026-12-11)
 
 This release drops Intel Mac support, makes the install larger, and makes a Linux x64 install fail when a connection to nuget.org fails unless `ONNXRUNTIME_NODE_INSTALL=skip` is set, so that a fresh `npm install ai-cortex` no longer pulls in sharp 0.32.6 and protobufjs 6.11.6, which have open high-severity advisories. They came from `@xenova/transformers`, the embedding package, and they reached every npm user, because npm ignores the pnpm overrides this repository used to patch them (see the correction under v0.18.1). The fix is to replace that package with `@huggingface/transformers`. Models, vector sizes and stored vectors stay as they were. ai-cortex embeds text only, so the sharp advisories are not known to be reachable. The goal is a clean dependency tree, not a fix for an exploit.

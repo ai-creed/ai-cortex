@@ -750,10 +750,16 @@ export function createServer(): McpServer {
 
 	server.tool(
 		"blast_radius",
-		"Analyze what functions and files are affected if a given function is changed. " +
-			"Returns callers organized by hop distance (direct, transitive) with export " +
-			"visibility. Use before modifying a function to understand risk and plan testing. " +
-			"For class methods, use Class.method format (e.g., 'Ranker.score').",
+		"List the callers of a function before you change it, to judge risk and plan tests. " +
+			"For class methods, use Class.method (e.g. 'Ranker.score').\n" +
+			"- tiers: direct and transitive callers by hop, with export visibility; for Rust they are proved.\n" +
+			"- callersViaTrait (Rust): these call a trait's method, so they may run this implementation.\n" +
+			"- unprovedCallers: call sites that could reach the target. At most 20 are listed, total counts all. " +
+			"Check each unproved entry before relying on it.\n" +
+			"- implementations (Rust): the methods behind a trait's method.\n" +
+			"- externalTraits (Rust): traits from outside the repo, whose code may call the target unseen.\n" +
+			"confidence is 'full' when none of this is left open. Empty lists with 'partial' can mean " +
+			"that the target may not be indexed.",
 		{
 			qualifiedName: z.string().min(1),
 			file: z.string().min(1),

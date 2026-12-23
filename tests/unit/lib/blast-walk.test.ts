@@ -17,6 +17,7 @@ import { transcodeCacheToDb } from "../../../src/lib/cache-store-sqlite.js";
 import type {
 	CallEdge,
 	RepoCache,
+	SymbolNode,
 	TraitImplRow,
 } from "../../../src/lib/models.js";
 import { makeTempRoot } from "../../helpers/git-repos.js";
@@ -76,8 +77,26 @@ function blast(
 	traitImpls: TraitImplRow[] = [],
 	maxHops?: number,
 ): BlastRadiusResult {
-	const extra: BlastExtra = { symbols: [], refs: [], imports: [], traitImpls };
 	const [file, qualifiedName] = key(target).split("::");
+	// A target without a symbol is not indexed, and no answer about one is full.
+	const nowhere = { line: 1, column: 1, endLine: 1, endColumn: 1 };
+	const symbol: SymbolNode = {
+		file,
+		qualifiedName,
+		name: qualifiedName,
+		kind: "method",
+		exported: false,
+		isDefaultExport: false,
+		isDeclarationOnly: false,
+		range: nowhere,
+		nameRange: nowhere,
+	};
+	const extra: BlastExtra = {
+		symbols: [symbol],
+		refs: [],
+		imports: [],
+		traitImpls,
+	};
 	return queryBlastRadius(
 		{ file, qualifiedName },
 		calls,

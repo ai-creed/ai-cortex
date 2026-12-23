@@ -38,7 +38,27 @@ export type BlastRadiusResult = {
 	callersViaTrait?: { totalAffected: number; tiers: BlastTier[] };
 	// The sites that could reach the target and are not proved to. In memory it takes `extra`.
 	unprovedCallers?: Unproved;
+	// Rust only: the repo's methods behind a trait's method.
+	implementations?: Implementation[];
+	// Rust only: traits from outside the repo that the target implements a method of. Outside code may call it.
+	externalTraits?: string[];
 };
+
+export type Implementation = { qualifiedName: string; file: string };
+
+type RustAnswer = ReturnType<typeof rustFromDb>;
+
+/** `full` says that nothing is open: no site, path or outside caller that the lists leave out. */
+const confidenceOf = (
+	unresolvedEdges: number,
+	rust: RustAnswer | undefined,
+): BlastRadiusResult["confidence"] =>
+	unresolvedEdges === 0 &&
+	!rust?.callersViaTrait &&
+	!rust?.sections.externalTraits &&
+	(rust?.isIndexed ?? true)
+		? "full"
+		: "partial";
 
 export type BlastExtra = Pick<
 	RepoCache,
@@ -146,12 +166,12 @@ export function queryBlastRadius(
 		},
 		totalAffected,
 		unresolvedEdges,
-		confidence:
-			unresolvedEdges === 0 && !rust?.callersViaTrait ? "full" : "partial",
+		confidence: confidenceOf(unresolvedEdges, rust),
 		tiers,
 		overloadCount,
 		...(rust?.callersViaTrait ? { callersViaTrait: rust.callersViaTrait } : {}),
 		...(extra ? { unprovedCallers: unproved } : {}),
+		...rust?.sections,
 	};
 }
 
@@ -307,14 +327,14 @@ export function queryBlastRadiusDb(
 			},
 			totalAffected,
 			unresolvedEdges,
-			confidence:
-				unresolvedEdges === 0 && !rust?.callersViaTrait ? "full" : "partial",
+			confidence: confidenceOf(unresolvedEdges, rust),
 			tiers,
 			overloadCount,
 			...(rust?.callersViaTrait
 				? { callersViaTrait: rust.callersViaTrait }
 				: {}),
 			unprovedCallers: unproved,
+			...rust?.sections,
 		};
 	} finally {
 		db.close();

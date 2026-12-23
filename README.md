@@ -32,7 +32,7 @@ Most repositories contain code, tests, and some docs. They rarely contain the op
 
 `ai-cortex` has three main surfaces:
 
-- **Project map:** index a git repo, generate a session briefing, rank relevant files for a task, and inspect function blast radius.
+- **Project map:** index a git repo, generate a session briefing, rank relevant files for a task, and inspect function blast radius. The call graph covers TypeScript and JavaScript, Python, C and C++, and Rust ([language support](./docs/reference/language-support.md)). `blast_radius` lists callers it cannot prove separately.
 - **Session continuity:** capture compacted agent sessions so future agents can search prior decisions, corrections, file paths, and discussion.
 - **Explicit memory:** store typed project memories such as `decision`, `gotcha`, `pattern`, and `how-to`, then surface them when relevant.
 
@@ -149,7 +149,7 @@ target repository is read, not modified
 
 There are three layers:
 
-- **Structural:** repo index, imports, functions, call graph, navigation index (symbols with name ranges, references), file ranking, blast radius.
+- **Structural:** repo index, imports, functions, call graph, navigation index (symbols with name ranges, references), file ranking, blast radius. `blast_radius` lists callers it cannot prove separately.
 - **Continuity:** captured sessions and searchable history.
 - **Memory:** durable project rules, decisions, gotchas, patterns, and how-tos.
 

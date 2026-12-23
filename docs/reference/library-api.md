@@ -147,7 +147,7 @@ Modes:
 
 The library default is `fast`. The MCP `suggest_files` tool defaults to deep ranking.
 
-## `queryBlastRadius(target, calls, functions, options?)`
+## `queryBlastRadius(target, calls, functions, options?, extra?)`
 
 Run a synchronous reverse call-graph traversal from a target function or method.
 
@@ -159,11 +159,23 @@ const result = queryBlastRadius(
 	cache.calls,
 	cache.functions,
 	{ maxHops: 3 },
+	cache,
 );
 
 console.log(result.totalAffected);
 console.log(result.confidence);
+console.log(result.unprovedCallers?.entries);
 ```
+
+`extra` is optional, and a `RepoCache` can be passed as it is:
+
+```ts
+type BlastExtra = Pick<RepoCache, "symbols" | "refs" | "imports" | "traitImpls" | "moduleCalls"> & {
+	worktreePath?: string; // needed for the `text` of unproved entries
+};
+```
+
+Without it the result has no `unprovedCallers`, `implementations` or `externalTraits`, and no `callersViaTrait`. For a Rust target, the calls that are not proved and would have been listed via a trait are then counted in `unresolvedEdges`.
 
 Target format:
 
@@ -184,8 +196,35 @@ type BlastRadiusResult = {
 	confidence: "full" | "partial";
 	tiers: BlastTier[];
 	overloadCount?: number;
+	callersViaTrait?: { totalAffected: number; tiers: BlastTier[] }; // Rust only
+	unprovedCallers?: {
+		total: number;
+		entries: Array<{
+			qualifiedName?: string;
+			file: string;
+			callSite?: Range;
+			text?: string;
+			reason: "unknown target" | "passed by name" | "module scope" | "shared name";
+		}>;
+	};
+	implementations?: Array<{ qualifiedName: string; file: string }>; // Rust only
+	externalTraits?: string[]; // Rust only
+};
+
+type BlastTier = {
+	hop: number;
+	label: string;
+	hits: Array<{
+		qualifiedName: string;
+		file: string;
+		hop: number;
+		exported: boolean;
+		via?: string; // the trait method, in `callersViaTrait`
+	}>;
 };
 ```
+
+What the lists mean is described under [`blast_radius`](./mcp-tools.md#blast_radius).
 
 ## `extractCallGraph(...)`
 
@@ -217,8 +256,13 @@ type RepoCache = {
 ```ts
 type CallEdge = {
 	from: string;
-	to: string;
+	to: string; // a symbols key, or "::name" when the target could not be settled
 	kind: "call" | "new" | "method";
+	site?: Range; // where the call is, in the file of `from`
+	// Set for Rust only.
+	fromDef?: number; // which of several definitions under one key makes the call
+	toDef?: number; // which one is called; 0 when that is not known
+	traitDispatch?: boolean; // the call goes to a trait's method
 };
 ```
 
