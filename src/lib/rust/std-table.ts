@@ -75,6 +75,12 @@ const TYPES: [string, number, ...string[]][] = [
 	["io::Error", 0, "io"],
 	["fmt::Error", 0, "fmt"],
 	["Formatter", 0, "fmt"],
+	["Range", 1, "ops"],
+	["RangeFrom", 1, "ops"],
+	["RangeFull", 0, "ops"],
+	["RangeInclusive", 1, "ops"],
+	["RangeTo", 1, "ops"],
+	["RangeToInclusive", 1, "ops"],
 ];
 
 /** The path of a std type without its crate, such as "sync::Arc", to its name and number of type arguments. */

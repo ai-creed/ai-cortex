@@ -138,12 +138,17 @@ describe("what stands around a type in brackets", () => {
 		expect(await callsIn(body, "hit")).toEqual(["src/lib.rs::A.hit"]);
 	});
 
-	it("knows that a range is no bool", async () => {
+	it.each([
+		["n..<X as One>::C", "Range"],
+		["n < <X as One>::C", "bool"],
+	])("tells a range from a bool: %s", async (value, name) => {
 		const files = {
-			"src/lib.rs": `${ITEMS} trait Len { fn size(&self); } impl Len for std::ops::Range<usize> { fn size(&self) {} }
-				pub fn run() { (0..<X as One>::C).size(); }`,
+			"src/lib.rs": `${ITEMS} trait Zap { fn zap(&self); }
+				impl Zap for std::ops::Range<usize> { fn zap(&self) {} }
+				impl Zap for bool { fn zap(&self) {} }
+				pub fn run(n: usize) { (${value}).zap(); }`,
 		};
-		const [call] = targets(await analyze(files), RUN, "size");
-		expect(call).toMatch(/^(?:::size|src\/lib\.rs::(?:Range|Len)\.size.*)$/u);
+		const calls = targets(await analyze(files), RUN, "zap");
+		expect(calls).toEqual([`src/lib.rs::${name}.zap`]);
 	});
 });

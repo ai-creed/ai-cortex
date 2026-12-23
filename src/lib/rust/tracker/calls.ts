@@ -53,6 +53,7 @@ import {
 	fnParts,
 	FREE,
 	isInteger,
+	isRange,
 	join,
 	NEVER,
 	oneOf,
@@ -576,12 +577,9 @@ function outsideResult(
 		SLICES.has(receiver.name) &&
 		(name === "get" || name === "get_mut")
 	) {
-		const isRange =
-			index?.type === "range_expression" ||
-			(type.k === "std" && type.name === "Range");
 		if (index?.type === "integer_literal" || isInteger(type))
 			return std("Option", behind(argOf(receiver)));
-		return isRange
+		return isRange(type)
 			? std("Option", behind(std("slice", argOf(receiver))))
 			: UNKNOWN;
 	}

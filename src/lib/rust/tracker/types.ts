@@ -22,6 +22,10 @@ export const STR: Ty = { k: "ref", mut: false, to: std("str") };
 const CONTAINERS = words("Option Vec VecDeque array HashSet BTreeSet");
 export const SLICES = words("Vec array slice");
 const INTEGERS = words("u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize");
+const COUNTING = words("Range RangeInclusive RangeFrom"); // the ranges that a loop can go through
+const RANGES = words(
+	"Range RangeInclusive RangeFrom RangeTo RangeToInclusive RangeFull",
+);
 
 const CLOSURE = "closure@";
 
@@ -117,7 +121,7 @@ export function fill(written: Ty, value: Ty): Ty {
 /** What a `for` loop over `t` gives. */
 export function itemOf(t: Ty): Ty {
 	if (t.k === "std") {
-		if (CONTAINERS.has(t.name) || t.name === "Iterator" || t.name === "Range")
+		if (CONTAINERS.has(t.name) || t.name === "Iterator" || COUNTING.has(t.name))
 			return argOf(t);
 		if (t.name === "HashMap" || t.name === "BTreeMap")
 			return behind(std("tuple", behind(argOf(t)), behind(argOf(t, 1))));
@@ -150,3 +154,18 @@ export const isInteger = (t: Ty): boolean => {
 	const base = peel(t);
 	return base.k === "std" && INTEGERS.has(base.name);
 };
+
+/** The type of `start..end`, or of `start..=end`, where one or both may be missing. */
+export function rangeOf(
+	start: Ty | undefined,
+	end: Ty | undefined,
+	inclusive: boolean,
+): Ty {
+	const ends = [start, end].filter((t) => t !== undefined).map(settled);
+	if (ends.length === 0) return std("RangeFull");
+	const side = ends.length === 2 ? "" : start ? "From" : "To";
+	const known = ends.find((t) => t.k !== "unknown") ?? UNKNOWN;
+	return std(`Range${side}${inclusive ? "Inclusive" : ""}`, known);
+}
+
+export const isRange = (t: Ty): boolean => t.k === "std" && RANGES.has(t.name);

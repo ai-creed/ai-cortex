@@ -213,6 +213,115 @@ pub fn t(c: bool) { ${body} }`;
 	});
 });
 
+const RANGES = [
+	["n..n", "Range"],
+	["n..<S as One>::C", "Range"],
+	["n..=n", "RangeInclusive"],
+	["n..=<S as One>::C", "RangeInclusive"],
+	["..n", "RangeTo"],
+	["..<S as One>::C", "RangeTo"],
+	["..=n", "RangeToInclusive"],
+	["..=n + 1", "RangeToInclusive"],
+	["..=<S as One>::C", "RangeToInclusive"],
+	["n..", "RangeFrom"],
+	["..", "RangeFull"],
+];
+const ONE =
+	"pub trait One { const C: usize; } impl One for S { const C: usize = 1; }";
+const implFor = (type: string): string =>
+	`impl ByValue for ${type} { fn hit(self) {} }`;
+
+describe("the type of a range", () => {
+	const types = [...new Set(RANGES.map(([, type]) => type))];
+	const implForAll = (type: string): string =>
+		type === "RangeFull"
+			? implFor("std::ops::RangeFull")
+			: `impl<T> ByValue for std::ops::${type}<T> { fn hit(self) {} }`;
+
+	it.each(
+		RANGES.flatMap(([value, type]) => [
+			[`(${value}).hit();`, type],
+			[`let r = ${value}; r.hit();`, type],
+			[`ByValue::hit(${value});`, type],
+		]),
+	)("is that of its ends: %s", async (body, type) => {
+		const source = `${ONE} ${types.map(implForAll).join(" ")} ${implFor("()")}
+pub fn t(n: usize) { ${body} }`;
+		expect(await hits(source)).toEqual([`src/lib.rs::${type}.hit`]);
+	});
+
+	it.each(RANGES)("is no other one: %s", async (value, type) => {
+		const others = types.filter((other) => other !== type).map(implForAll);
+		const source = `${ONE} ${others.join(" ")} ${implFor("()")} ${implFor("bool")}
+pub fn t(n: usize) { let r = ${value}; r.hit(); }`;
+		expect(await hits(source)).toEqual([ANY]);
+	});
+
+	it.each([
+		["one type", "ops::Range<usize>", "n..n", "src/lib.rs::Range.hit"],
+		["another type", "ops::Range<u8>", "n..n", ANY],
+		["a type that is open", "ops::Range<usize>", "0..1", "::hit"],
+		["a type that is not known", "ops::RangeTo<usize>", "..=n + 1", ANY],
+		["the other range of std", "range::Range<usize>", "n..n", "::hit"],
+	])("counts its ends: %s", async (_name, type, value, expected) => {
+		const source = `${implFor(`std::${type}`)} pub fn t(n: usize) { (${value}).hit(); }`;
+		expect(await hits(source)).toEqual([expected]);
+	});
+
+	it.each(RANGES.filter(([, type]) => type !== "RangeFull"))(
+		"picks a part of a slice: %s",
+		async (value) => {
+			const source = `${ONE} impl S { pub fn hit(&self) {} }
+pub fn t(n: usize, s: &[S]) { s[${value}][0].hit(); s.get(${value}).unwrap()[0].hit(); }`;
+			expect(await hits(source)).toEqual(Array(2).fill("src/lib.rs::S.hit"));
+		},
+	);
+
+	it.each([
+		["n..n", "src/lib.rs::S.hit"],
+		["n..=n", "src/lib.rs::S.hit"],
+		["n..", "src/lib.rs::S.hit"],
+	])("gives numbers in a loop: %s", async (value, expected) => {
+		const source = `impl S { pub fn hit(&self) {} }
+pub fn t(n: usize, s: &[S]) { for i in ${value} { s[i].hit(); } }`;
+		expect(await hits(source)).toEqual([expected]);
+	});
+
+	it("is none in an assignment to parts of a tuple", async () => {
+		const source = `${types.map(implForAll).join(" ")} ${implFor("()")}
+pub fn t(n: usize) { let a; ({ (.., a) = (n, n) }).hit(); }`;
+		expect(await hits(source)).toEqual(["src/lib.rs::tuple.hit"]);
+	});
+});
+
+describe("the type of a raw borrow", () => {
+	it.each([
+		["const", "ByValue::hit(&raw const n);"],
+		["mut", "ByValue::hit(&raw mut n);"],
+		["in a variable", "let p = &raw const n; ByValue::hit(p);"],
+		["of a field", "ByValue::hit(&raw const w.0);"],
+	])("is a pointer: %s", async (_name, body) => {
+		const kind = body.includes("mut") ? "mut" : "const";
+		const impls = [`*${kind} usize`, "&usize", "&mut usize", "usize", "()"];
+		const source = `${impls.map(implFor).join(" ")}
+pub fn t(mut n: usize, w: W<usize, u8>) { ${body} }`;
+		expect(await hits(source)).toEqual(["src/lib.rs::pointer.hit"]);
+	});
+
+	it("does not reach the methods of what it points to", async () => {
+		const source = `impl S { pub fn hit(&self) {} }
+pub fn t(s: S) { (&raw const s).hit(); (&s).hit(); unsafe { (*&raw const s).hit() }; }`;
+		const own = "src/lib.rs::S.hit";
+		expect(await hits(source)).toEqual([ANY, own, own]);
+	});
+
+	it("is a borrow of a variable that is named raw", async () => {
+		const source =
+			"impl S { pub fn hit(&self) {} } pub fn t(raw: S) { (&raw).hit(); }";
+		expect(await hits(source)).toEqual(["src/lib.rs::S.hit"]);
+	});
+});
+
 describe("a value of which only a trait is known", () => {
 	it.each([
 		["two async blocks", "(async { 1u8 }, async { 1u8 }).hit();"],

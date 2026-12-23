@@ -39,6 +39,7 @@ import {
 	fnParts,
 	FREE,
 	isInteger,
+	isRange,
 	itemOf,
 	join,
 	mergeAll,
@@ -46,6 +47,7 @@ import {
 	NEVER,
 	oneOf,
 	peel,
+	rangeOf,
 	resultOfTry,
 	settled,
 	SLICES,
@@ -146,10 +148,13 @@ function combine(
 		case "unary_expression": {
 			const operator = node.child(0)!;
 			if (operator.type === "*") return dereferenced(walk, value);
-			if (operator.type === "-") return replaced(walk, operator, [value]);
+			if (operator.type === "-")
+				return replaced(walk, operator, undefined, value);
 			return value.k === "std" && value.name === "bool" ? value : UNKNOWN;
 		}
 		case "reference_expression":
+			if (node.children.some((c) => c?.type === "raw"))
+				return std("pointer", value);
 			if (value.k === "maybeRef") return value;
 			return {
 				k: "ref",
@@ -166,7 +171,7 @@ function combine(
 			const type = settled(expression(walk, right, frame, context));
 			const operator = node.childForFieldName("operator");
 			if (operator && replacedAt(walk.file.source, operator))
-				return replaced(walk, operator, [value, type]);
+				return replaced(walk, operator, value, type);
 			return COMPARISONS.has(operator?.type ?? "") ? BOOL : UNKNOWN;
 		}
 		default:
@@ -174,20 +179,22 @@ function combine(
 	}
 }
 
-const rangeOf = (ends: Ty[]): Ty =>
-	std("Range", ends.find((t) => t.k !== "unknown") ?? UNKNOWN);
+const isInclusive = (walk: Walk, operator: Node | null): boolean =>
+	walk.file.source.startsWith("..=", operator?.startIndex);
 
-/** The type of what `parseRust` wrote an operator into, between `ends`. */
-function replaced(walk: Walk, operator: Node, ends: Ty[]): Ty {
+/** The type of what `parseRust` wrote an operator into, between `start` and `end`. */
+function replaced(
+	walk: Walk,
+	operator: Node,
+	start: Ty | undefined,
+	end: Ty,
+): Ty {
 	const what = replacedAt(walk.file.source, operator);
-	if (what === "range") return rangeOf(ends);
+	if (what === "range") return rangeOf(start, end, isInclusive(walk, operator));
 	return what === "jump" ? NEVER : UNKNOWN;
 }
 
 function indexed(value: Ty, index: Node | undefined, type: Ty): Ty {
-	const isRange =
-		index?.type === "range_expression" ||
-		(type.k === "std" && type.name === "Range");
 	const isPosition = index?.type === "integer_literal" || isInteger(type);
 	let base = peel(value);
 	while (base.k === "std" && ["Box", "Rc", "Arc"].includes(base.name))
@@ -195,11 +202,11 @@ function indexed(value: Ty, index: Node | undefined, type: Ty): Ty {
 	if (base.k !== "std") return UNKNOWN;
 	if (SLICES.has(base.name)) {
 		if (isPosition) return argOf(base);
-		return isRange ? std("slice", argOf(base)) : UNKNOWN;
+		return isRange(type) ? std("slice", argOf(base)) : UNKNOWN;
 	}
 	if (base.name === "VecDeque") return isPosition ? argOf(base) : UNKNOWN;
 	if (base.name === "str" || base.name === "String")
-		return isRange ? std("str") : UNKNOWN;
+		return isRange(type) ? std("str") : UNKNOWN;
 	return base.name === "HashMap" || base.name === "BTreeMap"
 		? argOf(base, 1)
 		: UNKNOWN;
@@ -416,17 +423,24 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 		}
 		case "closure_expression":
 			return closure(walk, node, [], frame, context);
-		case "range_expression":
-			return rangeOf(each(childrenOf(node)).map(settled));
+		case "range_expression": {
+			const ends = each(childrenOf(node));
+			const isOpen = node.firstChild?.isNamed === false;
+			const operator = node.children.find((c) => c?.isNamed === false) ?? null;
+			const [start, end] = isOpen ? [undefined, ends[0]] : ends;
+			return rangeOf(start, end, isInclusive(walk, operator));
+		}
 		case "return_expression":
 		case "break_expression":
 		case "continue_expression":
 			each(childrenOf(node).filter((c) => c.type !== "label"));
 			return NEVER;
 		case "assignment_expression":
-		case "compound_assignment_expr":
-			each(childrenOf(node));
-			return UNIT;
+		case "compound_assignment_expr": {
+			const [, value] = each(childrenOf(node));
+			// The grammar knows no `..=end` and reads `.. = end`, which Rust does not have.
+			return isInclusive(walk, node) ? rangeOf(undefined, value, true) : UNIT;
+		}
 		case "let_condition":
 		case "let_chain":
 			condition(walk, node, frame, context);
