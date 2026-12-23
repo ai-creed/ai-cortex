@@ -1,7 +1,13 @@
 import fs from "node:fs";
 import Database from "better-sqlite3";
 import { rustFromDb, rustInMemory } from "./blast-rust.js";
-import { countHits, splitKey, tiersOf } from "./blast-tiers.js";
+import {
+	countHits,
+	isRust,
+	rowRange,
+	splitKey,
+	tiersOf,
+} from "./blast-tiers.js";
 import {
 	type Unproved,
 	dbUnproved,
@@ -46,9 +52,6 @@ export type BlastTier = {
 	label: string;
 	hits: BlastHit[];
 };
-
-const isRustTarget = ({ file }: { file: string }): boolean =>
-	file.endsWith(".rs");
 
 function keyWalkInMemory(
 	targetKey: string,
@@ -114,7 +117,7 @@ export function queryBlastRadius(
 ): BlastRadiusResult {
 	const maxHops = options?.maxHops ?? 5;
 	const targetKey = `${target.file}::${target.qualifiedName}`;
-	const rust = isRustTarget(target)
+	const rust = isRust(target.file)
 		? rustInMemory(targetKey, calls, functions, maxHops, extra)
 		: undefined;
 
@@ -165,14 +168,7 @@ function functionRanges(db: Database.Database) {
 					end_col: number | null;
 			  }
 			| undefined;
-		if (!r || r.col === null || r.end_line === null || r.end_col === null)
-			return undefined;
-		return {
-			line: r.line,
-			column: r.col,
-			endLine: r.end_line,
-			endColumn: r.end_col,
-		};
+		return r && rowRange(r.line, r.col, r.end_line, r.end_col);
 	};
 }
 
@@ -231,13 +227,10 @@ function keyWalkFromDb(
 					site_end_col: number;
 			  }
 			| undefined;
-		if (!row) return undefined;
-		return {
-			line: row.site_line,
-			column: row.site_col,
-			endLine: row.site_end_line,
-			endColumn: row.site_end_col,
-		};
+		return (
+			row &&
+			rowRange(row.site_line, row.site_col, row.site_end_line, row.site_end_col)
+		);
 	};
 
 	const hits: BlastHit[] = [];
@@ -289,7 +282,7 @@ export function queryBlastRadiusDb(
 			.prepare("SELECT value FROM meta WHERE key = 'worktreePath'")
 			.get() as { value: string } | undefined;
 
-		const rust = isRustTarget(target)
+		const rust = isRust(target.file)
 			? rustFromDb(db, targetKey, maxHops)
 			: undefined;
 

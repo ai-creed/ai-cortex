@@ -1,12 +1,15 @@
 // The call sites that could reach a target and that no list of callers shows.
-import fs from "node:fs";
-import path from "node:path";
 import type Database from "better-sqlite3";
 import type { BlastExtra } from "./blast-radius.js";
-import { splitKey } from "./blast-tiers.js";
+import {
+	type NameRow,
+	calledName,
+	callSiteText,
+	reader,
+} from "./blast-text.js";
+import { grouped, isRust, rowRange, splitKey } from "./blast-tiers.js";
 import type { LinkedCall } from "./blast-walk.js";
 import type { CallEdge, Range } from "./models.js";
-import { lexRust } from "./rust/lexer.js";
 
 export type UnprovedReason =
 	| "unknown target"
@@ -32,7 +35,6 @@ type ModuleRow = {
 	traitDispatch: boolean;
 	site?: Range;
 };
-type NameRow = { name: string; range: Range };
 type ValueRow = NameRow & { file: string; from?: string };
 
 /** What the search reads of an index, from memory or from the database. */
@@ -42,7 +44,8 @@ export type UnprovedSource = {
 	valuesTo(toKey: string): ValueRow[];
 	ambiguousValues(name: string): ValueRow[];
 	traitMethodsOf(key: string): string[];
-	isMethod(key: string): boolean;
+	/** Whether the key has definitions and none of them is a method. */
+	isNoMethod(key: string): boolean;
 	importersOf(file: string): ReadonlySet<string>;
 	callRefs(file: string, fromLine: number, toLine: number): NameRow[];
 };
@@ -55,127 +58,10 @@ type Site = {
 };
 
 const MOST_ENTRIES = 20;
-const MOST_TEXT = 160;
-
-const isRust = (file: string): boolean => file.endsWith(".rs");
 
 /** The last name of a qualified name or of a written callee. */
 const shortName = (name: string): string =>
 	name.slice(Math.max(name.lastIndexOf("."), name.lastIndexOf(":")) + 1);
-
-function lineStarts(source: string): number[] {
-	const starts = [0];
-	for (let i = source.indexOf("\n"); i >= 0; i = source.indexOf("\n", i + 1))
-		starts.push(i + 1);
-	return starts;
-}
-
-/** The line of `site` that holds the called name, or undefined when `source` no longer has `name` at `nameRange`. */
-export function callSiteText(
-	source: string,
-	site: Range,
-	nameRange: Range,
-	name: string,
-): string | undefined {
-	if (nameRange.line < site.line || nameRange.line > site.endLine)
-		return undefined;
-	let start = 0;
-	for (let line = 1; line < nameRange.line && start >= 0; line++)
-		start = source.indexOf("\n", start) + 1 || -1;
-	if (start < 0) return undefined;
-	const end = source.indexOf("\n", start);
-	const line = source.slice(start, end < 0 ? source.length : end);
-	const found = line.slice(nameRange.column - 1, nameRange.endColumn);
-	if (found !== name && found !== `r#${name}`) return undefined;
-	const text = line.trim().slice(0, MOST_TEXT);
-	// A cut between the two units of a character would leave half of it.
-	return /[\uD800-\uDBFF]$/u.test(text) ? text.slice(0, -1) : text;
-}
-
-const C_LIKE =
-	/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|[()<>]|[^\s()<>"'`/]+|\//gu;
-const PYTHON =
-	/#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[()<>]|[^\s()<>"'#]+/gu;
-
-/** The brackets of the code behind a name, and whatever else stands between them. */
-function tokensOf(file: string, code: string) {
-	if (isRust(file)) return lexRust(code);
-	const pattern = file.endsWith(".py") ? PYTHON : C_LIKE;
-	return [...code.matchAll(pattern)]
-		.filter(([text]) => !/^(?:\/[/*]|#)/u.test(text))
-		.map((m) => ({ text: m[0], end: m.index + m[0].length }));
-}
-
-/** Whether `code`, which follows a name, is the argument list of a call of that name and nothing else. */
-function isArgumentList(file: string, code: string): boolean {
-	const tokens = tokensOf(file, code);
-	let i = tokens[0]?.text === "::" ? 1 : 0;
-	const pass = (open: string, close: string): boolean => {
-		for (let depth = 0; i < tokens.length; i++) {
-			if (tokens[i].text === open) depth++;
-			else if (tokens[i].text === close && --depth === 0) return true;
-		}
-		return false;
-	};
-	if (tokens[i]?.text === "<") {
-		if (!pass("<", ">")) return false;
-		i++;
-	}
-	return (
-		tokens[i]?.text === "(" && pass("(", ")") && tokens[i].end === code.length
-	);
-}
-
-/** The name that a call calls: the one whose arguments close the call, else the last one of the stored name. */
-function calledName(
-	file: string,
-	source: string,
-	site: Range,
-	refs: NameRow[],
-	name: string,
-): NameRow | undefined {
-	const starts = lineStarts(source);
-	const offset = (line: number, column: number): number =>
-		(starts[line - 1] ?? source.length) + column;
-	const before = (a: Range, b: Range): boolean =>
-		a.line < b.line || (a.line === b.line && a.column <= b.column);
-	const inside = refs.filter(
-		({ range }) =>
-			before(site, range) &&
-			(range.endLine < site.endLine ||
-				(range.endLine === site.endLine && range.endColumn <= site.endColumn)),
-	);
-	const end = offset(site.endLine, site.endColumn);
-	const last = [...inside].reverse();
-	return (
-		last.find(({ range }) => {
-			const after = offset(range.endLine, range.endColumn);
-			return isArgumentList(file, source.slice(after, end));
-		}) ?? last.find((ref) => ref.name === name)
-	);
-}
-
-/** Reads files of the worktree only, each once. */
-function reader(worktreePath: string | undefined) {
-	const read = new Map<string, string | undefined>();
-	return (file: string): string | undefined => {
-		if (!read.has(file)) {
-			let source: string | undefined;
-			try {
-				if (worktreePath) {
-					const root = fs.realpathSync(worktreePath);
-					const real = fs.realpathSync(path.join(root, file));
-					if (real.startsWith(root + path.sep))
-						source = fs.readFileSync(real, "utf8");
-				}
-			} catch {
-				source = undefined;
-			}
-			read.set(file, source);
-		}
-		return read.get(file);
-	};
-}
 
 function textOf(
 	{ entry, name, range }: Site,
@@ -227,9 +113,9 @@ function sitesOf(
 		sites.push({ entry, name: shortName(name), range });
 	};
 	// `x.name()` cannot call a Rust function that is no method.
-	let method: boolean | undefined;
+	let noMethod: boolean | undefined;
 	const canCall = (kind: CallEdge["kind"]): boolean =>
-		!rust || kind !== "method" || (method ??= source.isMethod(key));
+		!rust || kind !== "method" || !(noMethod ??= source.isNoMethod(key));
 
 	for (const name of new Set([target.qualifiedName, short])) {
 		for (const call of source.callsTo(`::${name}`)) {
@@ -311,23 +197,6 @@ export function unprovedCallers(
 	};
 }
 
-function grouped<T>(rows: readonly T[], keyOf: (row: T) => string | undefined) {
-	let groups: Map<string, T[]> | undefined;
-	return (key: string): T[] => {
-		if (!groups) {
-			groups = new Map();
-			for (const row of rows) {
-				const own = keyOf(row);
-				if (own === undefined) continue;
-				const group = groups.get(own);
-				if (group) group.push(row);
-				else groups.set(own, [row]);
-			}
-		}
-		return groups.get(key) ?? [];
-	};
-}
-
 /** Without `extra` only the calls are known, and none of them can be ruled out by the kind of the target. */
 export function memoryUnproved(
 	calls: CallEdge[],
@@ -366,11 +235,12 @@ export function memoryUnproved(
 				),
 			),
 		],
-		isMethod: (key) =>
-			!extra ||
-			extra.symbols.some(
-				(s) => s.kind === "method" && `${s.file}::${s.qualifiedName}` === key,
-			),
+		isNoMethod: (key) => {
+			const own = (extra?.symbols ?? []).filter(
+				(s) => `${s.file}::${s.qualifiedName}` === key,
+			);
+			return own.length > 0 && own.every((s) => s.kind !== "method");
+		},
 		importersOf: (file) =>
 			new Set(
 				(extra?.imports ?? []).flatMap((e) => (e.to === file ? [e.from] : [])),
@@ -393,14 +263,7 @@ type SiteColumns = {
 };
 
 const siteOf = (r: SiteColumns): Range | undefined =>
-	r.site_line === null
-		? undefined
-		: {
-				line: r.site_line,
-				column: r.site_col,
-				endLine: r.site_end_line,
-				endColumn: r.site_end_col,
-			};
+	rowRange(r.site_line, r.site_col, r.site_end_line, r.site_end_col);
 
 type RefColumns = {
 	file: string;
@@ -415,12 +278,7 @@ type RefColumns = {
 const valueOf = (r: RefColumns): ValueRow => ({
 	file: r.file,
 	name: r.name,
-	range: {
-		line: r.line,
-		column: r.col,
-		endLine: r.end_line,
-		endColumn: r.end_col,
-	},
+	range: rowRange(r.line, r.col, r.end_line, r.end_col)!,
 	from: r.from_key ?? undefined,
 });
 
@@ -443,8 +301,8 @@ export function dbUnproved(db: Database.Database): UnprovedSource {
 	const traits = db.prepare(
 		"SELECT DISTINCT trait_method_key AS k FROM trait_impls WHERE method_key = ? AND trait_method_key IS NOT NULL",
 	);
-	const method = db.prepare(
-		"SELECT 1 FROM symbols WHERE key = ? AND kind = 'method' LIMIT 1",
+	const kinds = db.prepare(
+		"SELECT COUNT(*) AS n, SUM(kind = 'method') AS methods FROM symbols WHERE key = ?",
 	);
 	const importers = db.prepare(
 		"SELECT from_path AS f FROM imports WHERE to_path = ?",
@@ -481,7 +339,10 @@ export function dbUnproved(db: Database.Database): UnprovedSource {
 			(ambiguous.all(name) as RefColumns[]).map(valueOf),
 		traitMethodsOf: (key) =>
 			(traits.all(key) as Array<{ k: string }>).map((r) => r.k),
-		isMethod: (key) => method.get(key) !== undefined,
+		isNoMethod: (key) => {
+			const { n, methods } = kinds.get(key) as { n: number; methods: number };
+			return n > 0 && !methods;
+		},
 		importersOf: (file) =>
 			new Set((importers.all(file) as Array<{ f: string }>).map((r) => r.f)),
 		callRefs: (file, fromLine, toLine) =>

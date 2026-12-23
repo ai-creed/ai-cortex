@@ -374,3 +374,18 @@ it("takes the key walk for a target that is not in a .rs file", () => {
 		expect("callersViaTrait" in r).toBe(false);
 	}
 });
+
+it("lists the shared names of a caller that only reaches the target through a trait", () => {
+	const shared = linked("s", "v", { toDef: 0 });
+	const calls = source([linked("v", "trait", { traitDispatch: true }), shared]);
+	const walk = walkRustCallers(
+		key("t"),
+		{
+			...calls,
+			traitImplsOf: (of) => (of === key("t") ? [impl("t", "trait")] : []),
+		},
+		3,
+	);
+	expect(walk.viaTrait.map((r) => r.key)).toEqual([key("v")]);
+	expect(walk.sharedName).toEqual([shared]);
+});

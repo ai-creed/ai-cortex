@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import { calledName, callSiteText } from "../../../src/lib/blast-text.js";
+
+const range = (
+	line: number,
+	column: number,
+	endColumn: number,
+	endLine = line,
+) => ({ line, column, endLine, endColumn });
+
+describe("callSiteText", () => {
+	const source = "fn f() {\r\n\t  x.items()\r\n\t\t.save();\r\n}\r\n";
+	const site = range(2, 4, 9, 3);
+
+	it("takes the line that holds the name, without the CR", () =>
+		expect(callSiteText(source, site, range(3, 4, 7), "save")).toBe(
+			".save();",
+		));
+
+	it("gives nothing when the name is not at its place", () => {
+		expect(callSiteText(source, site, range(3, 4, 7), "load")).toBeUndefined();
+		expect(callSiteText(source, site, range(9, 1, 4), "save")).toBeUndefined();
+	});
+
+	it("takes a raw name for the plain one", () =>
+		expect(
+			callSiteText("\tr#try();\n", range(1, 2, 9), range(1, 2, 6), "try"),
+		).toBe("r#try();"));
+
+	it("counts columns in UTF-16 units", () =>
+		expect(
+			callSiteText('f("𝒳", g());\n', range(1, 1, 12), range(1, 9, 9), "g"),
+		).toBe('f("𝒳", g());'));
+
+	it("does not cut a character in two", () => {
+		const line = `f("${"a".repeat(156)}𝒳");`;
+		expect(
+			callSiteText(line, range(1, 1, line.length), range(1, 1, 1), "f"),
+		).toBe(line.slice(0, 159));
+	});
+});
+
+/** The refs of these names, found in `source` in order. */
+function refsOf(source: string, names: string[]) {
+	let at = 0;
+	return names.map((name) => {
+		at = source.indexOf(name, at);
+		const before = source.slice(0, at).split("\n");
+		const column = before.at(-1)!.length + 1;
+		at += name.length;
+		return {
+			name,
+			range: range(before.length, column, column + name.length - 1),
+		};
+	});
+}
+
+describe("calledName", () => {
+	const whole = (source: string) => {
+		const lines = source.split("\n");
+		return range(1, 1, lines.at(-1)!.length, lines.length);
+	};
+	const found = (
+		file: string,
+		source: string,
+		names: string[],
+		stored: string,
+	) =>
+		calledName(file, source, whole(source), refsOf(source, names), stored)
+			?.range.line;
+
+	it.each([
+		["Python", "a.py", "p(  # (\n)"],
+		["Python text", "a.py", "p(\n'(',\n)"],
+		["TypeScript", "a.ts", "p( // (\n)"],
+		["TypeScript text", "a.ts", "p(\n')(',\n)"],
+		["Rust", "a.rs", "p( /* ( */\n)"],
+	])("reads the arguments as %s does", (_, file, source) =>
+		expect(found(file, source, ["p"], "parse")).toBe(1),
+	);
+
+	it.each([
+		["generic arguments", "a.rs", "p::<fn(u8) -> u8>(\n1)"],
+		["an optional call", "a.ts", "p?.(\n1)"],
+		["a comment", "a.ts", "p /* x */ (\n1)"],
+	])("passes %s to the name", (_, file, source) =>
+		expect(found(file, source, ["p"], "parse")).toBe(1),
+	);
+
+	it("takes no name that other code parts from the arguments", () =>
+		expect(found("a.rs", "(pick(a))\n(1)", ["pick"], "parse")).toBeUndefined());
+
+	it("takes no name from before the site", () => {
+		const source = 'save(); x["save"](1)';
+		const site = range(1, 9, source.length);
+		expect(
+			calledName("a.ts", source, site, refsOf(source, ["save"]), "save"),
+		).toBeUndefined();
+	});
+
+	it("falls back to the name inside the fewest brackets", () =>
+		expect(
+			found("a.ts", 'x["save"].save.call(\nsave(1))', ["save", "save"], "save"),
+		).toBe(1));
+});

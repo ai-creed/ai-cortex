@@ -1,7 +1,13 @@
 // What `blast_radius` needs for a Rust target: the walk over definitions, in memory or from the database.
 import type Database from "better-sqlite3";
 import type { BlastExtra, BlastRadiusResult } from "./blast-radius.js";
-import { countHits, splitKey, tiersOf } from "./blast-tiers.js";
+import {
+	countHits,
+	grouped,
+	rowRange,
+	splitKey,
+	tiersOf,
+} from "./blast-tiers.js";
 import {
 	type EdgeSource,
 	type LinkedCall,
@@ -44,18 +50,6 @@ function hitOf(reached: Reached, exported: boolean): BlastHit {
 	};
 }
 
-function grouped<T>(rows: readonly T[], keyOf: (row: T) => string | undefined) {
-	const groups = new Map<string, T[]>();
-	for (const row of rows) {
-		const key = keyOf(row);
-		if (key === undefined) continue;
-		const group = groups.get(key);
-		if (group) group.push(row);
-		else groups.set(key, [row]);
-	}
-	return groups;
-}
-
 function memorySource(
 	calls: CallEdge[],
 	traitImpls: TraitImplRow[],
@@ -64,7 +58,7 @@ function memorySource(
 	const implsByMethod = grouped(traitImpls, (t) => t.methodKey);
 	return {
 		callsTo: (key) =>
-			(callsByCallee.get(key) ?? []).map((c) => ({
+			callsByCallee(key).map((c) => ({
 				from: c.from,
 				fromDef: c.fromDef,
 				to: c.to,
@@ -72,7 +66,7 @@ function memorySource(
 				traitDispatch: c.traitDispatch === true,
 				site: c.site,
 			})),
-		traitImplsOf: (key) => implsByMethod.get(key) ?? [],
+		traitImplsOf: implsByMethod,
 	};
 }
 
@@ -80,7 +74,7 @@ function memorySource(
 function memoryDefinitions(symbols: SymbolNode[]) {
 	const byKey = grouped(symbols, (s) => `${s.file}::${s.qualifiedName}`);
 	return ({ key, def }: Reached): SymbolNode | undefined =>
-		[...(byKey.get(key) ?? [])].sort(
+		[...byKey(key)].sort(
 			(a, b) =>
 				a.nameRange.line - b.nameRange.line ||
 				a.nameRange.column - b.nameRange.column,
@@ -151,15 +145,12 @@ function sqlSource(db: Database.Database): EdgeSource {
 					to: r.to_key,
 					toDef: r.to_def ?? undefined,
 					traitDispatch: r.trait_dispatch === 1,
-					site:
-						r.site_line === null
-							? undefined
-							: {
-									line: r.site_line,
-									column: r.site_col,
-									endLine: r.site_end_line,
-									endColumn: r.site_end_col,
-								},
+					site: rowRange(
+						r.site_line,
+						r.site_col,
+						r.site_end_line,
+						r.site_end_col,
+					),
 				}),
 			),
 		traitImplsOf: (key) =>
@@ -204,12 +195,12 @@ export function rustFromDb(
 			| undefined;
 		const hit = hitOf(reached, (symbol?.exported ?? fn.e) === 1);
 		if (symbol)
-			hit.range = {
-				line: symbol.line,
-				column: symbol.col,
-				endLine: symbol.end_line,
-				endColumn: symbol.end_col,
-			};
+			hit.range = rowRange(
+				symbol.line,
+				symbol.col,
+				symbol.end_line,
+				symbol.end_col,
+			);
 		if (reached.site) hit.callSite = reached.site;
 		return hit;
 	};

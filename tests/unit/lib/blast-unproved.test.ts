@@ -1,11 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import {
 	queryBlastRadius,
 	queryBlastRadiusDb,
 } from "../../../src/lib/blast-radius.js";
-import { callSiteText } from "../../../src/lib/blast-unproved.js";
 import { getCacheDbFilePath } from "../../../src/lib/cache-store.js";
 import { indexRepo } from "../../../src/lib/indexer.js";
 import { initRepo, makeTempRoot } from "../../helpers/git-repos.js";
@@ -44,45 +43,6 @@ async function indexed(files: Record<string, string>) {
 		);
 	return { dir, cache, blast, inMemory };
 }
-
-const range = (
-	line: number,
-	column: number,
-	endColumn: number,
-	endLine = line,
-) => ({ line, column, endLine, endColumn });
-
-describe("callSiteText", () => {
-	const source = "fn f() {\r\n\t  x.items()\r\n\t\t.save();\r\n}\r\n";
-	const site = range(2, 4, 9, 3);
-
-	it("takes the line that holds the name, without the CR", () =>
-		expect(callSiteText(source, site, range(3, 4, 7), "save")).toBe(
-			".save();",
-		));
-
-	it("gives nothing when the name is not at its place", () => {
-		expect(callSiteText(source, site, range(3, 4, 7), "load")).toBeUndefined();
-		expect(callSiteText(source, site, range(9, 1, 4), "save")).toBeUndefined();
-	});
-
-	it("takes a raw name for the plain one", () =>
-		expect(
-			callSiteText("\tr#try();\n", range(1, 2, 9), range(1, 2, 6), "try"),
-		).toBe("r#try();"));
-
-	it("counts columns in UTF-16 units", () =>
-		expect(
-			callSiteText('f("𝒳", g());\n', range(1, 1, 12), range(1, 9, 9), "g"),
-		).toBe('f("𝒳", g());'));
-
-	it("does not cut a character in two", () => {
-		const line = `f("${"a".repeat(156)}𝒳");`;
-		expect(
-			callSiteText(line, range(1, 1, line.length), range(1, 1, 1), "f"),
-		).toBe(line.slice(0, 159));
-	});
-});
 
 const TARGET = "pub fn target() {}\n";
 const USES = "pub mod t;\npub mod z;\npub mod a;\n";
@@ -331,3 +291,111 @@ it.each([
 		}
 	},
 );
+
+it("keeps the method calls of a target without a symbol", async () => {
+	const { blast, inMemory } = await indexed({
+		[LIB]:
+			"pub mod imp;\npub struct Store;\npub fn f<T>(x: T) {\n\tx.save();\n}\n",
+		"src/imp.rs": "impl crate::Store {\n\tpub fn save(&self) {}\n}\n",
+	});
+	for (const [name, file] of [
+		["Store.save", LIB],
+		["save", "src/imp.rs"],
+	])
+		for (const r of [blast(name, file), inMemory(name, file)])
+			expect([r.unprovedCallers!.total, r.confidence]).toEqual([1, "partial"]);
+});
+
+const AMBIGUOUS =
+	"pub mod a {\n\tpub struct S {\n\t\tpub x: u8,\n\t}\n}\npub mod b {\n\tpub struct S {\n\t\tpub x: u8,\n\t}\n}\nuse a::*;\nuse b::*;\n";
+
+it.each([
+	["an optional call", "x.save?.(", "x.save?.(\n\t\tx.save(1),\n\t);"],
+	[
+		"generic arguments with an arrow",
+		"x.save<(a: number) => void>(",
+		"x.save<(a: number) => void>(\n\t\tx.save(1),\n\t);",
+	],
+	[
+		"a regex with a bracket",
+		"x.save(/[(]/,",
+		"x.save(/[(]/,\n\t\tx.save(/\\)/),\n\t);",
+	],
+])(
+	"shows the line of the outer call of the same name: %s",
+	async (_, text, body) => {
+		const { blast } = await indexed({
+			[LIB]: TARGET,
+			"web/a.ts": `export function save() {}\nexport function f(x: any) {\n\t${body}\n}\n`,
+		});
+		const { entries } = blast("save", "web/a.ts").unprovedCallers!;
+		expect(entries.map((e) => e.text)).toEqual([text, expect.any(String)]);
+	},
+);
+
+it("shows the first line of a struct literal that has one of its name inside", async () => {
+	const { blast } = await indexed({
+		[LIB]: `${AMBIGUOUS}pub fn f() {\n\tlet _ = S {\n\t\tx: S { x: 0 }.x,\n\t};\n}\n`,
+	});
+	const { entries } = blast("a.S").unprovedCallers!;
+	expect(entries.map((e) => e.text)).toEqual([
+		"let _ = S {",
+		"x: S { x: 0 }.x,",
+	]);
+});
+
+it("finds the name of a very long call in one pass", async () => {
+	const line =
+		'\t\tui.label(format!("{}", 1), items[i].name.clone(), Some(i));\n';
+	const { blast } = await indexed({
+		[LIB]: `${METHOD}pub fn f<T>(p: T) {\n\tp.save(|| {\n${line.repeat(2000)}\t});\n}\n`,
+	});
+	const started = performance.now();
+	const { entries } = blast("S.save").unprovedCallers!;
+	expect(performance.now() - started).toBeLessThan(2000);
+	expect(entries.map((e) => e.text)).toEqual(["p.save(|| {"]);
+});
+
+it("gives no text for a name that grew since the index", async () => {
+	const { dir, blast } = await indexed({ [LIB]: MACRO });
+	fs.writeFileSync(
+		path.join(dir, LIB),
+		MACRO.replace("custom!(target()", "custom!(target2()"),
+	);
+	const [entry] = blast("target").unprovedCallers!.entries;
+	expect("text" in entry).toBe(false);
+});
+
+const STORAGE =
+	"pub trait Storage {\n\tfn sync(&self) {}\n}\npub struct Disk;\nimpl Storage for Disk {\n\tfn sync(&self) {}\n}\npub struct Mem;\nimpl Storage for Mem {}\nconst _: () = Mem.sync();\n";
+
+it("does not list a call of a default body under another implementation", async () => {
+	const { blast, inMemory } = await indexed({ [LIB]: STORAGE });
+	expect(blast("Storage.sync").tiers).toEqual([]);
+	for (const r of [blast("Disk.sync"), inMemory("Disk.sync")])
+		expect(r.unprovedCallers!.total).toBe(0);
+});
+
+it("does not list x.save() at module scope for a plain fn save", async () => {
+	const { cache, blast, inMemory } = await indexed({
+		[LIB]: `${SAVE}custom!(x.save());\n`,
+	});
+	expect(cache.moduleCalls!.map((c) => [c.to, c.kind])).toEqual([
+		["::save", "method"],
+	]);
+	for (const r of [blast("save"), inMemory("save")])
+		expect(r.unprovedCallers!.total).toBe(0);
+});
+
+it("lists a dynamic call of a shared trait method once", async () => {
+	const { cache, blast } = await indexed({
+		[LIB]:
+			"pub struct X;\n#[cfg(x)]\npub trait T {\n\tfn save(&self) {\n\t\tX.save()\n\t}\n}\n#[cfg(not(x))]\npub trait T {\n\tfn save(&self) {\n\t\tX.save()\n\t}\n}\nimpl T for X {\n\tfn save(&self) {}\n}\nstatic D: &dyn T = &X;\nconst _: () = T::save(D);\n",
+	});
+	expect(cache.moduleCalls!.map((c) => [c.toDef, c.traitDispatch])).toEqual([
+		[0, true],
+	]);
+	expect(blast("X.save").unprovedCallers!.entries.map((e) => e.reason)).toEqual(
+		["module scope"],
+	);
+});
