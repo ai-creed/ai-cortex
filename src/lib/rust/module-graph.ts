@@ -11,7 +11,7 @@ export type Resolution =
 	| { kind: "module"; file: string }
 	| { kind: "outside"; path: readonly string[] } // certainly not in the repo; the full path, such as std::fmt::Display
 	| { kind: "body"; items: Node[] } // an item of a function body
-	// `absent`: nothing is named so, unless a macro that may define anything does it.
+	// `absent`: certainly nothing is named so.
 	| { kind: "unknown"; mayBeOurs?: true; absent?: true };
 
 export const namesNothing = (found: Resolution): boolean =>

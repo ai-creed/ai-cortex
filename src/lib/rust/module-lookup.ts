@@ -184,7 +184,7 @@ export const isAbsent = (t: Target): boolean =>
 export const isLikelyAbsent = (t: Target): boolean =>
 	t.kind === "unknown" && t.absent !== undefined;
 
-export const isMadeByAny = (t: Target): boolean =>
+const isMadeByAny = (t: Target): boolean =>
 	t.kind === "unknown" && t.made === "any";
 
 const isNamedByMacro = (t: Target): boolean =>

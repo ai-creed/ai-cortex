@@ -393,6 +393,15 @@ describe("something of a body that cfg may leave out", () => {
 			"an import from a module that is not there",
 			`${A} mod gone; use gone::go;`,
 		],
+		[
+			"a glob in a macro of the repo",
+			`${A} macro_rules! one { ($i:item) => { $i } } one! { #[cfg(x)] use a::*; }`,
+		],
+		[
+			"a glob in a macro of a dependency",
+			`${A} util::cfg_if! { if #[cfg(x)] { use a::*; } }`,
+		],
+		["a macro that is not read", `${A} util::mk!();`],
 	];
 	const INNER: [string, string][] = [
 		["a variable", "#[cfg(z)] let go = 1; go();"],
