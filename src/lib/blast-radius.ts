@@ -168,6 +168,7 @@ export function queryBlastRadius(
 			qualifiedName: target.qualifiedName,
 			file: target.file,
 			exported,
+			...(own?.range ? { range: own.range } : {}),
 		},
 		totalAffected,
 		unresolvedEdges,

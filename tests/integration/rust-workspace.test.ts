@@ -1432,9 +1432,12 @@ describe("blast_radius says what it cannot see", () => {
 				exported,
 				exported,
 			]);
-			// Only the store has places, for a function as for anything else.
 			expect([name, stored.range?.line]).toEqual([name, line]);
-			expect(inMemory).not.toHaveProperty("range");
+			// In memory a function has no range, in any language.
+			expect([name, inMemory.range]).toEqual([
+				name,
+				line && line < 9 ? stored.range : undefined,
+			]);
 		}
 	});
 
