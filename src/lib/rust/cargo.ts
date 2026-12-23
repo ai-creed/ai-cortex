@@ -1,6 +1,6 @@
 import path from "node:path";
-import picomatch from "picomatch";
 import { parse } from "smol-toml";
+import { globMatcher } from "./glob.js";
 
 export type Crate = {
 	kind: "lib" | "bin" | "test" | "example" | "bench" | "build";
@@ -203,17 +203,13 @@ function workspaceMembers(repo: Repo, root: Workspace): Set<string> {
 		}
 	};
 	add(root.dir, false);
-	const patterns = texts(table(root.table.workspace).members)
+	const matchers = texts(table(root.table.workspace).members)
 		.map((pattern) => resolve(root.dir, pattern))
-		.filter((pattern) => pattern !== undefined);
-	const matchers = patterns.map((pattern) => {
-		// The root package resolves to "", which picomatch rejects.
-		const glob =
-			pattern === ""
-				? undefined
-				: picomatch(pattern, { dot: true, nobrace: true, noextglob: true });
-		return (dir: string): boolean => dir === pattern || glob?.(dir) === true;
-	});
+		.filter((pattern) => pattern !== undefined)
+		.map((pattern) => {
+			const matches = globMatcher(pattern);
+			return (dir: string): boolean => dir === pattern || matches(dir);
+		});
 	for (const dir of repo.parsed.keys()) {
 		if (matchers.some((matches) => matches(dir))) add(dir, false);
 	}

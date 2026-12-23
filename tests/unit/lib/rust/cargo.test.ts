@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readCrates, type Crate } from "../../../../src/lib/rust/cargo.js";
 import { versionFits } from "../../../../src/lib/rust/std-table.js";
+import { cpuTimer } from "../../../helpers/cpu-time.js";
 
 const pkg = (name: string, rest = ""): string =>
 	`[package]\nname = "${name}"\nversion = "0.1.0"\n${rest}`;
@@ -394,6 +395,77 @@ describe("workspace membership as Cargo decides it", () => {
 		expect(names(all, "crates/app/src/lib.rs")).toEqual(
 			inherits ? ["core_lib"] : [],
 		);
+	});
+
+	const isMember = (pattern: string, dir: string): boolean => {
+		const all = crates(
+			{
+				"Cargo.toml": root(`[workspace]\nmembers = ['${pattern}']`),
+				[`${dir}/Cargo.toml`]: app,
+				"core-lib/Cargo.toml": pkg("core-lib"),
+			},
+			[`${dir}/src/lib.rs`, "core-lib/src/lib.rs"],
+		);
+		return names(all, `${dir}/src/lib.rs`).length > 0;
+	};
+
+	it.each([
+		["crates/*", "crates/app", true],
+		["crates/*", "crates/.app", true],
+		["crates/*", "crates/a/b", false],
+		["*/app", "crates/app", true],
+		["crates/a*p", "crates/ap", true],
+		["crates/a*b*c", "crates/a-b-b-cc", true],
+		["crates/a*b*c", "crates/a-c-b", false],
+		["crates/a?p", "crates/app", true],
+		["crates/a?p", "crates/ap", false],
+		["crates/?", "crates/é", true],
+		["crates/?", "crates/𝒳", true],
+		["crates/[ab]pp", "crates/app", true],
+		["crates/[!ab]pp", "crates/app", false],
+		["crates/[!ab]pp", "crates/cpp", true],
+		["crates/v[0-9]", "crates/v2", true],
+		["crates/v[0-9]", "crates/v", false],
+		["crates/v[0-9]", "crates/v-", false],
+		["crates/v[!0-9]", "crates/vx", true],
+		["crates/[a-]", "crates/-", true],
+		["crates/[]x]", "crates/]", true],
+		["crates/[!]]", "crates/]", false],
+		["**/app", "crates/deep/app", true],
+		["**/app", "app", true],
+		["crates/**", "crates/deep/er/app", true],
+		["crates/**/app", "crates/app", true],
+		["crates/**/app", "crates/a/b/app", true],
+		["crates/**/a/**/app", "crates/b/a/c/a/app", true],
+		["crates/**/a/**/app", "crates/b/c/app", false],
+		["**/x/*", "a/x/b/x/c", true],
+	])("matches %s against %s", (pattern, dir, expected) => {
+		expect(isMember(pattern, dir)).toBe(expected);
+	});
+
+	it.each([
+		["!crates/app", "crates/app"],
+		["crates/(app|x)", "crates/app"],
+		["crates/{app,x}", "crates/app"],
+		["crates/a+", "crates/aa"],
+		["crates/+(a)", "crates/aa"],
+		["crates/a.p", "crates/axp"],
+		["crates/^a", "crates/a"],
+		["crates/[ab", "crates/a"],
+		["crates/[]", "crates/a"],
+	])("reads the other characters of %s as they are", (pattern, other) => {
+		expect(isMember(pattern, pattern)).toBe(true);
+		expect(isMember(pattern, other)).toBe(false);
+	});
+
+	it.each([
+		["*a*a*a*a*a*a*a*ab", "a".repeat(44)],
+		["(a+)+b", "a".repeat(26)],
+		["**/a/**/a/**/a/**/a/**/a/**/a/**/b", "a/".repeat(44).slice(0, -1)],
+	])("does not try every way to match %s", (pattern, dir) => {
+		const spent = cpuTimer();
+		expect(isMember(pattern, dir)).toBe(false);
+		expect(spent()).toBeLessThan(250);
 	});
 
 	it('accepts the root package listed as "."', () => {
