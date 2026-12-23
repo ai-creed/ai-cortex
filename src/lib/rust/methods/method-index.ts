@@ -188,6 +188,30 @@ export const parameterNames = (
 const wordsOf = (node: Node, source: string): string[] =>
 	textIn(source, node).match(/\w+/gu) ?? [];
 
+const SHAPES: Record<string, string> = {
+	tuple_type: "tuple",
+	unit_type: "tuple",
+	pointer_type: "pointer",
+	function_type: "fn",
+};
+
+/** The words of a type, with what `Ty` calls the parts of it that are written without a name. */
+function namesIn(node: Node, source: string): Set<string> {
+	const names = new Set(wordsOf(node, source));
+	const add = (at: Node): void => {
+		const shape =
+			at.type === "array_type"
+				? at.childForFieldName("length")
+					? "array"
+					: "slice"
+				: SHAPES[at.type];
+		if (shape) names.add(shape);
+		for (const child of at.namedChildren) if (child) add(child);
+	};
+	add(node);
+	return names;
+}
+
 /** The names that stand for a type of another name: type aliases and renamed imports. */
 const aliasesIn = (files: ReadonlyMap<string, FileDecls>): Set<string> =>
 	new Set(
@@ -268,14 +292,18 @@ function headerOf(
 		);
 	};
 	const isAliased = wordsOf(impl.type, file.source).some((w) => aliases.has(w));
-	const written = target.k === "unknown" ? wordsOf(impl.type, file.source) : [];
 	return {
 		target,
 		params,
 		predicates,
 		// An alias may hide any of these.
 		fixed: isFixed(impl.type) || (isAliased && losesDetail(target)),
-		words: written.some((word) => aliases.has(word)) ? null : new Set(written),
+		words:
+			target.k !== "unknown"
+				? new Set()
+				: isAliased
+					? null
+					: namesIn(impl.type, file.source),
 		conditions: conditionsOf(owner, file.source),
 	};
 }
@@ -407,7 +435,7 @@ function addInherent(
 	if (types.length === 0 && target.k === "unknown")
 		addLoose(index, {
 			types: null,
-			words: new Set(wordsOf(impl.type, file.source)),
+			words: namesIn(impl.type, file.source),
 			blanket: false,
 			trait: null,
 			methods: new Set(entry.methods.keys()),
@@ -498,7 +526,7 @@ function addRest(
 				segments && !blanket
 					? typesNamed(index.graph, scopeAround(file, node), segments)
 					: null,
-			words: new Set(wordsOf(type, file.source)),
+			words: namesIn(type, file.source),
 			blanket,
 			trait: traitName,
 			methods,

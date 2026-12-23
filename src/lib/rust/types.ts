@@ -23,7 +23,7 @@ export type Ty =
 			sized: boolean; // false for dyn, for `T: ?Sized` and for `Self` in a trait, unless a bound brings `Sized`
 			dyn: boolean;
 			target: Ty | null; // from `Deref<Target = X>`
-			generic?: true; // a type parameter, whose type the caller of the function picks
+			generic?: string; // the name of a type parameter, whose type the caller of the function picks
 			opaque?: true; // a returned `impl Trait`, whose traits have to be in scope
 	  }
 	| { k: "ref"; mut: boolean; to: Ty }

@@ -218,6 +218,51 @@ function lastFieldUnsized(
 	return field.k === "unknown" ? "no" : unsized(env, field, seen);
 }
 
+const allOf = (
+	a: readonly Ty[],
+	b: readonly Ty[],
+	compare: (a: Ty, b: Ty) => Known,
+): Known =>
+	a.reduce<Known>(
+		(known, t, i) => least(known, compare(t, b[i] ?? UNKNOWN)),
+		"yes",
+	);
+
+// `dyn A` and `dyn A + Send` are two types.
+const dynNames = (t: Ty & { k: "bound" }): string =>
+	`${t.traits.map((d) => d.key).sort()}|${t.outside.map((p) => p.at(-1)).sort()}`;
+
+/** Whether two types that stand in one program are the same, as far as `Ty` tells. */
+function isSame(a: Ty, b: Ty): Known {
+	if (a.k === "unknown" || b.k === "unknown") return "maybe";
+	if (a.k === "maybeRef" || b.k === "maybeRef") return "maybe";
+	switch (a.k) {
+		case "repo":
+			return b.k === "repo" && a.decl.key === b.decl.key
+				? allOf(a.args, b.args, isSame)
+				: "no";
+		case "std": {
+			if (b.k !== "std" || a.name !== b.name) return "no";
+			if (a.name === "tuple" && a.args.length !== b.args.length) return "no";
+			// The length of an array and the kind of a pointer are not kept.
+			const rest = a.name === "array" || a.name === "pointer" ? "maybe" : "yes";
+			return least(rest, allOf(a.args, b.args, isSame));
+		}
+		case "ref":
+			return b.k === "ref" && a.mut === b.mut ? isSame(a.to, b.to) : "no";
+		case "outside":
+			// Neither are its arguments, and two paths may lead to one type.
+			return b.k === "outside" ? "maybe" : "no";
+		case "bound":
+			if (b.k !== "bound" || a.dyn !== b.dyn) return "no";
+			if (a.generic && b.generic) return a.generic === b.generic ? "yes" : "no";
+			if (a.dyn) return dynNames(a) === dynNames(b) ? "maybe" : "no";
+			// `Self` of a trait and the `impl Trait` of a parameter have no name, but each is made once.
+			if (a === b && !a.opaque) return "yes";
+			return tyKey(a) === tyKey(b) ? "maybe" : "no";
+	}
+}
+
 export type Bindings = Map<string, Ty>;
 
 /** Whether `pattern`, the target of an `impl`, has the shape of `actual`, and what its parameters then stand for. */
@@ -225,20 +270,14 @@ export function match(pattern: Ty, actual: Ty, into: Bindings): Known {
 	if (isParameter(pattern)) {
 		const name = pattern.name.slice(1);
 		const before = into.get(name);
-		if (before) {
-			if (before.k === "unknown" || actual.k === "unknown") return "maybe";
-			return tyKey(before) === tyKey(actual) ? "yes" : "no";
-		}
+		if (before) return isSame(before, actual);
 		into.set(name, actual);
 		return actual.k === "maybeRef" ? "maybe" : "yes";
 	}
 	if (pattern.k === "unknown" || actual.k === "unknown") return "maybe";
 	if (actual.k === "maybeRef" || pattern.k === "maybeRef") return "maybe";
 	const all = (a: Ty[], b: Ty[]): Known =>
-		a.reduce<Known>(
-			(known, t, i) => least(known, match(t, b[i] ?? UNKNOWN, into)),
-			"yes",
-		);
+		allOf(a, b, (one, other) => match(one, other, into));
 	switch (pattern.k) {
 		case "repo":
 			return actual.k === "repo" && actual.decl.key === pattern.decl.key
@@ -256,17 +295,13 @@ export function match(pattern: Ty, actual: Ty, into: Bindings): Known {
 				: "no";
 		case "outside":
 			return actual.k === "outside" ? "maybe" : "no";
-		case "bound": {
-			// `dyn A` and `dyn A + Send` are two types.
-			const names = (t: Ty & { k: "bound" }) =>
-				`${t.traits.map((d) => d.key).sort()}|${t.outside.map((p) => p.at(-1)).sort()}`;
+		case "bound":
 			return actual.k === "bound" &&
 				actual.dyn &&
 				pattern.dyn &&
-				names(actual) === names(pattern)
+				dynNames(actual) === dynNames(pattern)
 				? "yes"
 				: "no";
-		}
 	}
 }
 

@@ -1,3 +1,4 @@
+import { coversAll } from "../cfg.js";
 import type { Decl } from "../declarations.js";
 import {
 	canSee,
@@ -13,6 +14,7 @@ import {
 	STD_TRAITS,
 	STD_UNSTABLE,
 } from "../std-names.js";
+import { words } from "../std-table.js";
 import type { SelfForm, Ty } from "../types.js";
 import { type Dependencies, dependenciesOf, tableOf } from "./dependencies.js";
 import {
@@ -275,6 +277,15 @@ function writesStd(
 	);
 }
 
+// The methods without a body of the traits of std that have others with one.
+const STD_REQUIRED = words(
+	"BufRead.fill_buf BufRead.consume BuildHasher.build_hasher Clone.clone DoubleEndedIterator.next_back Drop.drop Extend.extend GlobalAlloc.alloc GlobalAlloc.dealloc Hasher.finish Hasher.write Iterator.next Ord.cmp PartialEq.eq PartialOrd.partial_cmp RangeBounds.start_bound RangeBounds.end_bound Read.read Seek.seek ToOwned.to_owned Wake.wake fmt::Write.write_str io::Write.write io::Write.flush",
+);
+
+/** Whether every impl of a trait of std writes the method. The only method of a trait has no body in std. */
+const isRequired = (trait: string, name: string): boolean =>
+	STD_REQUIRED.has(`${trait}.${name}`) || STD_TRAITS.get(trait)?.size === 1;
+
 /** A method that the trait itself gives: of its `repo` declaration, else outside. */
 function traitMethodTargets(
 	index: MethodIndex,
@@ -473,16 +484,37 @@ function implForm(
 	return { form, methods };
 }
 
-/** What an impl of a trait runs for the method. */
-function implTarget(
+/** Whether an impl of the trait may leave the method out, because the trait has a body for it. */
+function hasDefault(
+	index: MethodIndex,
+	trait: TraitRef,
+	name: string,
+): boolean {
+	if (trait.k === "repo")
+		return index.traits.get(trait.decl.key)?.defaults.has(name) ?? false;
+	return trait.k !== "std" || !isRequired(trait.name, name);
+}
+
+/** What an impl of a trait may run for the method: its own, and the default where `cfg` may leave its own out. */
+function implTargets(
 	query: Query,
 	trait: TraitRef,
+	impl: TraitImpl,
 	methods: Method[] | undefined,
-): Candidate["target"] {
+): Candidate["target"][] {
 	const { env, name } = query;
-	return methods
-		? methods.map((m) => m.decl)
-		: traitMethodTargets(env.index, trait, name, true);
+	const { index } = env;
+	const byDefault = () => traitMethodTargets(index, trait, name, true);
+	if (!methods) return [byDefault()];
+	const own = methods.map((m) => m.decl);
+	return methods.some((m) => under(env, m.conditions)) ||
+		!hasDefault(index, trait, name) ||
+		coversAll(
+			methods.map((m) => m.conditions),
+			[...env.conditions, ...impl.conditions],
+		)
+		? [own]
+		: [own, byDefault()];
 }
 
 /**
@@ -515,22 +547,28 @@ export function traitCandidates(
 		if (form === "no") continue;
 		const fit = fits(env, impl, type);
 		if (fit === "no") continue;
-		if (!impl.traitArgs) {
-			if (fit === "yes") sure = true;
-			else unsure.push(found.length);
-		}
+		if (!impl.traitArgs && fit === "yes") sure = true;
 		const gated = methods?.every((m) => under(env, m.conditions)) ?? true;
-		found.push(
-			candidate(type, {
-				target: implTarget(query, trait, methods),
-				sure:
-					!(unstable && !methods) &&
-					[inside, fit, form, knownOf(gated)].every((k) => k === "yes"),
-				inherent: false,
-				trait: trait.id,
-				std: std && !methods,
-			}),
-		);
+		for (const [i, target] of implTargets(
+			query,
+			trait,
+			impl,
+			methods,
+		).entries()) {
+			const isDefault = !methods || i > 0;
+			if (!impl.traitArgs && fit !== "yes") unsure.push(found.length);
+			found.push(
+				candidate(type, {
+					target,
+					sure:
+						!(unstable && isDefault) &&
+						[inside, fit, form, knownOf(gated)].every((k) => k === "yes"),
+					inherent: false,
+					trait: trait.id,
+					std: std && isDefault,
+				}),
+			);
+		}
 	}
 	// Impls of one trait do not overlap, so beside one that is certain an uncertain one cannot hold.
 	if (sure) for (const i of unsure.reverse()) found.splice(i, 1);
@@ -687,7 +725,7 @@ export function deepCandidates(query: Query, base: Ty): Candidate["target"][] {
 		for (const impl of implsFor(env, trait, deep)) {
 			const { form, methods } = implForm(query, impl, declared ?? [], null);
 			if (form === "no" || fitsDeep(env, impl, base) === "no") continue;
-			targets.push(implTarget(query, trait, methods));
+			targets.push(...implTargets(query, trait, impl, methods));
 		}
 		if (declared && hasTraitRef(env, deep, trait, false, true) !== "no")
 			targets.push(traitMethodTargets(index, trait, name, true));

@@ -73,7 +73,7 @@ function itemFrame(
 			names,
 			walk.graph,
 		);
-		types.set(name, bound.k === "bound" ? { ...bound, generic: true } : bound);
+		types.set(name, bound.k === "bound" ? { ...bound, generic: name } : bound);
 	}
 	return frame;
 }

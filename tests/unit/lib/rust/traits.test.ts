@@ -2097,6 +2097,134 @@ it.each([
 	expect(await calls(`${BOUNDS}${rest}`, "go", caller)).toEqual([want]);
 });
 
+const TWICE = `
+pub struct W<X, Y>(pub X, pub Y);
+impl<T> W<T, T> { pub fn hit(&self) {} }
+pub trait Hit { fn hit(&self); }
+impl<A, B> Hit for W<A, B> { fn hit(&self) {} }
+pub trait Port {}
+pub trait Two { fn two(&self, w: W<&Self, &Self>) { w.hit(); } }
+`;
+
+it.each([
+	["two parameters", "<A, B>(w: W<A, B>)", "W.hit#2"],
+	["one parameter twice", "<A>(w: W<A, A>)", "W.hit#1"],
+	["two with one bound", "<A: Port, B: Port>(w: W<A, B>)", "W.hit#2"],
+	["one with a bound", "<A: Port>(w: W<A, A>)", "W.hit#1"],
+	["two behind a list", "<A, B>(w: W<Vec<A>, Vec<B>>)", "W.hit#2"],
+	["one behind a list", "<A>(w: W<Vec<A>, Vec<A>>)", "W.hit#1"],
+	["two behind references", "<A, B>(w: W<&A, &B>)", "W.hit#2"],
+	["a parameter and a type", "<A>(w: W<A, u8>)", "W.hit#2"],
+	["one type twice", "(w: W<u8, u8>)", "W.hit#1"],
+	["two unnamed ones", "(w: W<impl Port, impl Port>)", "::hit"],
+	["arrays that may differ", "(w: W<[u8; 1], [u8; 2]>)", "::hit"],
+	["two dyn types", "(w: W<Box<dyn Fn(u8)>, Box<dyn Fn(i8)>>)", "::hit"],
+	["types of another crate", "(w: W<dep::V<u8>, dep::V<i8>>)", "::hit"],
+	["lists that are not known", "(w: W<Vec<<u8 as P>::A>, Vec<u8>>)", "::hit"],
+])("tells the parameters of a function apart: %s", async (_n, head, want) => {
+	const files = {
+		[LIB]: `${TWICE}pub fn call${head} { w.hit(); }`,
+		"Cargo.toml": manifest("dep"),
+	};
+	expect(await calls(files, "hit")).toEqual([want]);
+});
+
+it("takes Self of a trait for one type", async () => {
+	expect(await calls(TWICE, "hit", "Two.two")).toEqual(["W.hit#1"]);
+});
+
+const SAVE = "pub trait Save { fn save(&self) {} }\npub struct X;\n";
+const saves = (...overrides: string[]): string =>
+	`${SAVE}impl Save for X { ${overrides.map((cfg) => `#[cfg(${cfg})] fn save(&self) {}`).join(" ")} }\n`;
+const EVERY_WAY = [
+	"x.save();",
+	"X::save(&x);",
+	"<X as Save>::save(&x);",
+	"Save::save(&x);",
+];
+
+it.each([
+	["under one cfg", saves("windows"), "", "::save"],
+	["under two that leave a gap", saves("windows", "unix"), "", "::save"],
+	["called under it", saves("windows"), "#[cfg(windows)] ", "X.save"],
+	["under a pair", saves("windows", "not(windows)"), "", "X.save#0"],
+	[
+		"under three that leave no gap",
+		saves("windows", "unix", "not(any(unix, windows))"),
+		"",
+		"X.save#0",
+	],
+	[
+		"under two that leave none where it is called",
+		saves("windows", "unix"),
+		"#[cfg(any(unix, windows))] ",
+		"X.save#0",
+	],
+	[
+		"in an impl under it",
+		`${SAVE}#[cfg(windows)] impl Save for X { fn save(&self) {} }\n`,
+		"",
+		"X.save",
+	],
+	[
+		"of a method without a default",
+		saves("windows").replace("fn save(&self) {} }", "fn save(&self); }"),
+		"",
+		"X.save",
+	],
+])(
+	"counts the default body where cfg may leave the override out: %s",
+	async (_name, items, cfg, want) => {
+		for (const body of EVERY_WAY) {
+			const source = `${items}${cfg}pub fn call(x: X) { ${body} }`;
+			expect([body, ...(await calls(source, "save"))]).toEqual([body, want]);
+		}
+	},
+);
+
+it.each([
+	["a method that std gives too", "size_hint", "::size_hint"],
+	["one that every impl writes", "next", "X.next"],
+])("does so for a trait of std: %s", async (_name, name, want) => {
+	const source = `pub struct X;
+impl Iterator for X { type Item = u8; #[cfg(windows)] fn ${name}(&mut self) {} }
+pub fn call(mut x: X) { x.${name}(); }`;
+	expect(await calls(source, name)).toEqual([want]);
+});
+
+const parts = (part: string, count: number): string =>
+	Array<string>(count).fill(part).join(",");
+
+it.each([
+	["an array", `[(${parts("u8", 300)}); 1]`, `[(${parts("0u8", 300)})]`],
+	["a tuple", `((${parts("u8", 300)}), u8)`, `((${parts("0u8", 300)}), 1u8)`],
+])(
+	"does not rule out an impl for %s that is too large to read",
+	async (_name, type, value) => {
+		const files = {
+			[LIB]: `mod z;
+pub trait A { fn hit(self); }
+impl A for ${type} { fn hit(self) {} }
+pub fn call() { use crate::z::B; ${value}.hit() }
+`,
+			"src/z.rs":
+				"pub trait B { fn hit(&self); }\nimpl<T> B for T { fn hit(&self) {} }",
+		};
+		expect(await calls(files, "hit")).toEqual(["::hit"]);
+	},
+);
+
+it("rules out an impl for a type of another shape that is too large to read", async () => {
+	const source = `
+pub trait A { fn hit(&self); }
+impl A for (${parts("u8", 300)}) { fn hit(&self) {} }
+pub trait B { fn hit(&self); }
+impl B for [u8] { fn hit(&self) {} }
+pub fn call(s: &[u8]) { s.hit() }
+`;
+	expect(await calls(source, "hit")).toEqual(["slice.hit"]);
+});
+
 it.each([
 	["an Arc of another crate", "a: std::sync::Arc<dep::Conn>", "a.go();"],
 	["a Box of another crate", "a: Box<dep::Conn>", "a.go();"],
