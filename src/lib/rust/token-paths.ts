@@ -412,6 +412,9 @@ export type Brought = {
 	isDoubtful: boolean;
 };
 
+// Each module of a macro can double the paths that the one around it gives.
+const MOST_PATHS = 32;
+
 // A path that starts with one of these means the same in a module of a macro as around it.
 const FROM_A_ROOT = new Set(["crate", ""]);
 
@@ -445,6 +448,7 @@ export function macroUses(
 			from = mod.from;
 		}
 	};
+	const seenPaths = new Map<MacroUse, string[][]>();
 	/**
 	 * The paths of some lines. `self` and `super` in a module of a macro mean what is around it there, which the module
 	 * tree has not, so a `super` path may also be what the lines around give.
@@ -452,7 +456,9 @@ export function macroUses(
 	const pathsOf = (use: MacroUse): string[][] => {
 		const mod = around(mods, use.from + 1);
 		if (!mod) return use.paths;
-		return use.paths.flatMap((path) => {
+		const known = seenPaths.get(use);
+		if (known) return known;
+		const all = use.paths.flatMap((path) => {
 			if (path[0] !== "self" && path[0] !== "super") return [path];
 			const unknown = [NO_NAME, ...path.slice(1)];
 			if (path[0] === "self" || path.length < 2) return [unknown];
@@ -461,6 +467,10 @@ export function macroUses(
 			const seen = outer ? pathsOf(outer) : [[head]];
 			return [...seen.map((p) => [...p, ...rest]), unknown];
 		});
+		// Too many to list is left unknown, which keeps the doubt.
+		const paths = all.length > MOST_PATHS ? [[NO_NAME, NO_NAME]] : all;
+		seenPaths.set(use, paths);
+		return paths;
 	};
 	return (at, name) => {
 		const inMod = around(mods, at) !== null;

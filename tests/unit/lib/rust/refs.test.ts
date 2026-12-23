@@ -843,3 +843,14 @@ impl S { fn go() {} fn f() { custom!({ use m::*; take(Self::go) }); } }
 `;
 	expect(await rows(source, "value")).toEqual([["go", "S.go", "S.f"]]);
 });
+
+it("reads use lines of super in nested modules of a macro in a short time", async () => {
+	const lines = "#[cfg(x)] use super::a; #[cfg(y)] use super::a; ";
+	const source = `fn parse() {}\ncustom! { ${`mod m { ${lines}`.repeat(22)}fn f() { take(a::parse) } ${"}".repeat(22)} }`;
+	const started = process.cpuUsage();
+	expect(await rows(source, "value")).toEqual([
+		["parse", undefined, undefined],
+	]);
+	const { user, system } = process.cpuUsage(started);
+	expect((user + system) / 1000).toBeLessThan(6_000);
+}, 120_000);
