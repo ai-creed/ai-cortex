@@ -163,7 +163,7 @@ Known limits:
 - `mod name;` inside an item macro such as `cfg_if!` is not followed.
 - A renaming `use` inside such a macro is not seen by code outside the macro.
 - A call that a macro builds from a bare name, as in `make!(a, save)`, is not seen.
-- A call through a name that another file renames may be missed.
+- A call through a rename whose path the index cannot follow may be missed.
 - Items inside function bodies are not listed, and a call to one has no `calls` row.
 
 ## Unsupported Languages

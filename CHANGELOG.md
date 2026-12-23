@@ -36,7 +36,7 @@ This release adds Rust. Before it, a `.rs` file was only a path: no functions, n
 ### Known limitations
 - **Large Rust repos get no Rust analysis.** Above 15,000,000 bytes or 4,000,000 tokens of `.rs` files, only the other languages are indexed.
 - **Macros hide code.** Code that a macro generates is not seen, and a call that a macro builds from a bare name, as in `make!(a, save)`, appears in no list.
-- **Some names may be missed.** A call through a name that another file renames, or that a `use` inside a macro brings in, may be in no list.
+- **Some renames may be missed.** A call through a rename that stands inside a macro, or whose path the index cannot follow, may be in no list of the function behind it.
 - **Outside traits.** Calls through a trait from outside the repo, such as `.into()`, `?` or `==`, are mostly not listed, even those in the repo.
 - **Module scope.** In Rust, a call outside every function to a caller above the target, and a place that passes such a caller by name, are not listed.
 - **`full` is weaker outside Rust.** As before, `blast_radius` leaves out many calls in TypeScript, JavaScript, Python, C and C++, among them calls in a top-level callback, such as a test case, and method calls on a property, such as `this.store.save()`. There `full` means that no unresolved call of the name was seen, not that every caller is listed, so search the text for the name as well. The tool description now says so, and [Limitations](docs/reference/limitations.md#blast-radius) has more examples.
