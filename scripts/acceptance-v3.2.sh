@@ -24,7 +24,8 @@ mkdir -p "$AI_CORTEX_CACHE_HOME"
 
 # Snapshot the real worktree, ignored paths included, before any step runs so the
 # final check proves no step (indexing or the consumer probe) wrote into it.
-WT_STATUS_BEFORE="$(git -C "$WT" status --porcelain --ignored=matching --untracked-files=all)"
+# Without optional locks, since `git status` would otherwise write to the worktree's index itself.
+WT_STATUS_BEFORE="$(git --no-optional-locks -C "$WT" status --porcelain --ignored=matching --untracked-files=all)"
 
 echo "== index --refresh (1/2)"
 ONE="$($CLI index --refresh --json "$WT")"
@@ -102,7 +103,7 @@ check "fresh 3.3 store is accepted by the consumer ingest (schema gate admits 3.
 const r=JSON.parse(process.argv[1])[1]; console.log(!r.unavailable&&r.schemaVersion==="3.3"&&r.functionsCount>0&&r.hasFindDefinitions===true?1:0)' "$INGEST")"
 check "3.1 fixture has no navCapabilities (feature detection falls back)" "$(qdb "$OLD" "SELECT count(*)=0 FROM meta WHERE key='navCapabilities'")"
 
-WT_STATUS_AFTER="$(git -C "$WT" status --porcelain --ignored=matching --untracked-files=all)"
+WT_STATUS_AFTER="$(git --no-optional-locks -C "$WT" status --porcelain --ignored=matching --untracked-files=all)"
 check "real worktree unchanged across every step (git status --porcelain --ignored=matching --untracked-files=all matches the snapshot)" "$([[ "$WT_STATUS_BEFORE" == "$WT_STATUS_AFTER" ]] && echo 1 || echo 0)"
 
 if [[ "$fail" -ne 0 ]]; then echo "acceptance-v3.2: FAILED"; exit 1; fi

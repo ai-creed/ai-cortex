@@ -40,8 +40,13 @@ fi
 export AI_CORTEX_CACHE_HOME="$SCRATCH/cache"
 mkdir -p "$AI_CORTEX_CACHE_HOME"
 
-# Ignored paths included, so that the last check sees every path that a step adds, or whose state it changes.
-snapshot() { git -C "$REPO" status --porcelain --ignored=matching --untracked-files=all; }
+# The hash of git's index file, and the state of every path. Ignored paths are included, so that the last check sees
+# every path that a step adds, or whose state it changes. Without optional locks, since `git status` would otherwise
+# write to the index itself.
+snapshot() {
+  (cd "$REPO" && git hash-object "$(git rev-parse --git-path index)")
+  git --no-optional-locks -C "$REPO" status --porcelain --ignored=matching --untracked-files=all
+}
 BEFORE="$(snapshot)"
 
 # Runs one refresh and prints its wall time in seconds; the JSON of the command goes to the file.

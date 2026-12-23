@@ -487,10 +487,19 @@ it("fails with no real call", () => {
 describe("the script", () => {
 	/** A test never builds: it uses dist as it is, and a build would change it under other tests. */
 	const run = (repo: string, answersPath: string, script = SCRIPT) => {
+		const index = (): string =>
+			createHash("sha1")
+				.update(fs.readFileSync(path.join(repo, ".git/index")))
+				.digest("hex");
+		// Another time with the same content is what git writes into its index on the side.
+		const at = new Date(Date.UTC(2020, 0, 1));
+		fs.utimesSync(path.join(repo, "Cargo.toml"), at, at);
+		const hash = index();
 		const status = (): string =>
 			execFileSync(
 				"git",
 				[
+					"--no-optional-locks",
 					"-C",
 					repo,
 					"status",
@@ -506,6 +515,7 @@ describe("the script", () => {
 			env: { ...process.env, AI_CORTEX_ACCEPTANCE_SKIP_BUILD: "1" },
 		});
 		expect(status()).toBe(before);
+		expect(index()).toBe(hash);
 		return result;
 	};
 

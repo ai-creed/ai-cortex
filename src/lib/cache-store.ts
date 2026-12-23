@@ -1,11 +1,10 @@
 // src/lib/cache-store.ts
-import { exec } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
+import { readGit } from "./git.js";
 import { SCHEMA_VERSION } from "./models.js";
 import type { RepoCache, FileNode } from "./models.js";
 import {
@@ -19,8 +18,6 @@ import { withSequenceLock } from "./seq-lock.js";
 // Re-export so coordinator + tests share one seam (cache-store.js is the mock
 // boundary in unit tests; the coordinator gets all its cache deps from here).
 export { readFromDb } from "./cache-store-sqlite.js";
-
-const execAsync = promisify(exec);
 
 const HASHED_REPO_KEY_RE = /^[0-9a-f]{16}$/;
 const RESERVED_LITERAL_KEYS = new Set(["global"]);
@@ -91,17 +88,12 @@ export function deriveCacheMeta(cache: RepoCache): CacheMetaSidecar {
 export async function buildRepoFingerprint(
 	worktreePath: string,
 ): Promise<string> {
-	const { stdout } = await execAsync(
-		`git -C ${JSON.stringify(worktreePath)} rev-parse HEAD`,
-	);
-	return stdout.trimEnd();
+	return (await readGit(worktreePath, "rev-parse HEAD")).trimEnd();
 }
 
 export async function isWorktreeDirty(worktreePath: string): Promise<boolean> {
-	const { stdout } = await execAsync(
-		`git -C ${JSON.stringify(worktreePath)} status --porcelain -unormal`,
-	);
-	return stdout.length > 0;
+	const status = await readGit(worktreePath, "status --porcelain -unormal");
+	return status.length > 0;
 }
 
 export async function writeCache(cache: RepoCache): Promise<void> {

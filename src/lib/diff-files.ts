@@ -1,13 +1,10 @@
 // src/lib/diff-files.ts
 import { createHash } from "node:crypto";
-import { exec } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
+import { readGit } from "./git.js";
 import type { RepoCache, RepoIdentity } from "./models.js";
 import { listIndexableFiles } from "./indexable-files.js";
-
-const execAsync = promisify(exec);
 
 export type FilesDiff = {
 	changed: string[];
@@ -66,10 +63,8 @@ async function gitDiffNames(
 	worktreePath: string,
 	args: string[],
 ): Promise<string[]> {
-	const { stdout } = await execAsync(
-		`git -C ${JSON.stringify(worktreePath)} ${args.join(" ")}`,
-	);
-	return stdout
+	const names = await readGit(worktreePath, args.join(" "));
+	return names
 		.split("\n")
 		.map((l) => l.trim())
 		.filter(Boolean);
@@ -112,7 +107,8 @@ async function diffByGitDiff(
 		// files that listIndexableFiles excludes (binaries, non-source, etc.)
 		const currentFiles = new Set(await listIndexableFiles(worktreePath));
 
-		// Hash validation: filter out files whose content already matches cached hash
+		// Hash validation: filter out files whose content already matches cached hash. Git also names files that only
+		// have another time, because it is told not to refresh its index.
 		const cachedHashByPath = new Map(
 			cached.files.map((f) => [f.path, f.contentHash]),
 		);
