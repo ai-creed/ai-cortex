@@ -17,6 +17,8 @@ export type Token = {
 };
 
 export type Answers = {
+	/** The files that the answers have a document for. */
+	documents: ReadonlySet<string>;
 	target(t: Token): string | null;
 	definitions(
 		symbol: string,
@@ -31,11 +33,17 @@ export type Score = {
 	real: number;
 	right: number;
 	unproved: number;
-	wrong: Token[];
+	wrong: Array<Token & { linked: string; expected: string }>;
 	silent: Token[];
 	invented: Token[];
 	ambiguous: Token[];
 	unscored: Array<Token & { why: Why }>;
+	/** Files with calls that the answers have no document for. */
+	unanswered: string[];
+	/** Linked `call` and `method` rows that end where no call token does. */
+	strays: string[];
+	/** Call rows that their caller does not hold. */
+	misplaced: string[];
 };
 
 const KEYWORDS = new Set(
@@ -106,9 +114,14 @@ function openOf(lexemes: Lexeme[], i: number): number | null {
 	let next = i + 1;
 	if (lexemes[next]?.text === "::" && lexemes[next + 1]?.text === "<") {
 		let depth = 0;
+		// An array length or a const expression may hold `;` and `>`.
+		let brackets = 0;
 		for (next++; next < lexemes.length; next++) {
 			const { text } = lexemes[next];
-			if (text === "<") depth++;
+			if (text === "(" || text === "[" || text === "{") brackets++;
+			else if (text === ")" || text === "]" || text === "}") brackets--;
+			else if (brackets > 0) continue;
+			else if (text === "<") depth++;
 			else if (text === ">" && --depth === 0) break;
 			else if (text === ";") return null;
 		}
@@ -169,11 +182,15 @@ function* fields(
 	to: number,
 ): Generator<[number, number, number]> {
 	let at = from;
+	const within = (end: number): void => {
+		if (end > to) throw new Error("the answers file is cut off");
+	};
 	const varint = (): number => {
 		let value = 0;
 		let scale = 1;
 		let byte: number;
 		do {
+			within(at + 1);
 			byte = data[at++];
 			value += (byte & 0x7f) * scale;
 			scale *= 0x80;
@@ -188,6 +205,7 @@ function* fields(
 			yield [tag >>> 3, value, value];
 		} else if (wire === 2) {
 			const length = varint();
+			within(at + length);
 			yield [tag >>> 3, at, at + length];
 			at += length;
 		} else {
@@ -241,6 +259,7 @@ export function decodeScip(
 	const exact = new Map<string, Place[]>();
 	const shared = new Map<string, Place[]>();
 	const packages = new Set<string>();
+	const documents = new Set<string>();
 	const add = (
 		map: Map<string, Place[]>,
 		symbol: string,
@@ -258,6 +277,7 @@ export function decodeScip(
 			if (field === 1) file = data.toString("utf8", start, end);
 			else if (field === 2) occurrences.push([start, end]);
 		}
+		documents.add(file);
 		const source = sources.get(file);
 		if (source === undefined) continue;
 		const lines = source.split("\n");
@@ -277,6 +297,7 @@ export function decodeScip(
 		}
 	}
 	return {
+		documents,
 		target: (t) => targets.get(`${t.file}:${t.line}:${t.column}`) ?? null,
 		definitions: (symbol) =>
 			exact.get(symbol) ?? shared.get(withoutCrate(symbol)) ?? [],
@@ -288,6 +309,21 @@ export function decodeScip(
 
 type Row = { key: string; def: number | null; kind: string };
 type Definition = { file: string; line: number; column: number };
+type Span = {
+	line: number;
+	column: number;
+	endLine: number;
+	endColumn: number;
+};
+
+const isLinked = (key: string): boolean => !key.startsWith("::");
+
+/** Whether `inner` stands in `outer`. */
+const holds = (outer: Span, inner: Span): boolean =>
+	(outer.line < inner.line ||
+		(outer.line === inner.line && outer.column <= inner.column)) &&
+	(outer.endLine > inner.endLine ||
+		(outer.endLine === inner.endLine && outer.endColumn >= inner.endColumn));
 
 /** The rows of the store that stand for calls, by the place where their site ends, and the definitions of each key. */
 function readStore(dbPath: string) {
@@ -318,7 +354,18 @@ function readStore(dbPath: string) {
 			if (list) list.push(symbol);
 			else symbols.set(symbol.key, [symbol]);
 		}
-		return { calls, symbols };
+		const callers = db
+			.prepare(
+				"SELECT from_key AS caller, site_line AS line, site_col AS column, site_end_line AS endLine, " +
+					"site_end_col AS endColumn FROM calls",
+			)
+			.all() as Array<Span & { caller: string }>;
+		const bodies = db
+			.prepare(
+				'SELECT key, line, col AS "column", end_line AS endLine, end_col AS endColumn FROM symbols',
+			)
+			.all() as Array<Span & { key: string }>;
+		return { calls, symbols, callers, bodies };
 	} finally {
 		db.close();
 	}
@@ -329,7 +376,7 @@ export function scoreCalls(
 	answers: Answers,
 	dbPath: string,
 ): Score {
-	const { calls, symbols } = readStore(dbPath);
+	const { calls, symbols, callers, bodies } = readStore(dbPath);
 	const score: Score = {
 		real: 0,
 		right: 0,
@@ -339,7 +386,38 @@ export function scoreCalls(
 		invented: [],
 		ambiguous: [],
 		unscored: [],
+		unanswered: [
+			...new Set(
+				tokens.map((t) => t.file).filter((f) => !answers.documents.has(f)),
+			),
+		].sort(),
+		strays: [],
+		misplaced: [],
 	};
+	const ends = new Set(
+		tokens.map((t) => `${t.file}:${t.closeLine}:${t.closeColumn}`),
+	);
+	for (const [at, rows] of calls) {
+		const [file, line] = at.split(":");
+		if (!file.endsWith(".rs") || ends.has(at)) continue;
+		for (const { key, kind } of rows)
+			if (isLinked(key) && kind !== "new")
+				score.strays.push(`${file}:${line} ${kind} -> ${key}`);
+	}
+	const spans = new Map<string, Span[]>();
+	for (const body of bodies) {
+		const list = spans.get(body.key);
+		if (list) list.push(body);
+		else spans.set(body.key, [body]);
+	}
+	for (const site of callers) {
+		const file = site.caller.slice(0, site.caller.indexOf("::"));
+		if (!file.endsWith(".rs")) continue;
+		if (!spans.get(site.caller)?.some((body) => holds(body, site)))
+			score.misplaced.push(
+				`${file}:${site.line}:${site.column} from ${site.caller}`,
+			);
+	}
 	const isRight = ({ key, def }: Row, target: Definition): boolean => {
 		const own = symbols.get(key) ?? [];
 		// `to_def` counts the definitions of the key from 1 in the order of their names; 0 does not tell which.
@@ -353,7 +431,7 @@ export function scoreCalls(
 	for (const token of tokens) {
 		const rows =
 			calls.get(`${token.file}:${token.closeLine}:${token.closeColumn}`) ?? [];
-		const linked = rows.filter((row) => !row.key.startsWith("::"));
+		const linked = rows.filter((row) => isLinked(row.key));
 		const symbol = answers.target(token);
 		const isFunction =
 			symbol !== null &&
@@ -371,7 +449,12 @@ export function scoreCalls(
 			} else if (linked.every((row) => isRight(row, definitions[0]))) {
 				score.right++;
 			} else {
-				score.wrong.push(token);
+				const { file, line, column } = definitions[0];
+				score.wrong.push({
+					...token,
+					linked: linked.map((row) => row.key).join(", "),
+					expected: `${file}:${line}:${column}`,
+				});
 			}
 		} else if (linked.some((row) => row.kind !== "new")) {
 			if (symbol !== null && answers.isOutside(symbol)) {
@@ -433,6 +516,19 @@ export function gate(
 	];
 }
 
+/** What fails the gate beside the criteria: without it they would be measured on less than the whole index. */
+export function checks(score: Score): Array<{ pass: boolean; text: string }> {
+	const none = (title: string, found: string[]) => ({
+		pass: found.length === 0,
+		text: `${title}: ${found.join(", ") || "none"}`,
+	});
+	return [
+		none("files with calls but no answers", score.unanswered),
+		none("links that stand at no call", score.strays),
+		none("calls outside their caller", score.misplaced),
+	];
+}
+
 const place = (t: Token): string => `${t.file}:${t.line}:${t.column} ${t.name}`;
 
 /** The lines that name every token behind a criterion, and the criteria. */
@@ -444,10 +540,19 @@ export function report(
 		lines.length === 0
 			? []
 			: [`${title}:`, ...lines.map((line) => `  ${line}`)];
+	const all = [
+		...results.map((r) => ({ ...r, name: `criterion ${r.criterion}` })),
+		...checks(score).map((c) => ({ ...c, name: "check" })),
+	];
 	return [
 		`${score.real} real calls, ${score.right} right, ${score.wrong.length} wrong, ` +
 			`${score.unproved} unproved, ${score.silent.length} silent`,
-		...list("wrong", score.wrong.map(place)),
+		...list(
+			"wrong",
+			score.wrong.map(
+				(t) => `${place(t)}: linked to ${t.linked}, defined at ${t.expected}`,
+			),
+		),
 		...list("invented", score.invented.map(place)),
 		...list("silent", score.silent.map(place)),
 		...list("ambiguous definition", score.ambiguous.map(place)),
@@ -455,11 +560,10 @@ export function report(
 			"linked but not scored",
 			score.unscored.map((t) => `${place(t)} (${t.why})`),
 		),
-		...results.map(
-			({ criterion, pass, text }) =>
-				`${pass ? "PASS" : "FAIL"}  criterion ${criterion}: ${text}`,
+		...all.map(
+			({ name, pass, text }) => `${pass ? "PASS" : "FAIL"}  ${name}: ${text}`,
 		),
-		`acceptance-rust: ${results.every((r) => r.pass) ? "OK" : "FAILED"}`,
+		`acceptance-rust: ${all.every((r) => r.pass) ? "OK" : "FAILED"}`,
 	];
 }
 
@@ -498,9 +602,19 @@ function main([repo, answersPath, dbPath, ...seconds]: string[]): void {
 	const score = scoreCalls(tokens, answers, dbPath);
 	const results = gate(score, seconds.map(Number));
 	console.log(`${tokens.length} call tokens in ${sources.size} files`);
-	console.log(report(score, results).join("\n"));
-	process.exitCode = results.every((r) => r.pass) ? 0 : 1;
+	const lines = report(score, results);
+	const isOk = lines.at(-1) === "acceptance-rust: OK";
+	if (process.env.AI_CORTEX_ACCEPTANCE_SKIP_BUILD === "1")
+		lines.push(
+			`${lines.pop()} (the build was skipped, so dist may be stale)`,
+		);
+	console.log(lines.join("\n"));
+	process.exitCode = isOk ? 0 : 1;
 }
 
-if (path.resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url))
+// Real paths: through a link the two would differ, and the script would end without a word.
+if (
+	fs.realpathSync(process.argv[1] ?? ".") ===
+	fs.realpathSync(fileURLToPath(import.meta.url))
+)
 	main(process.argv.slice(2));

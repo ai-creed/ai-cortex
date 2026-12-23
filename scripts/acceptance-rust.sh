@@ -21,19 +21,23 @@ REPO="$(cd "$REPO" && pwd)"
 ANSWERS="$(cd "$(dirname "$ANSWERS")" && pwd)/$(basename "$ANSWERS")"
 CLI="$ROOT/dist/src/cli.js"
 
-# Always rebuild: a stale dist would let the gate certify code it never ran. Only the tests of this script skip
-# it, since a build under them would change dist while other tests run it.
-if [[ "${AI_CORTEX_ACCEPTANCE_SKIP_BUILD:-}" != "1" ]]; then
-  (cd "$ROOT" && pnpm build >/dev/null)
-fi
-
 # The gate never touches ~/.cache/ai-cortex.
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
+
+# Always rebuild: a stale dist would let the gate certify code it never ran. Only the tests of this script skip
+# it, since a build under them would change dist while other tests run it.
+if [[ "${AI_CORTEX_ACCEPTANCE_SKIP_BUILD:-}" == "1" ]]; then
+  echo "== build skipped: dist may be stale"
+elif ! (cd "$ROOT" && pnpm build >"$SCRATCH/build.log" 2>&1); then
+  cat "$SCRATCH/build.log" >&2
+  echo "acceptance-rust: the build failed" >&2
+  exit 1
+fi
 export AI_CORTEX_CACHE_HOME="$SCRATCH/cache"
 mkdir -p "$AI_CORTEX_CACHE_HOME"
 
-# Ignored paths included, so that the last check proves that no step wrote into the repo.
+# Ignored paths included, so that the last check sees every path that a step adds, or whose state it changes.
 snapshot() { git -C "$REPO" status --porcelain --ignored=matching --untracked-files=all; }
 BEFORE="$(snapshot)"
 
@@ -58,7 +62,13 @@ done
 DB="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).dbPath)' "$SCRATCH/index.json")"
 
 fail=0
-(cd "$ROOT" && pnpm exec tsx scripts/lib/rust-acceptance.ts "$REPO" "$ANSWERS" "$DB" "${TIMES[@]}") || fail=1
+(cd "$ROOT" && pnpm exec tsx scripts/lib/rust-acceptance.ts "$REPO" "$ANSWERS" "$DB" "${TIMES[@]}") |
+  tee "$SCRATCH/score.txt" || fail=1
+# A scorer that ends without a verdict has not scored.
+if [[ $fail == 0 ]] && ! grep -q '^acceptance-rust: OK' "$SCRATCH/score.txt"; then
+  echo "FAIL  the scorer gave no verdict"
+  fail=1
+fi
 
 if [[ "$(snapshot)" != "$BEFORE" ]]; then
   echo "FAIL  the repo changed while the gate ran"

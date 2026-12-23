@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+	checks,
 	decodeScip,
 	findCallTokens,
 	gate,
@@ -204,6 +205,19 @@ x.0(1); g
 	]);
 });
 
+it("finds a call whose generic arguments hold brackets", () => {
+	const source =
+		"a::<u8>(1); a::<[u8; 4]>(2); a::<{ N > 1 }>(3); a::<(u8, [u8; 2])>(4); b::<u8; (5)";
+	expect(findCallTokens("x.rs", source).map((t) => [t.name, t.column])).toEqual(
+		[
+			["a", 1],
+			["a", 13],
+			["a", 30],
+			["a", 49],
+		],
+	);
+});
+
 it("scores the CI fixture", () => {
 	const { score: s } = scoreFixture();
 	expect(at(s.wrong)).toEqual([]);
@@ -214,6 +228,7 @@ it("scores the CI fixture", () => {
 	expect(at(s.ambiguous)).toEqual(["crates/core/src/kinds.rs:104:5"]);
 	expect(at(s.unscored.filter((u) => u.why !== "no answer"))).toEqual([]);
 	expect(s.right).toBeGreaterThan(40);
+	expect(checks(s).filter((c) => !c.pass)).toEqual([]);
 });
 
 it("has answers for the fixture as it is now", () => {
@@ -342,6 +357,71 @@ it("prints links without an answer and does not score them", () => {
 	);
 });
 
+/** The checks that fail, each as its text. */
+const failed = (score: Score): string[] =>
+	checks(score)
+		.filter((c) => !c.pass)
+		.map((c) => c.text);
+
+it("passes every check on the small crate", () => {
+	expect(failed(scoreSmall())).toEqual([]);
+});
+
+it("says what a wrong call is linked to and what it should be", () => {
+	const score = scoreSmall(
+		answers(),
+		"UPDATE calls SET to_key = 'src/other.rs::dup' WHERE to_key = 'src/lib.rs::dup'",
+	);
+	expect(report(score, gate(score, [1, 1, 1]))).toContain(
+		"  src/lib.rs:6:26 dup: linked to src/other.rs::dup, defined at src/lib.rs:3:8",
+	);
+});
+
+it("throws on an answers file that is cut off", () => {
+	const data = encodeScip(answers());
+	for (const length of [data.length - 1, data.length - 30, 40, 2])
+		expect(() =>
+			decodeScip(data.subarray(0, length), sourcesOf(SMALL)),
+		).toThrow("cut off");
+});
+
+it("fails when a file with calls has no document in the answers", () => {
+	// lib.rs has every call of the small crate, so what is left out is other.rs, which has none.
+	expect(failed(scoreSmall(answers().slice(0, 1)))).toEqual([]);
+	const score = scoreSmall(answers().slice(1));
+	expect(failed(score)).toEqual([
+		"files with calls but no answers: src/lib.rs",
+	]);
+	const lines = report(score, gate(score, [1, 1, 1]));
+	expect(lines).toContain(
+		"FAIL  check: files with calls but no answers: src/lib.rs",
+	);
+	expect(lines.at(-1)).toBe("acceptance-rust: FAILED");
+});
+
+it("fails on a link that stands at no call", () => {
+	const score = scoreSmall(
+		answers(),
+		"UPDATE calls SET site_end_col = site_end_col - 1 WHERE to_key = 'src/lib.rs::b'",
+	);
+	expect(failed(score)).toEqual([
+		"links that stand at no call: src/lib.rs:6 call -> src/lib.rs::b",
+	]);
+});
+
+it.each(["src/lib.rs::a", "src/lib.rs::nowhere"])(
+	"fails on a call that its caller does not hold: %s",
+	(caller) => {
+		const score = scoreSmall(
+			answers(),
+			`UPDATE calls SET from_key = '${caller}' WHERE to_key = 'src/lib.rs::b'`,
+		);
+		expect(failed(score)).toEqual([
+			`calls outside their caller: src/lib.rs:6:21 from ${caller}`,
+		]);
+	},
+);
+
 const TOKEN: Token = {
 	file: "a.rs",
 	name: "f",
@@ -350,7 +430,8 @@ const TOKEN: Token = {
 	closeLine: 1,
 	closeColumn: 3,
 };
-const some = (n: number): Token[] => Array<Token>(n).fill(TOKEN);
+const some = (n: number): Score["wrong"] =>
+	Array<Score["wrong"][number]>(n).fill({ ...TOKEN, linked: "", expected: "" });
 const measured = (part: Partial<Score>): Score => ({
 	real: 1000,
 	right: 1000,
@@ -360,6 +441,9 @@ const measured = (part: Partial<Score>): Score => ({
 	invented: [],
 	ambiguous: [],
 	unscored: [],
+	unanswered: [],
+	strays: [],
+	misplaced: [],
 	...part,
 });
 
@@ -402,7 +486,7 @@ it("fails with no real call", () => {
 
 describe("the script", () => {
 	/** A test never builds: it uses dist as it is, and a build would change it under other tests. */
-	const run = (repo: string, answersPath: string) => {
+	const run = (repo: string, answersPath: string, script = SCRIPT) => {
 		const status = (): string =>
 			execFileSync(
 				"git",
@@ -417,7 +501,7 @@ describe("the script", () => {
 				{ encoding: "utf8" },
 			);
 		const before = status();
-		const result = spawnSync("bash", [SCRIPT, repo, answersPath], {
+		const result = spawnSync("bash", [script, repo, answersPath], {
 			encoding: "utf8",
 			env: { ...process.env, AI_CORTEX_ACCEPTANCE_SKIP_BUILD: "1" },
 		});
@@ -434,9 +518,51 @@ describe("the script", () => {
 		fs.writeFileSync(file, encodeScip(answers()));
 		const result = run(repo, file);
 		expect(result.stdout).toContain("7 real calls, 7 right");
-		expect(result.stdout).toContain("acceptance-rust: OK");
+		expect(result.stdout.trimEnd().split("\n").at(-1)).toBe(
+			"acceptance-rust: OK (the build was skipped, so dist may be stale)",
+		);
 		expect(result.status, result.stderr).toBe(0);
 	}, 120_000);
+
+	it("scores also when its folders are reached through a link", () => {
+		const linked = path.join(root, "linked");
+		fs.mkdirSync(linked);
+		for (const name of ["scripts", "dist", "node_modules", "package.json"])
+			fs.symlinkSync(path.resolve(name), path.join(linked, name));
+		const result = run(
+			fixture.dir,
+			path.join(FIXTURES, "rust-workspace.scip"),
+			path.join(linked, "scripts/acceptance-rust.sh"),
+		);
+		expect(result.stdout).toContain("PASS  criterion 2");
+		expect(result.stdout).toContain("acceptance-rust: FAILED");
+		expect(result.status, result.stderr).toBe(1);
+	}, 120_000);
+
+	it("says why the build failed", () => {
+		const bin = path.join(root, "bin");
+		fs.mkdirSync(bin);
+		fs.writeFileSync(
+			path.join(bin, "pnpm"),
+			"#!/bin/sh\necho 'error TS1005: broken'\nexit 2\n",
+			{ mode: 0o755 },
+		);
+		const result = spawnSync(
+			"bash",
+			[SCRIPT, small.dir, path.join(FIXTURES, "rust-workspace.scip")],
+			{
+				encoding: "utf8",
+				env: {
+					...process.env,
+					AI_CORTEX_ACCEPTANCE_SKIP_BUILD: "",
+					PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+				},
+			},
+		);
+		expect(result.stderr).toContain("error TS1005: broken");
+		expect(result.stderr).toContain("the build failed");
+		expect(result.status).toBe(1);
+	});
 
 	it("runs end to end and exits non-zero on the CI fixture", () => {
 		const result = run(fixture.dir, path.join(FIXTURES, "rust-workspace.scip"));
