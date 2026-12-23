@@ -37,7 +37,7 @@ This release adds Rust. Before it, a `.rs` file was only a path: no functions, n
 - **Some names may be missed.** A call through a name that another file renames, or that a `use` inside a macro brings in, may be in no list.
 - **Outside traits.** Calls through a trait from outside the repo, such as `.into()`, `?` or `==`, are mostly not listed, even those in the repo.
 - **Module scope.** In Rust, a call outside every function to a caller above the target, and a place that passes such a caller by name, are not listed.
-- **`full` is weaker outside Rust.** As before, calls at module scope and method calls on a property or a call result, such as `this.store.save()`, are not reported for TypeScript, JavaScript, Python, C and C++, so a method can show no callers and `full` although it is used. The tool description now says so.
+- **`full` is weaker outside Rust.** As before, `blast_radius` leaves out many calls in TypeScript, JavaScript, Python, C and C++, among them calls in a top-level callback, such as a test case, and method calls on a property, such as `this.store.save()`. There `full` means that no unresolved call of the name was seen, not that every caller is listed, so search the text for the name as well. The tool description now says so, and [Limitations](docs/reference/limitations.md#blast-radius) has more examples.
 - **Method calls can stay unproved.** External crates are not read, so near an import from a dependency that ai-cortex has no table for, a method call is often unproved.
 
 ## v0.20.0 (2026-12-11)

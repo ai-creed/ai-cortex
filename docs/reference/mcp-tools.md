@@ -164,7 +164,7 @@ There is one entry for each call site. `total` counts all of them and equals `un
 
 Check each entry before relying on it: open the line and decide whether it can reach your function. If it can, treat it as a caller. The index does not follow an unproved caller to its own callers, so run `blast_radius` on it when that matters.
 
-The list is not complete. Outside Rust, a method call on a property or on the result of a call, such as `this.store.save()` or `open().save()`, is in no list.
+The list is not complete. Outside Rust, many calls are in no list at all, among them calls in a test case such as `it("parses", () => { parse(); })`.
 
 #### `callersViaTrait`, `implementations` and `externalTraits`
 
@@ -183,7 +183,9 @@ These are for Rust targets and are left out when empty.
 - Its uses are not recorded as calls: a macro, constant, static, enum, trait, type, field or module.
 - It is a trait's method, and an `impl` the index did not recognize has a trait of that name with a method of that name.
 
-In the other languages `full` means only that there is no unproved caller. A function that is only called at the top level of a file, or a method that is only called as `this.store.save()`, shows no callers and `full`. So does a name that is mistyped or is no function. `full` is not a proof in any language: see [Limitations](./limitations.md#blast-radius) for what is never listed.
+In the other languages `full` means that no unresolved call of this name was seen, not that every caller is listed. Many calls are left out, among them calls at the top level of a file or in a callback there, such as a test case, and method calls on a property, such as `this.store.save()`. So a function can show no callers, or only some of them, with `full`. A name that is mistyped or is no function gives `full` too. Search the text for the name as well before you rely on the list.
+
+`full` is not a proof in any language. [Limitations](./limitations.md#blast-radius) has more examples of what is left out.
 
 ## Session Continuity
 

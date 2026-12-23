@@ -65,10 +65,19 @@ In every language:
 
 In TypeScript, JavaScript, Python, C and C++:
 
-- A call at module scope, outside every function, is not reported. A function that is only called from the top level of a file can show no callers and `full`. So does a mistyped name.
-- A method call on a property or on the result of a call, such as `this.store.save()` or `open().save()`, is not reported. A method that is only called this way shows no callers and `full`. A call on a single name, such as `store.save()`, is listed, as unproved where the target is not known.
-- A place that uses a function by name without calling it, such as `.map(parse)`, a JSX element or a Python decorator, is not listed.
-- For a constructor, `new K()` and `K()` are listed. Not listed are `super()` in a subclass and, in C++, a declaration (`K k(1);`), braces (`K{1}`), a base class initializer and `make_unique<K>()`.
+Many calls are in no list, and the answer can still be `full`. Here `full` means that no unresolved call of this name was seen, not that every caller is listed. A mistyped name gives `full` too. Search the text for the name as well before you rely on the list.
+
+Among the calls that are left out are:
+
+- A call at the top level of a file, or in an anonymous function there. Examples are a test case (`it("parses", () => { parse(); })`), an inline route handler, a method of an object literal and a Python `lambda`.
+- In Python, a call in a nested function: `parse()` in `def inner()` inside `def outer()`.
+- In C++, a call with template arguments, such as `conv<int>(1)`.
+- A call of an override through `this` or `self` in the base class. `this.step()` in `Base` is listed for `Base.step`, but not for `Sub.step`.
+- A method call on a property or on the result of a method call, such as `this.store.save()` or `x.open().save()`. In C and C++ `x.store.save()` is left out, but `this->store.save()` is listed.
+- A place that uses a function by name without calling it, such as `.map(parse)`, a JSX element or a Python decorator.
+- Some calls of a constructor: `super()` in a subclass and, in C++, a declaration (`K k(1);`), braces (`K{1}`), a base class initializer and `make_unique<K>()`. `new K()` and `K()` are listed.
+
+In a named function, calls such as `store.save()` and `open().save()` are listed, as unproved callers where the target is not known.
 
 In Rust:
 

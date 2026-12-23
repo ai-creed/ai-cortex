@@ -203,7 +203,7 @@ Anything else is `partial`. So a method that is only reached through its trait n
 
 In every language, `unprovedCallers` lists the sites behind the unresolved edges. [MCP tools](./mcp-tools.md#blast_radius) describes each section of the answer.
 
-Treat `partial` as a useful impact hint, not a complete proof. `full` has [limits](./limitations.md#blast-radius) too.
+Treat `partial` as a useful impact hint, not a complete proof. `full` has [limits](./limitations.md#blast-radius) too. Outside Rust it does not mean that every caller is listed, so search the text for the name as well.
 
 ## Adapter Model
 

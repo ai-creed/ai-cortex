@@ -166,11 +166,12 @@ describe("MCP blast_radius on Rust", () => {
 			/callers of a function, method or constructor/u,
 			/for a constructor[^.]*the class or struct itself[^.]*not 'Ranker\.constructor'/u,
 			/mostly not listed[^.]*in the repo[^.]*\.into\(\)/u,
-			/Outside Rust[^.]*leave out[^.]*this\.store\.save\(\)[^.]*top level of a file[^.]*'full'/u,
-			/Rust a constructor is always 'partial'[^.]*by name[^.]*not listed/u,
-			/empty lists with 'partial'[^.]*not indexed/u,
+			/In Rust, empty lists with 'partial'[^.]*not indexed/u,
+			/Outside Rust, 'full' does not mean that every caller is listed, only that no unresolved call of this name was seen/u,
+			/Many calls are in no list, among them[^.]*top-level callback, such as a test case/u,
+			/this\.store\.save\(\)[^.]*search the text for the name as well before you rely on the list/u,
 		])
-			expect(description).toMatch(statement);
+			expect.soft(description).toMatch(statement);
 	});
 
 	it.each([

@@ -759,13 +759,13 @@ export function createServer(): McpServer {
 			"Check each unproved entry before relying on it.\n" +
 			"- implementations (Rust): the known methods behind a trait's method.\n" +
 			"- externalTraits (Rust): traits from outside the repo. Calls through them are mostly not listed, " +
-			"even those in the repo (.into(), ?, .to_string(), ==, for).\n" +
-			"confidence is 'full' when there is no unproved caller, no caller via a trait and no external trait. " +
-			"Outside Rust the lists leave out method calls on a property or a call result (this.store.save()), " +
-			"calls at the top level of a file, uses by name without a call, and some constructor calls (super()), " +
-			"so 'full' with no callers does not mean unused; a mistyped name gives it too. " +
-			"In Rust a constructor is always 'partial', because its uses by name and in some macros are not listed; " +
-			"empty lists with 'partial' can also mean that the target is not indexed.",
+			"even those in the repo (.into(), ?, ==).\n" +
+			"confidence is 'full' only when there is no unproved caller, no caller via a trait and no external trait. " +
+			"In Rust, empty lists with 'partial' can mean that the target is not indexed. " +
+			"Outside Rust, 'full' does not mean that every caller is listed, only that no unresolved call of this name " +
+			"was seen. Many calls are in no list, among them calls in a top-level callback, such as a test case, and " +
+			"method calls on a property (this.store.save()), so search the text for the name as well before you rely " +
+			"on the list.",
 		{
 			qualifiedName: z.string().min(1),
 			file: z.string().min(1),
