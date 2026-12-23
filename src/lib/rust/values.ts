@@ -1,12 +1,13 @@
 // The functions that are named without being called, in the code that the tracker does not walk.
 import type { RefEdge } from "../models.js";
-import { type FileDecls, isFunction, stringValue } from "./declarations.js";
+import { type FileDecls, isFunction } from "./declarations.js";
 import {
 	afterGenerics,
 	isIdentifier,
 	KEYWORDS,
 	lexRust,
 	matchingBrackets,
+	stringValue,
 	type Token,
 } from "./lexer.js";
 import type { ModuleGraph, Resolution } from "./modules.js";

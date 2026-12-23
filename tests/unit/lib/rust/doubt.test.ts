@@ -474,6 +474,60 @@ describe("a name of the module under cfg, beside a glob", () => {
 		]);
 	});
 
+	it.each([
+		[
+			"in the module",
+			"mod b { pub fn free() {} } use b::*; #[cfg(x)] fn free() {}",
+			"free",
+			"b.free",
+		],
+		[
+			"by an import",
+			"mod b { pub fn free() {} } mod c { pub fn free() {} } use b::*; #[cfg(x)] use c::free;",
+			"c.free",
+			"b.free",
+		],
+		[
+			"in the module that the glob names",
+			"mod b { pub fn free() {} } mod a { pub use crate::b::*; #[cfg(x)] pub fn free() {} } use a::*;",
+			"a.free",
+			"b.free",
+		],
+		[
+			"behind two globs",
+			"mod c { pub fn free() {} } mod b { pub use crate::c::*; } mod a { pub use crate::b::*; #[cfg(x)] pub fn free() {} } use a::*;",
+			"a.free",
+			"c.free",
+		],
+		[
+			"in front of the variants of an enum",
+			"enum E { free(), Other } use E::*; #[cfg(x)] fn free() {}",
+			"free",
+			"E.free",
+		],
+	])(
+		"hides what a glob of the repo brings: %s",
+		async (_n, items, own, other) => {
+			const files = {
+				"src/lib.rs": `${items} ${caller("free();")} #[cfg(not(x))] fn of_others() { free(); }`,
+			};
+			const free = (name: string): Promise<string[]> =>
+				callsOf(files, `src/lib.rs::${name}`, "free");
+			expect(await free("run")).toEqual(["::free"]);
+			expect(await free("of_x")).toEqual([`src/lib.rs::${own}`]);
+			expect(await free("of_others")).toEqual([`src/lib.rs::${other}`]);
+		},
+	);
+
+	it("hides nothing of another glob", async () => {
+		const files = {
+			"src/lib.rs": `mod a { #[cfg(x)] pub fn free() {} } mod b { pub fn free() {} } use a::*; use b::*; ${caller("free();")}`,
+		};
+		expect(await callsOf(files, "src/lib.rs::of_x", "free")).toEqual([
+			"::free",
+		]);
+	});
+
 	it("is never certain behind a glob in the body", async () => {
 		const files = {
 			"src/lib.rs": `#[cfg(x)] mod content { pub fn free() {} } ${caller("use dep::*; content::free();")}`,

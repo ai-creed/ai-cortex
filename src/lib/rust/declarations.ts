@@ -1,6 +1,7 @@
 import type { Node, Tree } from "web-tree-sitter";
 import { rangeFromNode } from "../adapters/_range.js";
 import type { SymbolKind, SymbolNode } from "../models.js";
+import { type Attribute, attributesIn } from "./attributes.js";
 import { symbolKey } from "../symbols.js";
 import { lexRust } from "./lexer.js";
 
@@ -70,11 +71,6 @@ const TYPE_KINDS = new Set<SymbolKind>(["struct", "enum", "interface", "type"]);
 const PRIVATE: Visibility = { visibility: ["self"], exported: false };
 const PUBLIC: Visibility = { visibility: "pub", exported: true };
 
-/** The text of a string literal without its quotes, or null when it is none. */
-export function stringValue(literal: string): string | null {
-	return /^r?(#*)"(.*)"\1$/su.exec(literal)?.[2] ?? null;
-}
-
 /**
  * The nodes that have a child of this type. The parser finds a parent on a walk from the root over all that is before
  * it, so each is asked for once.
@@ -92,6 +88,10 @@ export function parentsOf(tree: Tree, type: string): Node[] {
 	return found;
 }
 
+/** What an attribute holds besides comments, as a list of one or none. */
+export const attributeOf = (item: Node): Node[] =>
+	item.namedChildren.filter((child) => child?.type === "attribute") as Node[];
+
 type Attributed = { node: Node; attributes: Node[] };
 
 const attributed = new WeakMap<Tree, ReadonlyMap<number, Attributed>>();
@@ -106,8 +106,7 @@ export function attributedIn(tree: Tree): ReadonlyMap<number, Attributed> {
 		for (const node of parent.namedChildren) {
 			if (!node || node.type.includes("comment")) continue;
 			if (node.type === "attribute_item") {
-				const attribute = node.namedChildren[0];
-				if (attribute) attributes.push(attribute);
+				attributes.push(...attributeOf(node));
 			} else if (attributes.length > 0) {
 				found.set(node.id, { node, attributes: attributes.reverse() });
 				attributes = [];
@@ -121,6 +120,19 @@ export function attributedIn(tree: Tree): ReadonlyMap<number, Attributed> {
 /** The attributes written in front of `node`, the nearest first. */
 export const attributesOf = (node: Node): readonly Node[] =>
 	attributedIn(node.tree).get(node.id)?.attributes ?? [];
+
+/** Each `name` attribute of `node`, also one in a `cfg_attr`, in the order of the file. */
+export const attributesNamed = (
+	node: Node,
+	source: string,
+	name: string,
+): Attribute[] =>
+	[...attributesOf(node)]
+		.reverse()
+		.map(({ startIndex, endIndex }) => source.slice(startIndex, endIndex))
+		.filter((text) => text.includes(name))
+		.flatMap(attributesIn)
+		.filter((attribute) => attribute.name === name);
 
 export const isFunction = (decl: Decl): boolean =>
 	decl.kind === "function" || decl.kind === "method";
@@ -175,12 +187,6 @@ export function collectDeclarations(
 			.join(".");
 
 	const visibilityOf = (node: Node): Visibility => readVisibility(node, source);
-
-	const attributeNamed = (node: Node, name: string): Node | undefined =>
-		attributesOf(node).find((attribute) => {
-			const head = attribute.namedChildren[0];
-			return head && textOf(head) === name;
-		});
 
 	function emit(
 		node: Node,
@@ -321,7 +327,9 @@ export function collectDeclarations(
 					node,
 					"macro",
 					context,
-					attributeNamed(node, "macro_export") ? PUBLIC : PRIVATE,
+					attributesNamed(node, source, "macro_export").length > 0
+						? PUBLIC
+						: PRIVATE,
 				);
 				return;
 			case "mod_item":

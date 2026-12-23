@@ -1,4 +1,5 @@
 import type { Node } from "web-tree-sitter";
+import { type Attribute, attributesIn } from "../attributes.js";
 import { attributesOf, type Decl, type FileDecls } from "../declarations.js";
 import { isIdentifier, lexRust } from "../lexer.js";
 import { mayImplement } from "../macro-calls.js";
@@ -9,7 +10,7 @@ import { words } from "../std-table.js";
 import type { MethodIndex } from "./method-index.js";
 
 const BUILT_IN_ATTRIBUTES = words(
-	"cfg cfg_attr derive doc path allow warn deny forbid expect deprecated must_use non_exhaustive repr no_mangle export_name link link_name link_section inline cold track_caller target_feature used macro_use macro_export test should_panic ignore automatically_derived unsafe feature global_allocator panic_handler proc_macro proc_macro_derive proc_macro_attribute",
+	"cfg derive doc path allow warn deny forbid expect deprecated must_use non_exhaustive repr no_mangle export_name link link_name link_section inline cold track_caller target_feature used macro_use macro_export test should_panic ignore automatically_derived unsafe feature global_allocator panic_handler proc_macro proc_macro_derive proc_macro_attribute",
 );
 const TOOLS = words("rustfmt clippy diagnostic");
 const BUILT_IN_DERIVES = words(
@@ -31,40 +32,23 @@ const namesIn = (text: string): string[] =>
 		.filter(isIdentifier)
 		.map((token) => token.text.replace(/^r#/u, ""));
 
-/** The parts of a list at its top level. */
-function split(list: string): string[] {
-	const parts: string[] = [];
-	let depth = 0;
-	let from = 0;
-	for (let i = 0; i < list.length; i++) {
-		if ("([{".includes(list[i])) depth++;
-		else if (")]}".includes(list[i])) depth--;
-		else if (list[i] === "," && depth === 0) {
-			parts.push(list.slice(from, i));
-			from = i + 1;
-		}
-	}
-	parts.push(list.slice(from));
-	return parts.map((part) => part.trim()).filter(Boolean);
-}
-
-/** Whether an attribute, written without `#[` and `]`, may run a macro that is not built in. */
-function runsMacro(attribute: string): boolean {
-	const head = /^(?:::)?\s*(\w+)/u.exec(attribute)?.[1] ?? "";
-	const inside = /\((.*)\)\s*$/su.exec(attribute)?.[1] ?? "";
-	if (head === "derive")
-		return split(inside).some((path) => {
-			const segments = path.split("::").map((s) => s.trim());
+/** Whether an attribute may run a macro that is not built in. */
+function runsMacro({ name, given }: Attribute): boolean {
+	if (name === "derive")
+		return given.some((path) => {
+			const segments = path.split("::");
 			const isStd =
 				segments.length === 1 || ["std", "core", ""].includes(segments[0]);
 			return !isStd || !BUILT_IN_DERIVES.has(segments.at(-1)!);
 		});
-	if (head === "cfg_attr") return split(inside).slice(1).some(runsMacro);
+	const [head] = name.split("::");
 	return !BUILT_IN_ATTRIBUTES.has(head) && !TOOLS.has(head);
 }
 
 const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>
-	attributesOf(node).some((a) => runsMacro(textIn(file.source, a)));
+	attributesOf(node).some((a) =>
+		attributesIn(textIn(file.source, a)).some(runsMacro),
+	);
 
 const isInFunction = (node: Node): boolean => {
 	for (let up = node.parent; up; up = up.parent)

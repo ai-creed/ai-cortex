@@ -42,7 +42,7 @@ function repoNames(graph: ModuleGraph): {
 			if (
 				kind === "function" &&
 				attributesOf(node).some((a) =>
-					source.startsWith("proc_macro", a.startIndex),
+					/\bproc_macro/u.test(source.slice(a.startIndex, a.endIndex)),
 				)
 			)
 				own.add(name);

@@ -3,7 +3,7 @@ import { blocksAround } from "../blocks.js";
 import type { Ways } from "../cfg.js";
 import { waysOf } from "../conditions.js";
 import {
-	attributesOf,
+	attributesNamed,
 	type Decl,
 	type FileDecls,
 	type ImplDecl,
@@ -582,25 +582,20 @@ function defaultsOf(
 	return [...ofModules, ...(defaultsIn(file).get(trait) ?? [])];
 }
 
-const DERIVE = /\bderive\s*\(([^)]*)\)/u;
-
 function addTypes(index: MethodIndex, file: FileDecls): void {
 	for (const decl of file.decls) {
 		if (decl.kind === "interface") addTrait(index, file, decl);
 		if (decl.kind !== "struct" && decl.kind !== "enum") continue;
 		const generic = decl.node.childForFieldName("type_parameters") !== null;
-		const own = waysOf(index.graph, file, decl.modPath, decl.node);
-		const derives = attributesOf(decl.node).flatMap((attribute) => {
-			const written = textIn(file.source, attribute);
-			const list = DERIVE.exec(written)?.[1];
-			const ways = written.startsWith("cfg_attr")
-				? own.map((way) => [...way, written])
-				: own;
-			return (list?.split(",") ?? [])
-				.map((path) => path.trim().split("::").at(-1)!)
-				.filter((name) => DERIVABLE.has(name))
-				.map((name) => ({ name, ways, generic }));
-		});
+		const derives = attributesNamed(decl.node, file.source, "derive").flatMap(
+			({ given, when }) => {
+				const ways = waysOf(index.graph, file, decl.modPath, decl.node, when);
+				return given
+					.map((path) => path.split("::").at(-1)!)
+					.filter((name) => DERIVABLE.has(name))
+					.map((name) => ({ name, ways, generic }));
+			},
+		);
 		if (derives.length > 0)
 			index.derives.set(decl.key, [
 				...(index.derives.get(decl.key) ?? []),

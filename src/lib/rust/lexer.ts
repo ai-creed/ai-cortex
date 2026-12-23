@@ -84,6 +84,11 @@ function readString(
 	return { end: i + 1, escapes };
 }
 
+/** The text of a string literal without its quotes, or null when it is none. */
+export function stringValue(literal: string): string | null {
+	return /^r?(#*)"(.*)"\1$/su.exec(literal)?.[2] ?? null;
+}
+
 /**
  * Whether `bracket` behind `tokens` holds a token tree: it opens a macro call, the body of a `macro_rules!` or an
  * attribute.

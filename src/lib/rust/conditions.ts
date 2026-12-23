@@ -1,13 +1,17 @@
 import type { Node, Tree } from "web-tree-sitter";
-import type { Crate } from "./cargo.js";
 import {
-	certainNames,
 	conditionsFrom,
-	coversAll,
-	opposite,
-	type Ways,
-} from "./cfg.js";
-import { attributedIn, type FileDecls, parentsOf } from "./declarations.js";
+	TEST_ATTRIBUTES,
+	testCondition,
+} from "./attributes.js";
+import type { Crate } from "./cargo.js";
+import { certainNames, coversAll, opposite, type Ways } from "./cfg.js";
+import {
+	attributedIn,
+	attributeOf,
+	type FileDecls,
+	parentsOf,
+} from "./declarations.js";
 import {
 	type Module,
 	type ModuleGraph,
@@ -50,7 +54,7 @@ function gatesIn(tree: Tree, source: string): readonly Gate[] {
 		);
 		add(
 			node,
-			inner.flatMap((child) => child?.namedChildren[0] ?? []),
+			inner.flatMap((child) => attributeOf(child!)),
 		);
 	}
 	const nested = nest(found);
@@ -154,6 +158,9 @@ export function heldWith(all: readonly Held[], ways: Ways): readonly Held[] {
 const OF_TARGET = /^(?:unix|windows|target_\w+|panic|miri)$/u;
 const OF_CRATE = new Set(["test", "doc", "doctest", "proc_macro"]);
 const OPERATORS = new Set(["cfg", "all", "any", "not"]);
+const CONSTANTS = new Set(["true", "false"]);
+// Cargo builds these with `test` only.
+const TEST_CRATES = new Set<Crate["kind"] | undefined>(["test", "bench"]);
 
 // Far more than the lines of real packages turn on.
 const MOST_FEATURES = 1000;
@@ -162,22 +169,40 @@ const MOST_FEATURES = 1000;
 export class CrateConditions {
 	private readonly marked = new Map<string, string>();
 	private readonly sets = new Map<string, Held>();
+	private readonly always: readonly string[]; // the names that are on in every build of the crate
+	private readonly test: string;
+	private readonly underTest: readonly string[];
 
 	constructor(
 		private readonly crate: Crate | null,
 		private readonly id: string,
-	) {}
+	) {
+		this.test = `${id}:test`;
+		this.always = TEST_CRATES.has(crate?.kind) ? [this.test] : [];
+		// No macro of that name is known to leave out its function under `test`.
+		this.underTest = this.own(TEST_ATTRIBUTES.map(testCondition)).flatMap(
+			certainNames,
+		);
+	}
 
 	private mark(condition: string): string {
 		return condition.replace(
 			/"(?:[^"\\]|\\.)*"|([^\s"(),=]+)(?=(\(?))/gu,
 			(whole, name: string | undefined, list: string) => {
-				if (name === undefined || (list && OPERATORS.has(name))) return whole;
+				if (name === undefined || (list ? OPERATORS : CONSTANTS).has(name))
+					return whole;
 				if (OF_TARGET.test(name)) return whole;
-				const isOfCrate = !this.crate || OF_CRATE.has(name);
+				const isOfCrate =
+					!this.crate || OF_CRATE.has(name) || name.startsWith("#");
 				return `${isOfCrate ? this.id : this.crate!.package}:${name}`;
 			},
 		);
+	}
+
+	private turnsOn(name: string): readonly string[] {
+		return name === this.test
+			? this.underTest
+			: (this.crate?.turnsOn(name) ?? []);
 	}
 
 	/** `conditions` as written in a file of the crate, with every name marked by whose it is. */
@@ -199,11 +224,11 @@ export class CrateConditions {
 		const key = all.join("\0");
 		let held = this.sets.get(key);
 		if (!held) {
-			const names = new Set(all.flatMap(certainNames));
+			const names = new Set([...this.always, ...all.flatMap(certainNames)]);
 			// The set grows while it is read.
 			for (const name of names) {
 				if (names.size > MOST_FEATURES) break;
-				for (const other of this.crate?.turnsOn(name) ?? []) names.add(other);
+				for (const other of this.turnsOn(name)) names.add(other);
 			}
 			held = {
 				key: `${this.id}\0${key}`,
@@ -232,9 +257,14 @@ export function heldAt(
 ): Held {
 	if (at === undefined) return module.held;
 	const { tree, source } = graph.files.get(module.file)!;
-	const own = conditionsOfGate(around(gatesIn(tree, source), at + 1));
-	if (own.length === 0) return module.held;
+	const written = conditionsOfGate(around(gatesIn(tree, source), at + 1));
+	if (written.length === 0) return module.held;
 	const { conditions } = module.crate;
+	const own = written.map((condition) =>
+		condition.replace(/#\[(\w+)\]/gu, (attribute, name: string) =>
+			module.testsOfStd.has(name) ? "test" : attribute,
+		),
+	);
 	return conditions.hold([...module.conditions, ...conditions.own(own)]);
 }
 
@@ -267,12 +297,16 @@ export const ALWAYS: Ways = [[]];
 
 const known = new WeakMap<ModuleGraph, Map<string, Ways>>();
 
-/** The conditions of an item, for each module that its file is. All that is under the same attributes gets one answer. */
+/**
+ * The conditions of an item and `more`, for each module that its file is. All that is under the same attributes gets one
+ * answer.
+ */
 export function waysOf(
 	graph: ModuleGraph,
 	{ file, source, tree }: FileDecls,
 	modPath: readonly string[],
 	item: Node,
+	more: readonly string[] = [],
 ): Ways {
 	let answers = known.get(graph);
 	if (!answers) {
@@ -280,10 +314,13 @@ export function waysOf(
 		known.set(graph, answers);
 	}
 	const gate = around(gatesIn(tree, source), item.startIndex + 1);
-	const key = `${scopeKey(file, modPath)}\0${gate?.from}\0${gate?.to}`;
+	const key = [scopeKey(file, modPath), gate?.from, gate?.to, ...more].join(
+		"\0",
+	);
 	let ways = answers.get(key);
 	if (!ways) {
-		ways = readWays(graph, file, modPath, conditionsOfGate(gate));
+		const written = [...conditionsOfGate(gate), ...more];
+		ways = readWays(graph, file, modPath, written);
 		answers.set(key, ways);
 	}
 	return ways;

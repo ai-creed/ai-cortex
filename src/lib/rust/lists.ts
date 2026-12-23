@@ -1,5 +1,6 @@
 import type { Node } from "web-tree-sitter";
-import { conditionsFrom, coversAll } from "./cfg.js";
+import { conditionsFrom } from "./attributes.js";
+import { coversAll } from "./cfg.js";
 
 /** An entry of a list: a parameter, an argument, a field, a generic, an element, a match arm or a statement. */
 export type Entry = {

@@ -1,3 +1,4 @@
+import { TEST_ATTRIBUTES } from "./attributes.js";
 import type { Crate } from "./cargo.js";
 import { heldInEach } from "./conditions.js";
 import { type Decl, type FileDecls, isFunction } from "./declarations.js";
@@ -18,6 +19,7 @@ import {
 	type Brings,
 	declsNamed,
 	isAbsent,
+	isAttributeOfStd,
 	isOurs,
 	leavesRepo,
 	leftUnder,
@@ -52,6 +54,10 @@ export function buildModules(
 	readGenerated(graph);
 	resolveImports(graph);
 	graph.frozen = true;
+	for (const module of graph.modules)
+		module.testsOfStd = new Set(
+			TEST_ATTRIBUTES.filter((name) => isAttributeOfStd(graph, module, name)),
+		);
 	return graph;
 }
 
@@ -191,7 +197,9 @@ export function resolvePath(
 	if (!decided) {
 		const left = readings.map((r, i) => leftUnder(r, () => all[i]));
 		decided = joined(left, ns);
-		if (decided.kind === "unknown") decided = always;
+		// With nothing left the code cannot be there, or something was not seen.
+		if (decided.kind === "unknown" && left.some((r) => r.length > 0))
+			decided = always;
 		under.set(held, decided);
 	}
 	return decided;
@@ -222,7 +230,9 @@ function readPath(
 	const found = joined(readings, ns);
 	const all = readings.flat();
 	const isOpen = found.kind === "unknown" || isAmbiguous(found);
-	const depends = isOpen && all.some((t) => t.only || t.unless);
+	const depends =
+		(isOpen && all.some((t) => t.only || t.unless)) ||
+		(all.length > 0 && all.every((t) => t.unless));
 	return {
 		always:
 			found.kind === "unknown" && all.some(isOurs)

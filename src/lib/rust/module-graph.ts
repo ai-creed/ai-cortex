@@ -2,7 +2,7 @@ import type { Node } from "web-tree-sitter";
 import type { ImportEdge, SymbolKind } from "../models.js";
 import type { Crate } from "./cargo.js";
 import type { Ways } from "./cfg.js";
-import type { CrateConditions, Held } from "./conditions.js";
+import type { CrateConditions, Held, Verdict } from "./conditions.js";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
 import type { Entry as ListEntry } from "./lists.js";
 
@@ -122,6 +122,7 @@ export type Module = {
 	unlisted: ReadonlySet<string> | null;
 	generated: Generated | null;
 	mayImport: boolean; // an item macro or an unparsed region here may add a `use` line
+	testsOfStd: ReadonlySet<string>; // which of `test` and `bench` are certainly the attributes of std here
 };
 
 /** One crate, or a file that no crate reaches. */
@@ -130,7 +131,8 @@ export type CrateContext = {
 	conditions: CrateConditions;
 	root: Module;
 	macros: Map<string, Target[]>; // every `macro_rules!`, exported or not
-	noStd: "no" | "yes" | "maybe";
+	takesMacros: boolean; // `#[macro_use]` brings all those of another crate than std
+	noStd: Verdict;
 };
 
 export type ModuleGraph = {

@@ -1552,7 +1552,7 @@ it.each([
 	[
 		"no cfg, for a name that it lacks",
 		"fn run() { util::gone::go(); }",
-		"::go",
+		"none",
 	],
 ])(
 	"takes a gated module and not the crate of its name in %s",

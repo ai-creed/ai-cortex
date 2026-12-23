@@ -15,9 +15,10 @@ const SAME = new Map([
 	['target_os="windows"', "windows"],
 ]);
 
-// `target_family`, `target_feature` and `target_has_atomic` can have several values at once.
+// `target_family`, `target_feature` and `target_has_atomic` can have several values at once. One with an escape may be
+// another one written in a different way.
 const ONE_VALUE =
-	/^(target_(?:abi|arch|endian|env|os|pointer_width|vendor)|panic)=/u;
+	/^(target_(?:abi|arch|endian|env|os|pointer_width|vendor)|panic)=[^\\]*$/u;
 
 const keyOf = (atom: string): string | undefined =>
 	atom === "windows" ? "target_os" : ONE_VALUE.exec(atom)?.[1];
@@ -57,6 +58,8 @@ function parse(text: string): Predicate | null {
 				return { k: name, of };
 		} else if (tokens[at]?.startsWith('"')) at++;
 		const atom = tokens.slice(from, at).join("");
+		if (atom === "true") return { k: "all", of: [] };
+		if (atom === "false") return { k: "any", of: [] };
 		return { k: "atom", text: SAME.get(atom) ?? atom };
 	};
 	const whole = tokens.length > 0 ? one() : null;
@@ -77,46 +80,6 @@ function holds(predicate: Predicate, on: ReadonlySet<string>): boolean {
 		case "not":
 			return !predicate.of.some((p) => holds(p, on));
 	}
-}
-
-// Real code does not put one `cfg_attr` into another more than once.
-const MAX_NESTED = 8;
-
-const STRING_OR_SPACE = /("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*|\s+/gu;
-
-/** What stands between the commas of `name(...)`, outside of the lists in it. */
-function argumentsOf(text: string): string[] {
-	const inside = text.slice(text.indexOf("(") + 1, text.lastIndexOf(")"));
-	const found = [""];
-	let depth = 0;
-	for (const [token] of inside.matchAll(
-		/"(?:[^"\\]|\\.)*"|[()[\]{},]|[^()[\]{},"]+|"/gu,
-	)) {
-		if (token === "," && depth === 0) {
-			found.push("");
-			continue;
-		}
-		if ("([{".includes(token)) depth++;
-		else if (")]}".includes(token)) depth--;
-		found[found.length - 1] += token;
-	}
-	return found.filter(Boolean);
-}
-
-/**
- * The `cfg(...)` texts that have to hold for what an attribute is on. `cfg_attr(a, cfg(b))` adds a `cfg` where `a` holds,
- * so there `b` has to hold or `a` not to.
- */
-export function conditionsFrom(attribute: string, nested = 0): string[] {
-	if (!/^\s*cfg/u.test(attribute)) return [];
-	const text = attribute.replace(STRING_OR_SPACE, (_, string) => string ?? "");
-	if (text.startsWith("cfg(")) return [text];
-	if (!text.startsWith("cfg_attr(") || !text.includes("cfg(")) return [];
-	if (nested > MAX_NESTED) return [text];
-	const [when, ...attributes] = argumentsOf(text);
-	return attributes
-		.flatMap((inner) => conditionsFrom(inner, nested + 1))
-		.map((inner) => `cfg(any(not(${when}),${inner.replace(/^cfg/u, "all")}))`);
 }
 
 const allOf = (conditions: readonly string[]): string =>

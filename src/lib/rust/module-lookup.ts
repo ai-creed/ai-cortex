@@ -139,7 +139,8 @@ type Seen = {
 	at: Module;
 	from: Module;
 	gated: boolean;
-	under: readonly string[];
+	under: readonly string[]; // the conditions of the globs on the way
+	nearer: Ways; // where one of these holds, a module on the way has the name itself, and that hides what its globs bring
 	veiled: boolean;
 };
 
@@ -249,15 +250,22 @@ function lookup(
 	const result: Lookup = { found: [], gated: true, ways, ...noDoubt() };
 	let ofModule = 0; // how much of what is found stands in the module itself
 	let isNamed = false; // by what a macro is seen to define
-	// `under`: the conditions of the globs on the way.
 	const queue: Seen[] = [
-		{ at: module, from: viewer, gated: false, under: [], veiled: false },
+		{
+			at: module,
+			from: viewer,
+			gated: false,
+			under: [],
+			nearer: [],
+			veiled: false,
+		},
 	];
 	const seen = new Set([`${module.id}:${viewer.id}`]);
 	// The queue grows while it is read.
-	for (const { at, from, gated, under, veiled: isVeiled } of queue) {
+	for (const { at, from, gated, under, nearer, veiled: isVeiled } of queue) {
 		let veiled = isVeiled;
 		let taken = false;
+		let unless = nearer.length > 0 ? nearer : undefined;
 		const add = (
 			targets: Target[],
 			conditions: readonly string[],
@@ -268,11 +276,12 @@ function lookup(
 			const only = inDoubt ? [way] : undefined;
 			for (const target of targets) {
 				const seenAs = veiled && target.kind !== "outside" ? UNKNOWN : target;
-				result.found.push(reachedBy(seenAs, { only }));
+				result.found.push(reachedBy(seenAs, { only, unless }));
 			}
 			result.gated &&= inDoubt;
 			if (targets.some((t) => hides(t, ns))) ways.push(way);
 		};
+		const before = ways.length;
 		const take = (
 			targets: Target[],
 			visibility: Visibility,
@@ -311,6 +320,7 @@ function lookup(
 			mayBeType ||= ns === "type" && imp.mayBeType;
 		}
 		if (taken) continue;
+		if (ways.length > before) unless = [...nearer, ...ways.slice(before)];
 		// It stands before what the globs bring, and beside an item of its name it cannot be a type.
 		veiled ||= mayBeType;
 		result.veiled ||= mayBeType;
@@ -334,6 +344,7 @@ function lookup(
 						from: at,
 						gated: inDoubt,
 						under: [...under, ...conditions],
+						nearer: unless ?? [],
 						veiled,
 					});
 				} else if (source.kind === "outside") {
@@ -365,6 +376,31 @@ function lookup(
 	result.hidden &&= result.found.length === 0;
 	if (cacheKey) graph.lookups.set(cacheKey, result);
 	return result;
+}
+
+/** Whether nothing in the module can give the name of an attribute of std to another macro. */
+export function isAttributeOfStd(
+	graph: ModuleGraph,
+	module: Module,
+	name: string,
+): boolean {
+	const { crate } = module;
+	const { found, unresolved, hidden, macros, outside } = lookup(
+		graph,
+		module,
+		name,
+		"macro",
+		module,
+	);
+	return (
+		!unresolved &&
+		!hidden &&
+		!macros?.has(name) &&
+		!crate.macros.has(name) &&
+		!crate.takesMacros &&
+		found.every((t) => t.kind === "outside" && STD_CRATES.has(t.path[0])) &&
+		outside.every(([root]) => STD_CRATES.has(root))
+	);
 }
 
 /**
@@ -1003,8 +1039,6 @@ export function resolveSegments(
 		targets = left.length > 0 ? unique(left) : [ABSENT];
 	}
 	if (targets.includes(TOO_MANY)) return [TOO_MANY];
-	// A macro may define in the module of the repo what only the crate of its name is seen to have.
-	if (targets.every((t) => t.unless)) return [UNKNOWN];
 	if (inUse) {
 		// Imports of one name take each other's targets, and would list them again in every round.
 		const distinct = unique(targets);
