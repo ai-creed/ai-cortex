@@ -75,10 +75,22 @@ function openerOf(
 	return undefined;
 }
 
-/** Where the argument list that closes the code starts, with its generic arguments. */
+function isBalanced(tokens: Token[]): boolean {
+	let depth = 0;
+	for (const { text } of tokens) {
+		if (text === "(") depth++;
+		else if (text === ")" && --depth < 0) return false;
+	}
+	return depth === 0;
+}
+
+/**
+ * Where the argument list that closes the code starts, with its generic arguments. Code whose brackets do not balance
+ * holds a literal that the patterns misread, and then the bracket found could be that of an inner call.
+ */
 function argumentsStart(tokens: Token[]): number | undefined {
 	const last = tokens.length - 1;
-	if (tokens[last]?.text !== ")") return undefined;
+	if (tokens[last]?.text !== ")" || !isBalanced(tokens)) return undefined;
 	let open = openerOf(tokens, last, "(", ")");
 	if (open !== undefined && tokens[open - 1]?.text === ">")
 		open = openerOf(tokens, open - 1, "<", ">");

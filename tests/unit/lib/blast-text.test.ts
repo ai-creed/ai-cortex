@@ -107,6 +107,10 @@ describe("calledName", () => {
 		["a regex", "a.ts", "x.save(/\\)\\)/,\nx.save(1))"],
 		["a nested f-string", "a.py", "x.save(f'{x[')']}',\nx.save(1))"],
 		["generic arguments", "a.rs", "x.save::<{ 1 > 2 }>(\nx.save(1))"],
+		["an inner C++ raw string", "a.cpp", 'x.save(\ny.save(R"("(()"))'],
+		["an inner nested template", "a.ts", "x.save(\ny.save(`${`(`}`))"],
+		["an inner regex", "a.ts", "x.save(\ny.save(/\\(/))"],
+		["an inner nested f-string", "a.py", "x.save(\ny.save(f'{x['(']}'))"],
 	])(
 		"takes no name where several are inside and %s hides the arguments",
 		(_, file, source) =>
