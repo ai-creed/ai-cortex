@@ -16,7 +16,7 @@ const BUILT_IN_DERIVES = words(
 	"Clone Copy Debug Default PartialEq Eq PartialOrd Ord Hash",
 );
 // Macros of std that add no `impl` whatever they are given.
-const PLAIN_MACROS = words(
+export const PLAIN_MACROS = words(
 	"assert assert_eq assert_ne debug_assert debug_assert_eq debug_assert_ne compile_error concat thread_local include include_str include_bytes env option_env stringify format_args",
 );
 

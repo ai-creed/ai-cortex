@@ -19,6 +19,7 @@ import type { SelfForm, Ty } from "../types.js";
 import { type Dependencies, dependenciesOf, tableOf } from "./dependencies.js";
 import {
 	type Form,
+	type LooseImpl,
 	type Method,
 	type MethodIndex,
 	SELF_SHAPES,
@@ -215,16 +216,17 @@ export function implMethods(
 		type.k === "repo"
 			? (index.inherent.get(type.decl.key) ?? [])
 			: type.k === "bound" && type.dyn && type.traits.length === 1
-				? // `dyn Port` and `dyn Port + Send` are two types, each with its own impls.
-					(index.dynInherent.get(`r:${type.traits[0].key}`) ?? []).filter(
-						(impl) => match(impl.target, type, new Map()) === "yes",
-					)
+				? (index.dynInherent.get(`r:${type.traits[0].key}`) ?? [])
 				: [];
 	return impls.flatMap((impl) => {
 		const methods = impl.methods.get(name);
 		if (!methods) return [];
+		// `dyn Port` and `dyn Port + Send` are two types, each with its own impls.
+		const isDyn = match(impl.target, type, new Map());
 		const fit =
-			type.k === "repo" ? fits(env, impl, type) : impl.fixed ? "maybe" : "yes";
+			type.k === "repo"
+				? fits(env, impl, type)
+				: least(isDyn, impl.fixed ? "maybe" : "yes");
 		if (fit === "no") return [];
 		return methods.flatMap((method) => {
 			const form = shape === null ? "yes" : formFits(method.form, shape);
@@ -541,13 +543,13 @@ export function traitCandidates(
 	// rustc passes over an unstable method of std when anything else fits.
 	const unstable = std && STD_UNSTABLE.has(`${trait.name}.${name}`);
 	let sure = false;
-	const unsure: number[] = [];
+	const unsure = new Set<Candidate>();
 	for (const impl of implsFor(env, trait, type)) {
 		const { form, methods } = implForm(query, impl, declared ?? [], shape);
 		if (form === "no") continue;
 		const fit = fits(env, impl, type);
 		if (fit === "no") continue;
-		if (!impl.traitArgs && fit === "yes") sure = true;
+		if (impl.unique && fit === "yes") sure = true;
 		const gated = methods?.every((m) => under(env, m.conditions)) ?? true;
 		for (const [i, target] of implTargets(
 			query,
@@ -556,23 +558,22 @@ export function traitCandidates(
 			methods,
 		).entries()) {
 			const isDefault = !methods || i > 0;
-			if (!impl.traitArgs && fit !== "yes") unsure.push(found.length);
-			found.push(
-				candidate(type, {
-					target,
-					sure:
-						!(unstable && isDefault) &&
-						[inside, fit, form, knownOf(gated)].every((k) => k === "yes"),
-					inherent: false,
-					trait: trait.id,
-					std: std && isDefault,
-				}),
-			);
+			const made = candidate(type, {
+				target,
+				sure:
+					!(unstable && isDefault) &&
+					[inside, fit, form, knownOf(gated)].every((k) => k === "yes"),
+				inherent: false,
+				trait: trait.id,
+				std: std && isDefault,
+			});
+			if (impl.unique && fit !== "yes") unsure.add(made);
+			found.push(made);
 		}
 	}
 	// Impls of one trait do not overlap, so beside one that is certain an uncertain one cannot hold.
-	if (sure) for (const i of unsure.reverse()) found.splice(i, 1);
-	if (sure || !isDeclared) return found;
+	if (sure) return found.filter((made) => !unsure.has(made));
+	if (!isDeclared) return found;
 	const has = hasTraitRef(env, type, trait, false, true);
 	if (has === "no") return found;
 	const form =
@@ -620,20 +621,31 @@ function mayBeStd(type: Ty, depth: number, name: string): boolean {
 	);
 }
 
-/** Whether a macro may give the type an inherent method that the source does not show. */
-export function mayBeMacro(query: Query, type: Ty): boolean {
-	const { env, name } = query;
-	if (type.k !== "repo" || !isOpen(env.index, type.decl)) return false;
-	// A type cannot have two inherent methods of one name.
-	return !(env.index.inherent.get(type.decl.key) ?? []).some(
+/** Whether an inherent method of the name is certain. A type cannot have two of them. */
+const hasOwn = ({ env, name }: Query, type: Ty & { k: "repo" }): boolean =>
+	(env.index.inherent.get(type.decl.key) ?? []).some(
 		(impl) => impl.methods.has(name) && fits(env, impl, type) === "yes",
 	);
-}
+
+/** Whether a macro may give the type an inherent method that the source does not show. */
+export const mayBeMacro = (query: Query, type: Ty): boolean =>
+	type.k === "repo" &&
+	isOpen(query.env.index, type.decl) &&
+	!hasOwn(query, type);
 
 /** What the impls of bodies and of types without a name may add to the type. */
 export function looseCandidates(query: Query, type: Ty): Candidate[] {
-	return (query.env.index.loose.get(query.name) ?? [])
-		.filter((impl) => mayBeLoose(impl, type))
+	const { env, name } = query;
+	// Impls of one trait do not overlap.
+	const isTaken = ({ trait, of }: LooseImpl): boolean =>
+		trait === null
+			? type.k === "repo" && hasOwn(query, type)
+			: of !== null &&
+				implsFor(env, of, type).some(
+					(impl) => impl.unique && fits(env, impl, type) === "yes",
+				);
+	return (env.index.loose.get(name) ?? [])
+		.filter((impl) => mayBeLoose(impl, type) && !isTaken(impl))
 		.map((impl) =>
 			candidate(type, { target: "unknown", inherent: impl.trait === null }),
 		);

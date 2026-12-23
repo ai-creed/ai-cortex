@@ -16,10 +16,18 @@ import {
 import { addTo, memberKey, scopeAt, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { conditionsOf } from "../module-tree.js";
-import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
+import type { ModuleGraph, Scope } from "../modules.js";
+import { STD_CRATES } from "../prelude.js";
 import { STD_TRAITS } from "../std-names.js";
 import { words } from "../std-table.js";
 import { printTy, type SelfForm, type Ty, typeOf } from "../types.js";
+import {
+	type Aliases,
+	aliasesOf,
+	importedAs,
+	namesAlias,
+	namesFor,
+} from "./aliases.js";
 import {
 	type BoundRef,
 	readBounds,
@@ -57,7 +65,7 @@ export type ImplHeader = {
 	params: ReadonlyMap<string, Param>;
 	predicates: readonly Predicate[];
 	fixed: boolean; // it writes what `Ty` does not keep, such as an array length
-	words: ReadonlySet<string> | null; // of a target that is not known; null when one of them is an alias
+	words: ReadonlySet<string> | null; // the names that a target which is not known may be of; null when it may be any type
 	conditions: readonly string[];
 };
 
@@ -65,7 +73,7 @@ export type InherentImpl = ImplHeader & { methods: Map<string, Method[]> };
 
 export type TraitImpl = ImplHeader & {
 	trait: TraitRef;
-	traitArgs: boolean; // there may be other impls of the trait for the same type
+	unique: boolean; // two such impls of one trait cannot cover one type
 	written: Map<string, Method[]>;
 	derefTarget: Ty | null; // `type Target`, of a `Deref`
 };
@@ -79,11 +87,9 @@ export type TraitInfo = {
 };
 
 /** An `impl` that the declarations do not hold: in a body, or for a type that they cannot name. */
-export type LooseImpl = {
-	types: ReadonlySet<string> | null; // the keys of the types, when they resolve
-	words: ReadonlySet<string>;
-	blanket: boolean;
+export type LooseImpl = Pick<ImplHeader, "target" | "words"> & {
 	trait: string | null; // the last name of its trait
+	of: TraitRef | null; // its trait, unless that has arguments: then there may be others for the same type
 	methods: Set<string>;
 };
 
@@ -129,6 +135,8 @@ export const isParameter = (
 ): t is Ty & { k: "std"; name: `$${string}` } =>
 	t.k === "std" && t.name.startsWith(PARAMETER);
 
+export const OUTSIDE = "outside";
+
 /** What the targets of impls and the types that they may cover are sorted by; null for what any of them may be. */
 export function targetKey(t: Ty): string | null {
 	switch (t.k) {
@@ -141,7 +149,7 @@ export function targetKey(t: Ty): string | null {
 		case "bound":
 			return "dyn";
 		case "outside":
-			return "outside";
+			return OUTSIDE;
 		default:
 			return null;
 	}
@@ -185,44 +193,6 @@ export const parameterNames = (
 		return name ? textIn(file.source, name) : "";
 	});
 
-const wordsOf = (node: Node, source: string): string[] =>
-	textIn(source, node).match(/\w+/gu) ?? [];
-
-const SHAPES: Record<string, string> = {
-	tuple_type: "tuple",
-	unit_type: "tuple",
-	pointer_type: "pointer",
-	function_type: "fn",
-};
-
-/** The words of a type, with what `Ty` calls the parts of it that are written without a name. */
-function namesIn(node: Node, source: string): Set<string> {
-	const names = new Set(wordsOf(node, source));
-	const add = (at: Node): void => {
-		const shape =
-			at.type === "array_type"
-				? at.childForFieldName("length")
-					? "array"
-					: "slice"
-				: SHAPES[at.type];
-		if (shape) names.add(shape);
-		for (const child of at.namedChildren) if (child) add(child);
-	};
-	add(node);
-	return names;
-}
-
-/** The names that stand for a type of another name: type aliases and renamed imports. */
-const aliasesIn = (files: ReadonlyMap<string, FileDecls>): Set<string> =>
-	new Set(
-		[...files.values()].flatMap((file) => [
-			...file.decls.filter((d) => d.kind === "type").map((d) => d.name),
-			...file.uses.flatMap((use) =>
-				use.alias && use.alias !== "_" ? use.alias : [],
-			),
-		]),
-	);
-
 const writesArguments = (node: Node): boolean =>
 	node.descendantsOfType("function_type").length > 0 ||
 	node
@@ -249,19 +219,42 @@ const implScope = (
 	at: type.startIndex,
 });
 
+function targetOf(
+	graph: ModuleGraph,
+	scope: Scope,
+	type: Node,
+	read: (node: Node) => Ty,
+	aliases: Aliases,
+): Ty {
+	const target = read(type);
+	const path =
+		target.k === "unknown" ? importedAs(graph, scope, type, aliases) : null;
+	if (!path || STD_CRATES.has(path[0])) return target;
+	const args = type.childForFieldName("type_arguments")?.namedChildren ?? [];
+	return {
+		k: "outside",
+		name: path.join("::"),
+		args: args.flatMap((arg) =>
+			!arg || arg.type === "lifetime" || arg.type.includes("comment")
+				? []
+				: read(arg),
+		),
+	};
+}
+
 /** What the header of an `impl` says about the types that it covers. */
 function headerOf(
 	graph: ModuleGraph,
 	file: FileDecls,
 	impl: ImplDecl,
-	aliases: ReadonlySet<string>,
+	aliases: Aliases,
 ): ImplHeader {
 	const owner = impl.type.parent!;
 	const names = parameterNames(file, impl.generics);
 	const generics = new Map(names.map((n) => [n, parameterType(n)]));
 	const scope = implScope(file, impl);
 	const read = (node: Node) => typeOf(node, scope, UNKNOWN, generics, graph);
-	const target = read(impl.type);
+	const target = targetOf(graph, scope, impl.type, read, aliases);
 	const params = new Map<string, Param>();
 	for (const name of names) {
 		const found = readBounds(graph, scope, boundsOf(owner, name, file.source));
@@ -301,22 +294,25 @@ function headerOf(
 			node.namedChildren.some((c) => c !== null && isFixed(c))
 		);
 	};
-	const isAliased = wordsOf(impl.type, file.source).some((w) => aliases.has(w));
+	const isAliased = namesAlias(impl.type, file.source, aliases);
 	return {
 		target,
 		params,
 		predicates,
 		// An alias may hide any of these.
 		fixed: isFixed(impl.type) || (isAliased && losesDetail(target)),
-		words:
-			target.k !== "unknown"
-				? new Set()
-				: isAliased
-					? null
-					: namesIn(impl.type, file.source),
+		words: namesFor(graph, scope, impl.type, names, aliases),
 		conditions: conditionsOf(owner, file.source),
 	};
 }
+
+/** Whether a written trait has arguments that tell its impls for one type apart, which lifetimes do not. */
+const hasTraitArgs = (trait: Node): boolean =>
+	trait
+		.childForFieldName("type_arguments")
+		?.namedChildren.some(
+			(arg) => arg?.type !== "lifetime" && !arg?.type.includes("comment"),
+		) ?? false;
 
 function addTraitImpl(index: MethodIndex, impl: TraitImpl): void {
 	const add = (to: ImplsOfTrait) => {
@@ -362,7 +358,7 @@ export function buildMethodIndex(
 		methodNames: new Set(),
 		cache: new Map(),
 	};
-	const aliases = aliasesIn(files);
+	const aliases = aliasesOf(graph);
 	for (const file of files.values()) addTypes(index, file);
 	for (const file of files.values()) addImpls(index, file, aliases);
 	for (const [name, methods] of STD_TRAITS)
@@ -381,11 +377,7 @@ const methodIn = (file: FileDecls, decl: Decl): Method => ({
 	conditions: conditionsOf(decl.node, file.source),
 });
 
-function addImpls(
-	index: MethodIndex,
-	file: FileDecls,
-	aliases: ReadonlySet<string>,
-): void {
+function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 	const { graph } = index;
 	const known = new Set<number>();
 	for (const impl of file.impls) {
@@ -417,13 +409,13 @@ function addImpls(
 		addTraitImpl(index, {
 			...header,
 			trait,
-			traitArgs: impl.trait.type === "generic_type",
+			unique: trait.k !== "unknown" && !hasTraitArgs(impl.trait),
 			written: byName,
 			derefTarget: targets.length === 0 ? null : agreed ? targets[0] : UNKNOWN,
 		});
 		for (const name of byName.keys()) nameTrait(index, name, trait);
 	}
-	addRest(index, file, known);
+	addRest(index, file, known, aliases);
 }
 
 function addInherent(
@@ -444,10 +436,10 @@ function addInherent(
 	// A type that cannot be told may be any of those that it names.
 	if (types.length === 0 && target.k === "unknown")
 		addLoose(index, {
-			types: null,
-			words: namesIn(impl.type, file.source),
-			blanket: false,
+			target,
+			words: entry.words,
 			trait: null,
+			of: null,
 			methods: new Set(entry.methods.keys()),
 		});
 }
@@ -468,28 +460,6 @@ export function scopeAround(file: FileDecls, node: Node): Scope {
 	return { file: file.file, modPath, locals, at: node.startIndex };
 }
 
-/** The types of the repo that a written type names; null when that cannot be told. */
-function typesNamed(
-	graph: ModuleGraph,
-	scope: Scope,
-	segments: readonly string[],
-): ReadonlySet<string> | null {
-	const found = resolvePath(graph, scope, segments, "type");
-	if (found.kind === "decls")
-		return found.decls.some((d) => d.kind === "type")
-			? null
-			: new Set(found.decls.map((d) => d.key));
-	if (found.kind === "outside") return new Set();
-	// A type of a body is none of the types that have a key, unless it is another name for one.
-	if (found.kind !== "body") return null;
-	const item = scope.locals
-		.map((block) => block.items.get(segments[0])?.type)
-		.find((entries) => entries !== undefined);
-	return item?.every((entry) => entry.node.type !== "type_item")
-		? new Set()
-		: null;
-}
-
 /** The names of the `fn` items written in a token tree. */
 const functionsIn = (text: string): string[] =>
 	[...text.matchAll(/\bfn\s+(?:r#)?(\w+)/gu)].map((match) => match[1]);
@@ -499,6 +469,7 @@ function addRest(
 	index: MethodIndex,
 	file: FileDecls,
 	known: ReadonlySet<number>,
+	aliases: Aliases,
 ): void {
 	const text = (node: Node) => textIn(file.source, node);
 	const found = file.tree.rootNode.descendantsOfType([
@@ -525,21 +496,20 @@ function addRest(
 			node.childForFieldName("type_parameters"),
 		);
 		const trait = node.childForFieldName("trait");
-		const traitName = trait
-			? (segmentsIn(trait, file.source)?.at(-1) ?? null)
-			: null;
+		const path = trait && segmentsIn(trait, file.source);
+		const traitName = path?.at(-1) ?? null;
 		if (traitName !== null)
 			for (const name of defaultsOf(index, file, traitName)) methods.add(name);
-		const segments = segmentsIn(type, file.source);
-		const blanket = parameters.includes(text(type).replace(/^[&\s]+/u, ""));
+		const { graph } = index;
+		const scope = scopeAround(file, node);
+		const generics = new Map(parameters.map((n) => [n, parameterType(n)]));
+		const named = path && traitAt(graph, scope, path);
 		addLoose(index, {
-			types:
-				segments && !blanket
-					? typesNamed(index.graph, scopeAround(file, node), segments)
-					: null,
-			words: namesIn(type, file.source),
-			blanket,
+			target: typeOf(type, scope, UNKNOWN, generics, graph),
+			words: namesFor(graph, scope, type, parameters, aliases),
 			trait: traitName,
+			of:
+				named && named.k !== "unknown" && !hasTraitArgs(trait!) ? named : null,
 			methods,
 		});
 	}

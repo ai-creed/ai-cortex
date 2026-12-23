@@ -46,7 +46,7 @@ function keyOf(t: Ty): string {
 		case "maybeRef":
 			return `~${keyOf(t.to)}`;
 		case "outside":
-			return `::${t.name}`;
+			return `::${t.name}<${t.args.map(keyOf)}>`;
 		case "bound":
 			return `dyn ${t.traits.map((d) => d.key)} ${t.outside} ${t.dyn} ${t.target && keyOf(t.target)}`;
 		case "unknown":

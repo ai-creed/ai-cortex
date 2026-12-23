@@ -1,4 +1,4 @@
-import { PRIMITIVES } from "./prelude.js";
+import { PRIMITIVES, STD_CRATES } from "./prelude.js";
 import type { SelfForm, TraitMethods, Ty } from "./types.js";
 
 export const words = (list: string): ReadonlySet<string> =>
@@ -90,6 +90,22 @@ export const STD_TYPES: ReadonlyMap<string, { name: string; arity: number }> =
 			),
 		),
 	);
+
+const STD_ALIASES = words(
+	"HANDLE LockResult RawFd RawHandle RawOsError RawSocket Result SOCKET TryLockResult",
+);
+
+/**
+ * Whether a path from outside the repo may be another name for a type that has a name here. Those of std are the ones
+ * above and the types of C, which are the only ones in lower case.
+ */
+export function mayBeAlias(path: readonly string[]): boolean {
+	const last = path.at(-1)!;
+	if (path.length === 1) return false; // a crate
+	return (
+		!STD_CRATES.has(path[0]) || !/^[A-Z]/u.test(last) || STD_ALIASES.has(last)
+	);
+}
 
 // Aliases of std types in the dependencies of dep-traits.ts: the path, the package, the version read, the definition
 // in its source, and the type, with A and B for the written arguments.

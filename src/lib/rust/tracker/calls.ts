@@ -537,7 +537,7 @@ export function pathCall(
 		(/^[A-Z]/u.test(segments.at(-2)!) || PRIMITIVES.has(segments.at(-2)!))
 	)
 		return onType(
-			{ k: "outside", name: owner.path.join("::") },
+			{ k: "outside", name: owner.path.join("::"), args: [] },
 			segments.at(-2),
 		);
 	return whole();

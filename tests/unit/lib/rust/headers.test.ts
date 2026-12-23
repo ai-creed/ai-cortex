@@ -1,0 +1,298 @@
+import { describe, expect, it } from "vitest";
+import { analyze, targets } from "../../../helpers/rust-analyze.js";
+
+const MANIFEST = `[package]
+name = "fixture"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+dep = "1"
+libc = "0.2"
+`;
+
+const ITEMS = `
+pub use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+pub trait ByValue { fn hit(self); }
+pub trait ByRef { fn hit(&self); }
+pub trait Make { fn make(); }
+pub trait Own { type Out; }
+pub struct S;
+pub struct T;
+pub struct W<A, B>(pub A, pub B);
+impl Own for u8 { type Out = S; }
+macro_rules! bytes { () => { [u8; 1] } }
+`;
+/** What the calls of \`name\` in \`fn t(params) { body }\` give, beside \`ITEMS\` and \`items\`. */
+async function probe(
+	items: string,
+	params: string,
+	body: string,
+	name = "hit",
+): Promise<string[]> {
+	const a = await analyze({
+		"Cargo.toml": MANIFEST,
+		"src/lib.rs": `${ITEMS}\n${items}\npub fn t(${params}) { ${body} }`,
+	});
+	return targets(a, "src/lib.rs::t", name);
+}
+
+const byValue = (target: string, generics = ""): string =>
+	`impl${generics} ByValue for ${target} { fn hit(self) {} }\n`;
+const byRef = (target: string, generics = ""): string =>
+	`mod z { use super::*; impl${generics} ByRef for ${target} { fn hit(&self) {} } }\n`;
+
+const key = (type: string): string => `src/lib.rs::z.${type}.hit`;
+
+describe("an impl whose type is not read", () => {
+	it.each([
+		["a macro", "bytes!()", "[u8; 1]", "array"],
+		["a macro and a type of the repo", "bytes!()", "S", "S"],
+		["a macro in brackets", "(bytes!())", "[u8; 1]", "array"],
+		["a projection to a list", "<[u16] as ToOwned>::Owned", "Vec<u16>", "Vec"],
+		["a projection to a string", "<str as ToOwned>::Owned", "String", "String"],
+		["a projection to a type of the repo", "<u8 as Own>::Out", "S", "S"],
+		["an alias of a projection", "Projected", "S", "S"],
+	])("may cover the receiver: %s", async (_n, header, type, plain) => {
+		const items = `pub type Projected = <u8 as Own>::Out;\n${byRef(type)}`;
+		expect(await probe(items, `x: ${type}`, "x.hit();")).toEqual([key(plain)]);
+		const both = items + byValue(header);
+		expect(await probe(both, `x: ${type}`, "x.hit();")).toEqual(["::hit"]);
+	});
+
+	const ALIAS = "macro_rules! alias { ($n:ident) => { pub type $n = i32; } }";
+	// A macro of the module may define what a glob brings.
+	const GLOB =
+		"pub mod q { pub struct Q; } use q::*; macro_rules! m { () => {} } m!();";
+
+	it.each([
+		[
+			"an alias of its body",
+			"macro_rules! m { () => { pub type Q = i32; } } m!();",
+		],
+		["an alias that it is given", `${ALIAS} alias!(Q);`],
+		[
+			"an import of another name",
+			"macro_rules! m { ($n:ident) => { pub use std::primitive::i32 as $n; } } m!(Q);",
+		],
+		[
+			"an alias through another macro",
+			`${ALIAS} macro_rules! m { ($n:ident) => { alias!($n); } } m!(Q);`,
+		],
+		["an alias of a macro of another crate", "dep::alias!(Q = i32);"],
+		["an alias in a module", `${ALIAS} pub mod q { alias!(Q); } use q::*;`],
+		[
+			"an alias whose keyword is given apart",
+			"macro_rules! m { ($k:ident, $n:ident) => { pub $k $n = i32; } } m!(type, Q);",
+		],
+		[
+			"an alias of a macro that hands on to another crate",
+			"macro_rules! m { ($n:ident) => { dep::alias!($n); } } m!(Q);",
+		],
+		["nothing here, beside a macro of another crate", "dep::all!();"],
+		["nothing here, beside a file that is not there", "pub mod lost;"],
+		["a struct and a glob of another crate", `${GLOB} use dep::*;`],
+	])("may cover the receiver by a name that is hidden: %s", async (_n, items) => {
+		const both = `${items}\n${byRef("i32")}${byValue("Q")}`;
+		expect(await probe(both, "x: i32", "x.hit();")).toEqual(["::hit"]);
+	});
+
+	it.each([
+		["a struct", "macro_rules! m { ($n:ident) => { pub struct $n; } } m!(Q);"],
+		["a struct for another crate", "dep::pin! { pub struct Q { a: i32 } }"],
+		[
+			"a struct of a macro, beside one of another crate",
+			"macro_rules! m { ($n:ident) => { pub struct $n; } } m!(Q); dep::all!();",
+		],
+		["an alias of another name", `${ALIAS} ${GLOB} alias!(P);`],
+		["an import of std", "use std::net::IpAddr as Q; dep::all!();"],
+	])("cannot cover the receiver by a name from a macro: %s", async (_n, items) => {
+		const other = `pub mod m { use super::ByValue; ${items} ${byValue("Q")} }\n`;
+		expect(await probe(other + byRef("i32"), "x: i32", "x.hit();")).toEqual([
+			key("i32"),
+		]);
+	});
+
+	it.each([
+		["a type of C", "std::ffi::c_int", "i32"],
+		["a type of C in core", "core::ffi::c_uchar", "u8"],
+		["a type of C from libc", "libc::c_int", "i32"],
+		["a file descriptor", "std::os::fd::RawFd", "i32"],
+		["a type of another crate", "dep::Text", "String"],
+		["a reference of another crate", "dep::Text", "&'static str"],
+		["a list of another crate", "Vec<dep::Byte>", "Vec<u8>"],
+		["what holds a type of the repo", "dep::Id<S>", "S"],
+	])("may cover the receiver as another name: %s", async (_n, header, type) => {
+		const items = byRef(type) + byValue(header);
+		expect(await probe(items, `x: ${type}`, "x.hit();")).toEqual(["::hit"]);
+	});
+
+	it.each([
+		["a type of another crate", "dep::Text", "S"],
+		["a type of std", "std::net::IpAddr", "S"],
+		["a type of std beside another", "std::net::IpAddr", "String"],
+		["another type", "T", "S"],
+		["a list of another type", "Vec<T>", "Vec<S>"],
+		["a list", "Vec<S>", "S"],
+		["an array", "[S; 1]", "S"],
+	])("cannot cover the receiver: %s", async (_n, header, type) => {
+		const items = byRef(type) + byValue(header);
+		const want = key(type.replace(/<.*/u, ""));
+		expect(await probe(items, `x: ${type}`, "x.hit();")).toEqual([want]);
+	});
+
+	it.each([
+		["a macro", "bytes!()", "S"],
+		["a projection", "<u8 as Own>::Out", "S"],
+		["a type that nothing defines", "Missing", "S"],
+		["a type of another crate", "dep::Text", "String"],
+		["a type of C", "libc::c_int", "String"],
+	])(
+		"does not count beside an impl of the same trait that is certain: %s",
+		async (_n, header, type) => {
+			const other = `impl ByRef for ${header} { fn hit(&self) {} }`;
+			for (const items of [other, `fn other() { ${other} }`])
+				expect(
+					await probe(byRef(type) + items, `x: ${type}`, "x.hit();"),
+				).toEqual([key(type)]);
+		},
+	);
+
+	it.each([
+		["another argument", "ByArg<u8>", "impl ByArg<S>", "::hit"],
+		["a bounded argument", "ByArg<u8>", "impl<T: Own> ByArg<T>", "::hit"],
+		["a lifetime", "ByLife<'static>", "impl<'a> ByLife<'a>", key("String")],
+	])("may count beside an impl of a trait with %s", async (_n, of, impl, want) => {
+		const items = `
+pub trait ByArg<T> { fn hit(&self); }
+pub trait ByLife<'a> { fn hit(&self); }
+mod z { use super::*; impl ${of} for String { fn hit(&self) {} } }
+${impl} for dep::Text { fn hit(&self) {} }`;
+		expect(await probe(items, "x: String", "x.hit();")).toEqual([want]);
+	});
+
+	it("may cover a receiver whose type is another name", async () => {
+		for (const type of ["libc::c_int", "std::ffi::c_int", "dep::Number"])
+			expect(await probe(byRef("i32"), `x: ${type}`, "x.hit();")).toEqual([
+				"::hit",
+			]);
+		expect(await probe(byRef("S"), "x: dep::Id<S>", "x.hit();")).toEqual([
+			"::hit",
+		]);
+	});
+
+	it.each([
+		["a macro", "impl ByValue for bytes!() { fn hit(self) {} }"],
+		["an alias", "type L = S; impl ByValue for L { fn hit(self) {} }"],
+		["a projection", "impl ByValue for <u8 as Own>::Out { fn hit(self) {} }"],
+	])("may cover the receiver from a body: %s", async (_n, impl) => {
+		const items = `${byRef("S")}fn other() { ${impl} }`;
+		expect(await probe(items, "x: S", "x.hit();")).toEqual(["::hit"]);
+	});
+
+	it("cannot cover the receiver from a body for another type", async () => {
+		const impl = "struct L; impl ByValue for L { fn hit(self) {} }";
+		const items = `${byRef("S")}fn other() { ${impl} ${byValue("T")} }`;
+		expect(await probe(items, "x: S", "x.hit();")).toEqual([key("S")]);
+	});
+});
+
+describe("the number of type arguments", () => {
+	it.each([
+		["a hasher", "HashMap<u8, u8>", "HashMap<u8, u8, S>", "HashMap"],
+		["a hasher of a set", "HashSet<u8>", "HashSet<u8, S>", "HashSet"],
+		["an allocator", "Vec<u8>", "Vec<u8, S>", "Vec"],
+		["another hasher", "HashMap<u8, u8, T>", "HashMap<u8, u8, S>", "HashMap"],
+		["a hasher only there", "HashMap<u8, u8, T>", "HashMap<u8, u8>", "HashMap"],
+		["the parameters", "fn(u8) -> u8", "fn(u8, u8) -> u8", "fn"],
+		["no parameters", "fn()", "fn(u8)", "fn"],
+		["the items", "(u8, u8)", "(u8, u8, u8)", "tuple"],
+	])("tells two types apart by %s", async (_n, header, type, plain) => {
+		const items = byRef(type) + byValue(header);
+		expect(await probe(items, `x: ${type}`, "x.hit();")).toEqual([key(plain)]);
+	});
+
+	it.each([
+		["the hasher of std", "HashMap<u8, u8, std::hash::RandomState>", "HashMap<u8, u8>"],
+		["one that is not known", "HashMap<u8, u8>", "HashMap<u8, u8, gone::H>"],
+		["one of another crate", "HashMap<u8, u8>", "HashMap<u8, u8, dep::H>"],
+	])("may be one type with %s", async (_n, header, type) => {
+		const items = byRef(type) + byValue(header);
+		expect(await probe(items, `x: ${type}`, "x.hit();")).toEqual(["::hit"]);
+	});
+
+	it("covers every hasher with a parameter", async () => {
+		const items = byRef("HashMap<K, V, H>", "<K, V, H>");
+		for (const type of ["HashMap<u8, u8>", "HashMap<u8, u8, S>"])
+			expect(await probe(items, `x: ${type}`, "x.hit();")).toEqual([
+				key("HashMap"),
+			]);
+	});
+
+	const TWICE = `impl<T> W<T, T> { pub fn hit(self) {} }\n${byRef("W<A, B>", "<A, B>")}`;
+
+	it.each([
+		["a hasher", "HashMap<u8, u8>", "HashMap<u8, u8, S>"],
+		["the parameters", "fn(u8) -> u8", "fn(u8, u8) -> u8"],
+		["one that is not there", "HashMap<u8, u8, S>", "HashMap<u8, u8>"],
+	])("tells what stands twice apart by %s", async (_n, a, b) => {
+		expect(await probe(TWICE, `x: W<${a}, ${b}>`, "x.hit();")).toEqual([
+			key("W"),
+		]);
+	});
+
+	it.each([
+		["a list", "Vec<u8>", "src/lib.rs::W.hit"],
+		["a trait object", "Box<dyn Make>", "src/lib.rs::W.hit"],
+		["one that may be sent", "Rc<dyn Make + Send>", "src/lib.rs::W.hit"],
+		["one with arguments", "Box<dyn Iterator<Item = u8>>", "::hit"],
+		["a type of another crate", "dep::Text", "::hit"],
+	])("takes what is written twice for one type: %s", async (_n, type, want) => {
+		const params = `x: W<${type}, ${type}>`;
+		expect(await probe(TWICE, params, "x.hit();")).toEqual([want]);
+	});
+
+	it("does not tell a type of another crate from one of std", async () => {
+		const params = "x: W<libc::c_int, i32>";
+		expect(await probe(TWICE, params, "x.hit();")).toEqual(["::hit"]);
+	});
+});
+
+describe("a function of a type through another name", () => {
+	const make = (target: string): string =>
+		`impl Make for ${target} { fn make() {} }`;
+
+	it.each([
+		["a type of C", make("i32"), "libc::c_int::make()"],
+		["a type of std for C", make("i32"), "std::ffi::c_int::make()"],
+		["an import", `use libc::c_int;\n${make("i32")}`, "c_int::make()"],
+		["a renamed import", `use libc::c_int as N;\n${make("i32")}`, "N::make()"],
+		["an alias of another crate", make("String"), "dep::Text::make()"],
+		["an alias in lower case", make("i32"), "dep::number::make()"],
+		["an impl for a type of C", make("std::ffi::c_int"), "i32::make()"],
+		["an impl for one from libc", make("libc::c_int"), "i32::make()"],
+		["an impl through a macro", make("bytes!()"), "<[u8; 1]>::make()"],
+		["a macro and a number", make("bytes!()"), "i32::make()"],
+		["a projection", make("<[u16] as ToOwned>::Owned"), "Vec::<u16>::make()"],
+		["a value", make("i32"), "let f = i32::make; libc::c_int::make()"],
+	])("may be the one of the repo: %s", async (_n, items, code) => {
+		expect(await probe(items, "", `${code};`, "make")).toEqual(["::make"]);
+	});
+
+	it.each([
+		["a type of the repo", make("S"), "libc::c_int::make()"],
+		["another function", make("i32"), "libc::c_int::other()"],
+		["a crate", make("i32"), "libc::make()"],
+		["a module of std", make("i32"), "std::mem::make()"],
+	])("cannot be one of the repo: %s", async (_n, items, code) => {
+		const name = code.includes("other") ? "other" : "make";
+		expect(await probe(items, "", `${code};`, name)).toEqual(["none"]);
+	});
+
+	it("is linked where the impl names the type", async () => {
+		const items = make("i32") + make("std::ffi::c_int") + make("S");
+		expect(await probe(items, "", "S::make();", "make")).toEqual([
+			"src/lib.rs::S.make",
+		]);
+	});
+});

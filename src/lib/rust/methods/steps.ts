@@ -21,9 +21,12 @@ import {
 function derefTarget(env: Env, type: Ty & { k: "repo" }): Ty | null {
 	const { index } = env;
 	let target: Ty | null = null;
-	for (const impl of implsFor(env, stdRef("Deref"), type)) {
-		const fit = fits(env, impl, type);
-		if (fit === "no") continue;
+	const all = implsFor(env, stdRef("Deref"), type)
+		.map((impl) => ({ impl, fit: fits(env, impl, type) }))
+		.filter(({ fit }) => fit !== "no");
+	// Impls of one trait do not overlap, so beside one that is certain an uncertain one cannot hold.
+	const sure = all.filter(({ fit }) => fit === "yes");
+	for (const { impl, fit } of sure.length > 0 ? sure : all) {
 		if (fit === "maybe" || !impl.derefTarget) return UNKNOWN;
 		const bound = new Map<string, Ty>();
 		match(impl.target, type, bound);

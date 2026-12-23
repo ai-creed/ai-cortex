@@ -7,12 +7,15 @@ import {
 	STD_TRAITS,
 	SUPERTRAITS,
 } from "../std-names.js";
-import { POINTERS, words } from "../std-table.js";
+import { STD_CRATES } from "../prelude.js";
+import { mayBeAlias, POINTERS, words } from "../std-table.js";
 import { limited, type Ty, typeOf } from "../types.js";
 import {
 	type ImplHeader,
 	isParameter,
+	type LooseImpl,
 	type MethodIndex,
+	OUTSIDE,
 	targetKey,
 	type TraitImpl,
 	UNKNOWN,
@@ -98,7 +101,7 @@ export function tyKey(t: Ty): string {
 		case "maybeRef":
 			return `~${tyKey(t.to)}`;
 		case "outside":
-			return `::${t.name}`;
+			return `::${t.name}<${t.args.map(tyKey)}>`;
 		case "bound":
 			return `dyn[${t.traits.map((d) => d.key)}][${t.outside.map((p) => p.join("::"))}]${t.dyn}${t.sized}${t.generic}${t.opaque}${t.target ? tyKey(t.target) : ""}`;
 		case "unknown":
@@ -119,6 +122,7 @@ function depth(t: Ty): number {
 	switch (t.k) {
 		case "repo":
 		case "std":
+		case "outside":
 			return 1 + Math.max(0, ...t.args.map(depth));
 		case "ref":
 		case "maybeRef":
@@ -218,45 +222,124 @@ function lastFieldUnsized(
 	return field.k === "unknown" ? "no" : unsized(env, field, seen);
 }
 
-const allOf = (
+type Outside = Ty & { k: "outside" };
+type Bound = Ty & { k: "bound" };
+
+const NOT_READ = "?";
+
+/** What in a type only the repo, or the function around a call, has a name for. */
+function ownParts(t: Ty, into = new Set<string>()): ReadonlySet<string> {
+	switch (t.k) {
+		case "repo":
+			into.add(t.decl.key);
+			for (const arg of t.args) ownParts(arg, into);
+			break;
+		case "std":
+			if (isParameter(t)) into.add(NOT_READ);
+			for (const arg of t.args) ownParts(arg, into);
+			break;
+		case "outside":
+			for (const arg of t.args) ownParts(arg, into);
+			break;
+		case "ref":
+		case "maybeRef":
+			ownParts(t.to, into);
+			break;
+		case "bound":
+			if (!t.dyn) into.add(tyKey(t));
+			for (const trait of t.traits) into.add(trait.key);
+			break;
+		case "unknown":
+			into.add(NOT_READ);
+	}
+	return into;
+}
+
+/**
+ * Whether a type of another crate may be another name for `other`. It can stand for something of the repo only when it is
+ * given that, as the alias `type Id<T> = T` is.
+ */
+function mayStandFor(outside: Outside, other: Ty): Known {
+	if (other.k !== "outside" && !mayBeAlias(outside.name.split("::")))
+		return "no";
+	const given = ownParts(outside);
+	if (given.has(NOT_READ)) return "maybe";
+	const isGiven = [...ownParts(other)].every(
+		(part) => part === NOT_READ || given.has(part),
+	);
+	return isGiven ? "maybe" : "no";
+}
+
+// What std puts where a type leaves out the hasher or the allocator.
+const LEFT_OUT = words("RandomState Global");
+
+/** Whether an argument that one of two std types writes may be the one that std puts there for the other. */
+const mayBeLeftOut = (t: Ty): Known =>
+	t.k === "unknown" ||
+	t.k === "maybeRef" ||
+	t.k === "outside" ||
+	(t.k === "std" && LEFT_OUT.has(t.name))
+		? "maybe"
+		: "no";
+
+/** Whether the arguments of two types of one name are the same. */
+function allOf(
+	name: string | null, // of a std type
 	a: readonly Ty[],
 	b: readonly Ty[],
 	compare: (a: Ty, b: Ty) => Known,
-): Known =>
-	a.reduce<Known>(
-		(known, t, i) => least(known, compare(t, b[i] ?? UNKNOWN)),
-		"yes",
-	);
+): Known {
+	if (a.length !== b.length && (name === "tuple" || name === "fn")) return "no";
+	let known: Known = "yes";
+	for (let i = 0; i < Math.max(a.length, b.length); i++) {
+		if (a[i] && b[i]) known = least(known, compare(a[i], b[i]));
+		else if (a[i] && isParameter(a[i])) compare(a[i], UNKNOWN);
+		else {
+			const [written, rest] = a[i] ? [a[i], b] : [b[i], a];
+			// rustc infers the hasher of `HashMap::default()`, which names no argument at all.
+			const isInferred = rest.some((t) => t.k === "unknown");
+			known = least(known, isInferred ? "maybe" : mayBeLeftOut(written));
+		}
+	}
+	return known;
+}
 
-// `dyn A` and `dyn A + Send` are two types.
-const dynNames = (t: Ty & { k: "bound" }): string =>
-	`${t.traits.map((d) => d.key).sort()}|${t.outside.map((p) => p.at(-1)).sort()}`;
+const isOfStd = (path: readonly string[]): boolean => STD_CRATES.has(path[0]);
+
+/** Whether two `dyn` types name the same traits: `dyn A` and `dyn A + Send` are two types. */
+function haveSameTraits(a: Bound, b: Bound): Known {
+	const keys = (t: Bound): string => `${t.traits.map((d) => d.key).sort()}`;
+	if (keys(a) !== keys(b)) return "no";
+	const paths = (t: Bound): string =>
+		`${t.outside.map((p) => (isOfStd(p) ? p.at(-1) : p.join("::"))).sort()}`;
+	if (paths(a) === paths(b)) return a.lossy || b.lossy ? "maybe" : "yes";
+	// Another crate may have one trait under two names.
+	return [...a.outside, ...b.outside].every(isOfStd) ? "no" : "maybe";
+}
 
 /** Whether two types that stand in one program are the same, as far as `Ty` tells. */
 function isSame(a: Ty, b: Ty): Known {
 	if (a.k === "unknown" || b.k === "unknown") return "maybe";
 	if (a.k === "maybeRef" || b.k === "maybeRef") return "maybe";
+	if (a.k === "outside") return mayStandFor(a, b);
+	if (b.k === "outside") return mayStandFor(b, a);
 	switch (a.k) {
 		case "repo":
 			return b.k === "repo" && a.decl.key === b.decl.key
-				? allOf(a.args, b.args, isSame)
+				? allOf(null, a.args, b.args, isSame)
 				: "no";
 		case "std": {
 			if (b.k !== "std" || a.name !== b.name) return "no";
-			if (a.name === "tuple" && a.args.length !== b.args.length) return "no";
 			// The length of an array and the kind of a pointer are not kept.
 			const rest = a.name === "array" || a.name === "pointer" ? "maybe" : "yes";
-			return least(rest, allOf(a.args, b.args, isSame));
+			return least(rest, allOf(a.name, a.args, b.args, isSame));
 		}
 		case "ref":
 			return b.k === "ref" && a.mut === b.mut ? isSame(a.to, b.to) : "no";
-		case "outside":
-			// Neither are its arguments, and two paths may lead to one type.
-			return b.k === "outside" ? "maybe" : "no";
 		case "bound":
 			if (b.k !== "bound" || a.dyn !== b.dyn) return "no";
 			if (a.generic && b.generic) return a.generic === b.generic ? "yes" : "no";
-			if (a.dyn) return dynNames(a) === dynNames(b) ? "maybe" : "no";
+			if (a.dyn) return haveSameTraits(a, b);
 			// `Self` of a trait and the `impl Trait` of a parameter have no name, but each is made once.
 			if (a === b && !a.opaque) return "yes";
 			return tyKey(a) === tyKey(b) ? "maybe" : "no";
@@ -276,31 +359,26 @@ export function match(pattern: Ty, actual: Ty, into: Bindings): Known {
 	}
 	if (pattern.k === "unknown" || actual.k === "unknown") return "maybe";
 	if (actual.k === "maybeRef" || pattern.k === "maybeRef") return "maybe";
-	const all = (a: Ty[], b: Ty[]): Known =>
-		allOf(a, b, (one, other) => match(one, other, into));
+	if (pattern.k === "outside") return mayStandFor(pattern, actual);
+	if (actual.k === "outside") return mayStandFor(actual, pattern);
+	const all = (name: string | null, a: Ty[], b: Ty[]): Known =>
+		allOf(name, a, b, (one, other) => match(one, other, into));
 	switch (pattern.k) {
 		case "repo":
 			return actual.k === "repo" && actual.decl.key === pattern.decl.key
-				? all(pattern.args, actual.args)
+				? all(null, pattern.args, actual.args)
 				: "no";
 		case "std":
-			return actual.k === "std" &&
-				actual.name === pattern.name &&
-				(pattern.name !== "tuple" || actual.args.length === pattern.args.length)
-				? all(pattern.args, actual.args)
+			return actual.k === "std" && actual.name === pattern.name
+				? all(pattern.name, pattern.args, actual.args)
 				: "no";
 		case "ref":
 			return actual.k === "ref" && actual.mut === pattern.mut
 				? match(pattern.to, actual.to, into)
 				: "no";
-		case "outside":
-			return actual.k === "outside" ? "maybe" : "no";
 		case "bound":
-			return actual.k === "bound" &&
-				actual.dyn &&
-				pattern.dyn &&
-				dynNames(actual) === dynNames(pattern)
-				? "yes"
+			return actual.k === "bound" && actual.dyn && pattern.dyn
+				? haveSameTraits(pattern, actual)
 				: "no";
 	}
 }
@@ -310,7 +388,7 @@ export function substitute(type: Ty, bound: ReadonlyMap<string, Ty>): Ty {
 	const replace = (t: Ty): Ty => {
 		if (isParameter(t)) return bound.get(t.name.slice(1)) ?? UNKNOWN;
 		if (t.k === "ref") return ref(replace(t.to), t.mut);
-		return t.k === "repo" || t.k === "std"
+		return t.k === "repo" || t.k === "std" || t.k === "outside"
 			? { ...t, args: t.args.map(replace) }
 			: t;
 	};
@@ -318,11 +396,23 @@ export function substitute(type: Ty, bound: ReadonlyMap<string, Ty>): Ty {
 }
 
 /** Whether what an `impl` writes as its target cannot name the type at all. */
-const isNotNamed = (header: ImplHeader, type: Ty): boolean => {
-	const name =
-		type.k === "repo" ? type.decl.name : type.k === "std" ? type.name : null;
-	return name !== null && header.words !== null && !header.words.has(name);
-};
+function isNotNamed({ words }: Pick<ImplHeader, "words">, type: Ty): boolean {
+	// For a type parameter rustc looks at the bounds alone.
+	if (type.k === "bound" && !type.dyn) return true;
+	if (words === null) return false;
+	switch (type.k) {
+		case "repo":
+			return !words.has(type.decl.name);
+		case "std":
+			return !words.has(type.name);
+		case "ref":
+			return !words.has("&");
+		case "bound":
+			return !words.has("dyn");
+		default:
+			return false;
+	}
+}
 
 const holds = (env: Env, type: Ty, bound: BoundRef): Known =>
 	bound.trait ? hasTraitRef(env, type, bound.trait, bound.args) : "maybe";
@@ -374,6 +464,7 @@ export function fitsDeep(env: Env, impl: ImplHeader, base: Ty): Known {
 		refs++;
 	}
 	if (target.k === "unknown") return isNotNamed(impl, base) ? "no" : "maybe";
+	if (target.k === "outside") return mayStandFor(target, base);
 	if (isParameter(target)) {
 		const needed = impl.params.get(target.name.slice(1))?.bounds ?? [];
 		const mayHold = (bound: BoundRef) =>
@@ -396,10 +487,8 @@ export function implsFor(
 	const own = env.index.traitImpls.byTrait.get(trait.id);
 	if (!own) return [];
 	const key = targetKey(type);
-	if (key === null || deepBase(type)) return own.all;
-	const named = own.byTarget.get(key) ?? [];
-	const any = own.byTarget.get("*");
-	return any ? [...named, ...any] : named;
+	if (key === null || key === OUTSIDE || deepBase(type)) return own.all;
+	return [key, OUTSIDE, "*"].flatMap((k) => own.byTarget.get(k) ?? []);
 }
 
 /** The type that is left without the references and pointers around it. */
@@ -444,24 +533,20 @@ function hasLoose(env: Env, type: Ty, trait: TraitRef): boolean {
 				: null;
 	if (name === null) return false;
 	return (env.index.looseTraits.get(name) ?? []).some((impl) =>
-		mayBeLoose(impl, core(type)),
+		[type, core(type)].some((t) => mayBeLoose(impl, t)),
 	);
 }
 
 export function mayBeLoose(
-	impl: {
-		types: ReadonlySet<string> | null;
-		words: ReadonlySet<string>;
-		blanket: boolean;
-	},
+	impl: Omit<LooseImpl, "methods">,
 	type: Ty,
 ): boolean {
-	if (impl.blanket) return true;
-	if (type.k === "repo")
-		return impl.types
-			? impl.types.has(type.decl.key)
-			: impl.words.has(type.decl.name);
-	return type.k === "std" && !impl.types?.size && impl.words.has(type.name);
+	// Only a type of the repo has impls without a trait.
+	if (impl.trait === null && type.k !== "repo" && type.k !== "bound")
+		return false;
+	return impl.target.k === "unknown"
+		? !isNotNamed(impl, type)
+		: match(impl.target, type, new Map()) !== "no";
 }
 
 type Asking = {

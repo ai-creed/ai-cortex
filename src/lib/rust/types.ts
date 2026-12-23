@@ -15,7 +15,8 @@ import {
 export type Ty =
 	| { k: "repo"; decl: Decl; args: Ty[] }
 	| { k: "std"; name: string; args: Ty[] } // "str", "Vec", "slice", "tuple", "Option", ...
-	| { k: "outside"; name: string } // a type of another crate
+	// The path of a type of another crate, which may be another name for any type that the crate can write.
+	| { k: "outside"; name: string; args: Ty[] }
 	| {
 			k: "bound"; // dyn, impl or a bounded generic
 			traits: Decl[];
@@ -25,6 +26,7 @@ export type Ty =
 			target: Ty | null; // from `Deref<Target = X>`
 			generic?: string; // the name of a type parameter, whose type the caller of the function picks
 			opaque?: true; // a returned `impl Trait`, whose traits have to be in scope
+			lossy?: true; // a bound has arguments, such as `Iterator<Item = u8>`, which are not kept
 	  }
 	| { k: "ref"; mut: boolean; to: Ty }
 	// `to` behind any number of references, none included, because the source does not show how many; never a reference
@@ -79,7 +81,8 @@ export function limited(t: Ty): Ty {
 		if (at.k === "bound") left -= at.traits.length + at.outside.length;
 		if (--left < 0) return false;
 		if (at.k === "ref" || at.k === "maybeRef") return fits(at.to);
-		if (at.k === "repo" || at.k === "std") return at.args.every(fits);
+		if (at.k === "repo" || at.k === "std" || at.k === "outside")
+			return at.args.every(fits);
 		return at.k !== "bound" || !at.target || fits(at.target);
 	};
 	return fits(t) ? t : TOO_LARGE;
@@ -301,7 +304,7 @@ function fromOutside(
 		const alias = DEP_ALIASES.get(name);
 		return alias && dependencyFits(context, crate, alias.version)
 			? aliased(alias.type, args())
-			: { k: "outside", name };
+			: { k: "outside", name, args: args() };
 	}
 	const inside = rest.join("::");
 	if (rest.length === 2 && rest[0] === "primitive" && PRIMITIVES.has(rest[1]))
@@ -405,6 +408,7 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 	const outside: (readonly string[])[] = [];
 	let target: Ty | null = null;
 	let relaxed = false;
+	let lossy = false;
 	const queue = [...bounds];
 	// Wrappers are replaced by what they hold while the queue is read, in source order.
 	for (const [i, bound] of queue.entries()) {
@@ -428,12 +432,14 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 				const inner =
 					bound.childForFieldName("trait") ?? bound.childForFieldName("type");
 				if (!inner) return UNKNOWN;
+				lossy ||= bound.type === "function_type";
 				queue.splice(i + 1, 0, inner);
 				continue;
 			}
 		}
 		const path = pathOf(context, bound);
 		const found = path && resolve(context, path.segments);
+		lossy ||= childrenOf(path?.args ?? null).some((a) => a.type !== "lifetime");
 		// A bound that is not known may have any method.
 		if (found?.kind === "outside") {
 			outside.push(found.path);
@@ -453,7 +459,8 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 		(!relaxed ||
 			outside.some(isStdSized) ||
 			traits.some((trait) => traitBringsSized(context, trait)));
-	return { k: "bound", traits, outside, dyn, sized, target };
+	const type: Ty = { k: "bound", traits, outside, dyn, sized, target };
+	return lossy ? { ...type, lossy } : type;
 }
 
 /** Whether a node stands in what a function gives back. */
