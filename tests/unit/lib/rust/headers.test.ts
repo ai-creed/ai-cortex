@@ -171,6 +171,52 @@ ${impl} for dep::Text { fn hit(&self) {} }`;
 		expect(await probe(items, "x: String", "x.hit();")).toEqual([want]);
 	});
 
+	const OF_ARG = "pub trait ByArg<T> { fn hit(self); }";
+
+	// rustc wants each parameter in the type itself, and `String` can hold neither of the two.
+	it.each([
+		["", byValue("dep::Either<L, R>", "<L, R>")],
+		["with bounds", byValue("dep::Either<L, R>", "<L: Own, R: Own + Copy>")],
+		[
+			"with a where clause",
+			"impl<L, R> ByValue for dep::Either<L, R> where L: Own, R: Own { fn hit(self) {} }",
+		],
+		[
+			"beside a parameter of the trait",
+			`${OF_ARG} impl<L, R, T> ByArg<T> for dep::Either<L, R> where L: ByArg<T>, R: ByArg<T> { fn hit(self) {} }`,
+		],
+	])("cannot cover a plain type with two parameters %s", async (_n, impl) => {
+		for (const type of ["String", "u8"])
+			expect(
+				await probe(byRef(type) + impl, `x: ${type}`, "x.hit();"),
+				type,
+			).toEqual([key(type)]);
+		expect(
+			await probe(byRef("Vec<u8>") + impl, "x: Vec<u8>", "x.hit();"),
+		).toEqual(["::hit"]);
+	});
+
+	it.each([
+		["one parameter", byValue("dep::Id<T>", "<T>")],
+		["one parameter and a lifetime", byValue("dep::Id<'a, T>", "<'a, T>")],
+		[
+			"a parameter that the trait has too",
+			`${OF_ARG} impl<L, R> ByArg<R> for dep::Either<L, R> { fn hit(self) {} }`,
+		],
+		[
+			"a parameter that an associated type gives",
+			`${OF_ARG} impl<L, R, T: Iterator<Item = R>> ByArg<T> for dep::Either<L, R> { fn hit(self) {} }`,
+		],
+		[
+			"a parameter that an associated type gives after where",
+			`${OF_ARG} impl<L, R, T> ByArg<T> for dep::Either<L, R> where T: Iterator<Item = (L, R)> { fn hit(self) {} }`,
+		],
+	])("may cover a plain type with %s", async (_n, impl) => {
+		expect(
+			await probe(byRef("String") + impl, "x: String", "x.hit();"),
+		).toEqual(["::hit"]);
+	});
+
 	it("may cover a receiver whose type is another name", async () => {
 		for (const type of ["libc::c_int", "std::ffi::c_int", "dep::Number"])
 			expect(await probe(byRef("i32"), `x: ${type}`, "x.hit();")).toEqual([

@@ -7,7 +7,7 @@ import {
 	STD_TRAITS,
 	SUPERTRAITS,
 } from "../std-names.js";
-import { STD_CRATES } from "../prelude.js";
+import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { mayBeAlias, POINTERS, words } from "../std-table.js";
 import { limited, type OwnTraits, type Ty, typeOf } from "../types.js";
 import {
@@ -436,10 +436,15 @@ function isNotNamed({ words }: Pick<ImplHeader, "words">, type: Ty): boolean {
 const holds = (env: Env, type: Ty, bound: BoundRef): Known =>
 	bound.trait ? hasTraitRef(env, type, bound.trait, bound.args) : "maybe";
 
+/** Whether no type parameter can stand in the type. */
+const isPlain = (t: Ty): boolean =>
+	t.k === "std" && (t.name === "String" || PRIMITIVES.has(t.name));
+
 /** Whether an `impl` covers a type. */
 export function fits(env: Env, impl: ImplHeader, type: Ty): Known {
 	const bound: Bindings = new Map();
 	if (impl.target.k === "unknown" && isNotNamed(impl, type)) return "no";
+	if (impl.generic && isPlain(type)) return "no";
 	let known = match(impl.target, type, bound);
 	if (known === "no") return known;
 	if (impl.fixed || !under(env, impl.conditions)) known = "maybe";

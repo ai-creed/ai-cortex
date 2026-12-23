@@ -183,7 +183,9 @@ that an unproved call through an alias can have several, as described below:
 - An `impl` header rules a receiver out only when both types are read completely
   and differ. The number of type arguments and of function parameters counts. A
   type that a macro writes, a projection such as `<T as Tr>::Out` and a name from
-  another crate, which may be an alias, may fit. Two `impl` blocks of one trait
+  another crate, which may be an alias, may fit. Such a target cannot be a plain
+  type such as `String` or `u8` when two type parameters of the `impl` stand
+  nowhere else, since rustc wants both in the type. Two `impl` blocks of one trait
   never overlap in Rust, so beside one that fits for certain, another one that
   may fit does not count, unless the trait takes type arguments.
 - `Type::name()` on a type from outside the repo is outside only when no `impl` of

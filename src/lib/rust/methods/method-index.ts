@@ -66,6 +66,7 @@ export type ImplHeader = {
 	predicates: readonly Predicate[];
 	fixed: boolean; // it writes what `Ty` does not keep, such as an array length
 	words: ReadonlySet<string> | null; // the names that a target which is not known may be of; null when it may be any type
+	generic: boolean; // whatever the target stands for has type arguments
 	conditions: readonly string[];
 };
 
@@ -242,6 +243,33 @@ function targetOf(
 	};
 }
 
+/**
+ * Whether two or more type parameters stand nowhere but in the target and before their own bounds. rustc then wants all of
+ * them in the type that the target stands for. A single one could be that type itself, as in `type Id<T> = T`.
+ */
+function holdsParameters(
+	owner: Node,
+	target: Node,
+	names: readonly string[],
+	source: string,
+): boolean {
+	if (names.length < 2) return false;
+	const body = owner.childForFieldName("body");
+	const around = `${source.slice(owner.startIndex, target.startIndex)} ${source.slice(target.endIndex, body?.startIndex ?? owner.endIndex)}`;
+	const subjects = owner.namedChildren
+		.filter((c) => c?.type === "where_clause")
+		.flatMap((clause) => entriesOf(clause, source))
+		.flatMap(({ node }) => subjectOf(node) ?? [])
+		.map((node) => textIn(source, node));
+	const uses = around.match(/[\p{L}\p{N}_]+/gu) ?? [];
+	const count = (all: readonly string[], name: string): number =>
+		all.filter((one) => one === name).length;
+	const alone = names.filter(
+		(name) => count(uses, name) === count([...names, ...subjects], name),
+	);
+	return new Set(alone).size > 1;
+}
+
 /** What the header of an `impl` says about the types that it covers. */
 function headerOf(
 	graph: ModuleGraph,
@@ -302,6 +330,7 @@ function headerOf(
 		// An alias may hide any of these.
 		fixed: isFixed(impl.type) || (isAliased && losesDetail(target)),
 		words: namesFor(graph, scope, impl.type, names, aliases),
+		generic: holdsParameters(owner, impl.type, names, file.source),
 		conditions: conditionsOf(owner, file.source),
 	};
 }
