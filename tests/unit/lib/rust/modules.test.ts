@@ -1334,6 +1334,14 @@ describe("a name with many imports", () => {
 		expect(await called(source, "f")).toEqual(["::f"]);
 	});
 
+	// The lines lengthen one another, so what `libc` means cannot be listed.
+	it("keeps a call unproved behind imports that lengthen one another", async () => {
+		const uses =
+			"#[cfg(a)] use m::x as libc;\n#[cfg(b)] use libc::y as libc;\n#[cfg(c)] use libc::z as libc;\n";
+		const source = `${uses}fn g() { libc::f(); }\n`;
+		expect(await called(source, "f")).toEqual(["::f"]);
+	});
+
 	it("keeps each of many modules that share a name", async () => {
 		const modules = many(40, (i) => `mod a${i} { pub fn f${i}() {} }`);
 		const uses = many(40, (i) => `pub use crate::a${i} as m;`);

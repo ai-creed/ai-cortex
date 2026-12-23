@@ -542,3 +542,20 @@ fn f() { custom!({ use m::inner; inner::q(); }) }
 `;
 	expect(await unproved(source)).toEqual([["f", "::parse"]]);
 });
+
+it.each([
+	["a glob of super", "use super::*;"],
+	[
+		"a glob of super in a module further in",
+		"mod s { use super::*; } use super::*;",
+	],
+])(
+	"keeps a call behind a use line around a module in a macro: %s",
+	async (_, line) => {
+		const source = `
+mod imp { pub fn open() {} }
+cfg_if! { if #[cfg(unix)] { use imp::open as raw; mod t { ${line} fn f() { raw(); } } } }
+`;
+		expect(await unproved(source)).toEqual([[null, "::open"]]);
+	},
+);

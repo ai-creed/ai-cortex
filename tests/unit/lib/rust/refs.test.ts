@@ -717,3 +717,129 @@ it.each<[string, string, [string, string | undefined, string | undefined][]]>([
 	async (_, snippet, expected) =>
 		expect(await rows(NAMED + snippet, "value")).toEqual(expected),
 );
+
+const ONLY_ROWS = `mod m { pub fn parse() {} pub mod inner { pub fn parse() {} } }
+mod imp { pub fn open() {} }
+mod a { pub use crate::imp::open as p; }
+fn parse() {}
+`;
+
+/** The `value` rows of a name, which must exist, as the keys that they link to. */
+async function linked(
+	source: string,
+	name: string,
+): Promise<(string | undefined)[]> {
+	const found = await rows(ONLY_ROWS + source, "value");
+	const named = found.filter(([n]) => n === name);
+	expect(named.length).toBeGreaterThan(0);
+	return [...new Set(named.map(([, to]) => to))];
+}
+
+it.each([
+	[
+		"by name, behind a glob of super",
+		"custom! { use imp::open; mod t { use super::*; fn f() { spawn(open); } } }",
+		"open",
+	],
+	[
+		"behind a use of super",
+		"custom! { use m::inner; mod t { use super::a; fn f() { take(a::p); } } }",
+		"p",
+	],
+	[
+		"a name that a glob brings and only its module sees",
+		"mod k { fn only() {} }\nfn f() { custom!({ use k::*; take(only) }); }",
+		"only",
+	],
+])(
+	"keeps a value row without a target in a macro: %s",
+	async (_, snippet, name) =>
+		expect(await linked(snippet, name)).toEqual([undefined]),
+);
+
+it.each([
+	[
+		"a module named by quote",
+		"mod b { quote! { mod #name { use super::parse; fn f() { take(parse) } } } }",
+	],
+	[
+		"a module named by a metavariable",
+		"macro_rules! two { ($name:ident) => { mod $name { use super::parse; fn f() { take(parse) } } }; }",
+	],
+	[
+		"super in a module of a macro",
+		"mod b { fn parse() {} custom! { mod t { fn f() { take(super::parse) } } } }",
+	],
+	[
+		"self in a module of a macro",
+		"custom! { mod t { fn f() { take(self::parse) } } }",
+	],
+	[
+		"a plain name in a module of a macro",
+		"custom! { mod t { fn f() { take(parse) } } }",
+	],
+	[
+		"a path from crate in an exported macro",
+		"#[macro_export]\nmacro_rules! two { () => {{ use crate::m::parse; take(parse) }}; }",
+	],
+	[
+		"a path from crate in an exported macro with more attributes",
+		"#[macro_export]\n#[doc(hidden)]\nmacro_rules! two { () => {{ use crate::m::parse; take(parse) }}; }",
+	],
+	[
+		"a module that the macro declares over a brought one",
+		"fn f() { custom!({ use m::inner; { mod inner { pub fn parse() {} } take(inner::parse) } }) }",
+	],
+	["a for over a tuple", "for (_, parse) in x { take(parse) }"],
+	["a closure over a tuple", "let c = |(a, parse)| take(parse);"],
+	["a closure with more parameters", "let c = |a, parse, b| take(parse);"],
+	["an arm with a guard", "match v { (1, parse) if y => take(parse), }"],
+	[
+		"an arm over a tuple in a call",
+		"match v { Some((_, parse)) => take(parse), }",
+	],
+	["an arm over a tuple", "match v { (parse, _) => take(parse), }"],
+	[
+		"an arm with a struct",
+		"match v { S { a } | parse | T { a } => take(parse), }",
+	],
+	["an arm with @", "match v { parse @ _ => take(parse), }"],
+])(
+	"gives no target where a macro may mean something else: %s",
+	async (_, snippet) => {
+		// A case without an item of its own binds a name behind a use line.
+		const inBody = /^(?:for|let|match) /u.test(snippet)
+			? `fn f() { custom!({ use m::parse; ${snippet} }); }`
+			: snippet;
+		expect(await linked(inBody, "parse")).toEqual([undefined]);
+	},
+);
+
+it.each([
+	["a for over another name", "for x in y { take(parse) }"],
+	["a closure over another name", "let c = |a| take(parse);"],
+	["an arm over another name", "match v { Some(x) => x, _ => take(parse), }"],
+	["a binary or", "let c = x | y; take(parse);"],
+	[
+		"a non-exported macro",
+		"macro_rules! two { () => {{ use crate::m::parse; take(parse) }}; }",
+	],
+	[
+		"a path from the crate in a module of a macro",
+		"custom! { mod t { fn f() { take(crate::m::parse) } } }",
+	],
+])("keeps the target in a macro: %s", async (_, snippet) => {
+	const inBody = /^(?:for|let|match) /u.test(snippet)
+		? `fn f() { custom!({ use m::parse; ${snippet} }); }`
+		: snippet;
+	expect(await linked(inBody, "parse")).toEqual(["m.parse"]);
+});
+
+it("links a path from Self beside a glob in a macro", async () => {
+	const source = `
+mod m {}
+struct S;
+impl S { fn go() {} fn f() { custom!({ use m::*; take(Self::go) }); } }
+`;
+	expect(await rows(source, "value")).toEqual([["go", "S.go", "S.f"]]);
+});

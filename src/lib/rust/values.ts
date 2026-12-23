@@ -243,7 +243,11 @@ export function sweepValues(
 		const resolved = paths.map((p) =>
 			resolveAt(graph, file, start, p, "value"),
 		);
-		const mayBeMeant = paths.some((path, i) => {
+		// A function that a glob brings need not be visible by the name alone.
+		const isGlobbed = used?.globs?.some((glob) =>
+			mayBeFunction(start, [...glob, ...segments]),
+		);
+		const isMeant = paths.some((path, i) => {
 			const found = resolved[i];
 			if (found.kind === "decls") return found.decls.some(isFunction);
 			if (found.kind !== "unknown") return false;
@@ -258,7 +262,7 @@ export function sweepValues(
 			);
 		});
 		const to = used?.isDoubtful ? undefined : keyOf(resolved);
-		if (mayBeMeant) found.push({ start, end, name, to });
+		if (isMeant || isGlobbed) found.push({ start, end, name, to });
 	};
 
 	const wanted = new Set<number>();
