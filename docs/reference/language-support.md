@@ -144,13 +144,14 @@ What is proved, and so linked:
 What is shown as unproved:
 
 - A call that may be meant for the repo but cannot be settled has `to_key` `::name`. This covers two or more candidates, a receiver of unknown type, a type or trait that a macro may add methods to, and names used in macros that are not read as code.
-- A call that is certainly outside the repo has no `calls` row, and neither has a call of a closure, a local `fn`, a function parameter or a function stored in a field. Its `refs` row stays unresolved.
+- A call that is certainly outside the repo has no `calls` row, and neither has a call of a closure, a local `fn`, a function parameter or a function stored in a field. Where such a call has a `refs` row, the row stays unresolved.
 
 Matching by name alone never creates a link.
 
 Known limits:
 
-- Code that a macro or an attribute generates is not seen. The arguments of the standard assertion, format and panic macros, `vec!`, `anyhow!`, `bail!`, `ensure!` and the first argument of `matches!` are read as code. In other macros, a call to a repo name is unproved.
+- Code that a macro or an attribute generates is not seen. The arguments of these macros are read as code: the `assert!` and `debug_assert!` families, `format!`, `print!`, `println!`, `eprint!`, `eprintln!`, `write!`, `writeln!`, `panic!`, `todo!`, `unimplemented!`, `unreachable!`, `dbg!`, `vec!`, `anyhow!`, `bail!`, `ensure!`, and the first argument of `matches!`. In other macros, a call to a repo name is unproved.
+- A repo whose `.rs` files hold more than 15,000,000 bytes in total gets no Rust analysis: the analysis parses all of them at once, and more would not fit in memory. `index` and `rehydrate` say so in one line on stderr, and the other languages are indexed as usual. At the limit, an index takes about 15 to 45 seconds and 1.3 to 4.5 GB of memory on an Apple M4: ordinary code is at the low end, generated or very dense code at the high end.
 - External crates are not read, and there is no type inference beyond what the source writes.
 - Method calls near an import from a dependency that is not in the table below, or in a repo without `Cargo.lock`, are often unproved, because that dependency may add methods through a trait. The table covers these crates, for the listed version and older versions that Cargo counts as compatible with it: `anyhow` 1.0.105, `chrono` 0.4.45, `clap` 4.6.10, `serde` 1.0.230, `serde_json` 1.0.157, `tempfile` 3.27.0, `thiserror` 2.0.21, `toml` 0.8.23, `uuid` 1.29.3, `wait-timeout` 0.2.1.
 - The tables of standard library methods describe Rust 1.100.1.

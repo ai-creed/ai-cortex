@@ -259,7 +259,8 @@ absent they fall back to `functions`.
   differs deliberately from `calls.to_key = '::name'`, which stays as-is for
   3.1 compatibility.
 - The range is the identifier token. For `a.b.c` it is the `c` token.
-- `name` is always the text of the token at the range. Import and export forms:
+- `name` is always the text of the token at the range, except that a Rust raw
+  identifier is stored without `r#` (`r#type` as `type`). Import and export forms:
 
   | Form | `name` | range | resolves to |
   |---|---|---|---|
@@ -275,6 +276,20 @@ absent they fall back to `functions`.
 
   The default and namespace forms have no imported-name token, so their row
   names the local binding.
+
+  Rust forms. A `pub use` gives an `export` row, any other line an `import` row:
+
+  | Form | `name` | range | resolves to |
+  |---|---|---|---|
+  | `use a::foo;` | `foo` | the `foo` token | the one repo item `a::foo` |
+  | `use a::foo as bar;` | `foo` | the `foo` token | the one repo item `a::foo` |
+  | `use a::m;` or `use a::m::{self};` (a module) | `m` | the `m` token | `NULL` |
+  | `use std::fmt;` (outside the repo) | `fmt` | the `fmt` token | `NULL` |
+  | `extern crate x;` | `x` | the `x` token | `NULL` |
+  | `use a::*;` | no row | | |
+  | `mod m;` | no row | | |
+
+  The row is also `NULL` where the line brings more than one item.
 - A declaration's own name is not a ref.
 - The row set is deterministic for a given file content.
 
