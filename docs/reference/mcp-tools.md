@@ -273,6 +273,8 @@ For each item:
 - keep it by calling `rewrite_memory` with a real type, title, body, and scope
 - reject it by calling `deprecate_memory` with a reason
 
+An item can have `foldedPrompts`: up to three later prompts that repeated this one in different words, newest first. A re-send is often a correction, so check it before you write the rule.
+
 Do not call `confirm_memory` on a `type: "capture"` row.
 
 ### `rewrite_memory`

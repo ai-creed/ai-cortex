@@ -5,6 +5,7 @@ import { openLifecycle, createMemory, addEvidence } from "./lifecycle.js";
 import type { LifecycleHandle } from "./lifecycle.js";
 import { getProvider } from "../embed-provider.js";
 import { readMemoryVector } from "./embed.js";
+import { readMemoryFile } from "./store.js";
 import type { EvidenceLayer } from "../history/types.js";
 import { readSession } from "../history/store.js";
 import { isHarnessInjection } from "../history/compact.js";
@@ -15,6 +16,12 @@ import * as lifecycle from "./lifecycle.js";
 
 export const EXTRACTOR_MANIFEST_VERSION = 1;
 export const DEFAULT_DEDUP_COSINE = 0.85;
+
+// Folding keeps only an excerpt of the new prompt, so it is safe only when both
+// prompts say the same thing. Cosine cannot tell: in real stores 9 in 10
+// memories have a different memory above 0.85. Replaying 764 stored sessions,
+// every cutoff from 0.6 to 0.9 gave nearly the same split.
+const SAME_PROMPT_WORD_OVERLAP = 0.8;
 
 export type ExtractCandidateType =
 	| "capture"
@@ -295,6 +302,17 @@ function cosine(a: Float32Array, b: Float32Array): number {
 	return dot / (Math.sqrt(na) * Math.sqrt(nb) + 1e-9);
 }
 
+function wordOverlap(a: string, b: string): number {
+	const words = (s: string) =>
+		new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+	const wa = words(a);
+	const wb = words(b);
+	let shared = 0;
+	for (const w of wa) if (wb.has(w)) shared++;
+	const union = wa.size + wb.size - shared;
+	return union === 0 ? 0 : shared / union;
+}
+
 export async function findDedupTarget(
 	lc: LifecycleHandle,
 	candidate: DedupCandidate,
@@ -325,13 +343,31 @@ export async function findDedupTarget(
 		const v = await readMemoryVector(lc.repoKey, r.id);
 		if (!v) continue;
 		const c = cosine(candVec!, v.vector);
-		if (c > bestCos) {
-			bestCos = c;
-			bestId = r.id;
-		}
+		if (c < threshold || c <= bestCos) continue;
+		if (!(await hasSamePrompt(lc.repoKey, r.id, candidate.body))) continue;
+		bestCos = c;
+		bestId = r.id;
 	}
-	if (bestId !== null && bestCos >= threshold) return bestId;
-	return null;
+	return bestId;
+}
+
+async function hasSamePrompt(
+	repoKey: string,
+	id: string,
+	body: string,
+): Promise<boolean> {
+	try {
+		const existing = await readMemoryFile(repoKey, id, "memories");
+		return (
+			wordOverlap(
+				routedPromptFromBody(existing.body),
+				routedPromptFromBody(body),
+			) >= SAME_PROMPT_WORD_OVERLAP
+		);
+	} catch {
+		// Unreadable host: a duplicate capture is better than a lost prompt.
+		return false;
+	}
 }
 
 // ---------------------------------------------------------------------------

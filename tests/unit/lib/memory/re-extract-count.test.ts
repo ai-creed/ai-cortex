@@ -84,7 +84,7 @@ describe("reExtractCount", () => {
 			sess("s-2", [
 				{
 					turn: 1,
-					text: "actually, always run pnpm typecheck before pushing changes",
+					text: "actually, always run pnpm typecheck before committing changes",
 				},
 			]),
 		);

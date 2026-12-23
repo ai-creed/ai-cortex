@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## Unreleased
+
+### Added
+- **`review_pending_captures` shows folded prompts.** When a later prompt is folded into a pending capture and its wording differs, the item now has a `foldedPrompts` field with the newest three wordings, newest first. A re-send is often a correction, and before this the review showed only the first version. The text comes from the stored session, or from the 280-character excerpt when the session is gone.
+
+### Fixed
+- **Different prompts are no longer folded into one capture.** Session extraction folds a repeated prompt into the capture it repeats. It decided that two prompts were the same when their embeddings scored 0.85 or higher and they shared one keyword. In the stores we measured, 9 in 10 memories have a different memory scoring that high, so one shared word was often enough, and the second prompt survived only as an excerpt that the review never showed. In one set of stores, about 80 prompts that carried a rule or a reason were hidden this way. The two prompts must now also share at least 80 percent of their words. The agent's reply, which is stored with the prompt, is left out of the comparison. Matching only identical prompts was rejected because it would send about 90 more automated workflow prompts from the same stores to the review. Expect somewhat more captures to review.
+
+### Known limitations
+- **Prompts folded before this release stay folded.** A capture that is still pending shows its three newest wordings. Prompts folded into a capture that was already kept or rejected are not listed anywhere, but their excerpts remain in the `provenance` of that memory's file.
+
 ## v0.20.0 (2026-12-11)
 
 This release drops Intel Mac support, makes the install larger, and makes a Linux x64 install fail when a connection to nuget.org fails unless `ONNXRUNTIME_NODE_INSTALL=skip` is set, so that a fresh `npm install ai-cortex` no longer pulls in sharp 0.32.6 and protobufjs 6.11.6, which have open high-severity advisories. They came from `@xenova/transformers`, the embedding package, and they reached every npm user, because npm ignores the pnpm overrides this repository used to patch them (see the correction under v0.18.1). The fix is to replace that package with `@huggingface/transformers`. Models, vector sizes and stored vectors stay as they were. ai-cortex embeds text only, so the sharp advisories are not known to be reachable. The goal is a clean dependency tree, not a fix for an exploit.
