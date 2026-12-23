@@ -1,5 +1,11 @@
 import path from "node:path";
 import { parse } from "smol-toml";
+import {
+	featuresIn,
+	type Group,
+	type Package,
+	type RepoDependency,
+} from "./features.js";
 import { globMatcher } from "./glob.js";
 
 export type Crate = {
@@ -13,7 +19,8 @@ export type Crate = {
 		{ package: string; versions: readonly string[] }
 	>; // other usable crate names; versions: all in Cargo.lock, [] without one
 	unclear: ReadonlySet<string>; // declared names that may be in the repo but have no usable root
-	features: ReadonlyMap<string, readonly string[]>; // the features that each one turns on
+	package: string; // what marks the `cfg` names of its package
+	turnsOn: (name: string) => readonly string[]; // the features that a feature turns on, as marked `cfg` names
 };
 
 type Table = Record<string, unknown>;
@@ -35,7 +42,7 @@ type Meaning = { name: string } & (
 	| { unclear: true }
 );
 
-type Dependencies = { normal: Meaning[]; dev: Meaning[]; build: Meaning[] };
+type Dependencies = Record<Group, Meaning[]>;
 
 type Library = { name: string; root: string; linkable: boolean };
 
@@ -153,14 +160,16 @@ function findRoot(repo: Repo, dir: string): Workspace | undefined {
 	return undefined;
 }
 
+/** `everywhere`: not for some targets only. */
 function dependencyTables(
 	manifest: Table,
-): { group: keyof Dependencies; entries: Table }[] {
+): { group: Group; entries: Table; everywhere: boolean }[] {
 	const platforms = Object.values(table(manifest.target)).map(table);
 	return [manifest, ...platforms].flatMap((owner) =>
 		DEPENDENCY_TABLES.map(([group, key, oldKey]) => ({
 			group,
 			entries: table(owner[key] ?? owner[oldKey]),
+			everywhere: owner === manifest,
 		})),
 	);
 }
@@ -364,6 +373,48 @@ function dependenciesOf(
 	return found;
 }
 
+/** What the feature lines of a package can name. */
+function packageOf(repo: Repo, dir: string, id: string): Package {
+	const manifest = repo.parsed.get(dir)!;
+	const root = rootOf(repo, dir);
+	const optional = new Set<string>();
+	const dependencies: RepoDependency[] = [];
+	for (const { group, entries, everywhere } of dependencyTables(manifest)) {
+		for (const [key, value] of Object.entries(entries)) {
+			const isOptional = table(value).optional === true;
+			if (isOptional) optional.add(key);
+			const declared = specification(key, value, dir, root);
+			const relative = text(declared?.spec.path);
+			if (!declared || relative === undefined) continue;
+			const target = resolve(declared.base, relative);
+			if (target === undefined || !repo.parsed.has(target)) continue;
+			dependencies.push({
+				key,
+				dir: target,
+				group,
+				isSure: everywhere && !isOptional,
+				optional: everywhere && isOptional,
+			});
+		}
+	}
+	const features = new Map(
+		Object.entries(table(manifest.features)).map(([name, turnsOn]) => [
+			name,
+			texts(turnsOn),
+		]),
+	);
+	return { id, features, dependencies, optional };
+}
+
+const USED_GROUPS: Record<Crate["kind"], readonly Group[]> = {
+	lib: ["normal"],
+	bin: ["normal"],
+	test: ["normal", "dev"],
+	example: ["normal", "dev"],
+	bench: ["normal", "dev"],
+	build: ["build"],
+};
+
 /** A name with two meanings is dropped: it must neither link to one of them nor count as outside. */
 function usableNames(
 	meanings: Meaning[],
@@ -516,6 +567,11 @@ export function readCrates(
 	}
 	const repo: Repo = { manifests, files, parsed, members: new Map() };
 
+	const packages = new Map(
+		[...parsed.keys()].map((dir, i) => [dir, packageOf(repo, dir, `p${i}`)]),
+	);
+	const featuresOf = featuresIn(packages);
+
 	const crates: Crate[] = [];
 	for (const [dir, manifest] of parsed) {
 		if (text(packageTable(manifest).name) === undefined) continue;
@@ -541,12 +597,7 @@ export function readCrates(
 		const forLibrary = usableNames([...normal, ...dev], versions);
 		const forOthers = usableNames([...normal, ...dev, ...own], versions);
 		const forBuild = usableNames(build, versions);
-		const features = new Map(
-			Object.entries(table(manifest.features)).map(([name, turnsOn]) => [
-				name,
-				texts(turnsOn),
-			]),
-		);
+		const ownPackage = packages.get(dir)!;
 		for (const target of declaredTargets(repo, dir)) {
 			const usable =
 				target.kind === "lib"
@@ -554,7 +605,12 @@ export function readCrates(
 					: target.kind === "build"
 						? forBuild
 						: forOthers;
-			crates.push({ ...target, ...usable, features });
+			crates.push({
+				...target,
+				...usable,
+				package: ownPackage.id,
+				turnsOn: featuresOf(ownPackage, USED_GROUPS[target.kind]),
+			});
 		}
 	}
 	return crates;

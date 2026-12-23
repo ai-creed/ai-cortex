@@ -1,6 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import type { SymbolKind } from "../models.js";
-import { coversAll, eitherOf, opposite } from "./cfg.js";
+import { eitherOf, opposite } from "./cfg.js";
+import { allHold, type Held, oneHolds } from "./conditions.js";
 import type { Decl, FileDecls, ImplDecl } from "./declarations.js";
 import {
 	type CrateContext,
@@ -60,7 +61,7 @@ export const isOutsideModule = (path: readonly string[]): boolean =>
 export const isConditional = (
 	conditions: readonly string[],
 	scope: Module,
-): boolean => conditions.some((c) => !scope.conditions.has(c));
+): boolean => !allHold(scope.held, conditions);
 
 /** The module path that a visibility limits an item of `owner` to. */
 function restriction(
@@ -590,8 +591,7 @@ function orElsewhere(
 		...(unresolved ? [UNKNOWN] : []),
 	];
 	const more = unique(all).slice(known.length);
-	if (more.length === 0 || coversAll(ways, [...module.conditions]))
-		return found;
+	if (more.length === 0 || oneHolds(module.held, ways)) return found;
 	// In the middle of a path what fails is passed over, and this would be taken for that.
 	return !isLast && more.some((t) => t.kind === "unknown")
 		? [UNKNOWN]
@@ -616,13 +616,10 @@ function beyond(
 	];
 }
 
-/** The targets that are left where all of `held` holds. */
-export const leftUnder = (
-	targets: Target[],
-	held: () => readonly string[],
-): Target[] =>
+/** The targets that are left for code for which `held` holds. */
+export const leftUnder = (targets: Target[], held: () => Held): Target[] =>
 	targets.some((t) => t.unless)
-		? targets.filter((t) => !t.unless || !coversAll(t.unless, held()))
+		? targets.filter((t) => !t.unless || !oneHolds(held(), t.unless))
 		: targets;
 
 /** The first segment of a path: the blocks around it from the inside out, the module, crate names, then the prelude. */

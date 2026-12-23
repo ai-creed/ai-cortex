@@ -1,4 +1,5 @@
 import type { Node } from "web-tree-sitter";
+import { conditionsOf } from "../conditions.js";
 import type { Decl } from "../declarations.js";
 import {
 	boundsOf,
@@ -8,7 +9,6 @@ import {
 	subjectOf,
 } from "../lists.js";
 import { readBounds } from "../methods.js";
-import { conditionsOf } from "../module-tree.js";
 import type { TraitName } from "../modules.js";
 import { boundOf, bringsSized, type Ty } from "../types.js";
 import { block, expression } from "./expressions.js";

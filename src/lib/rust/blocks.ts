@@ -1,4 +1,5 @@
 import type { Node } from "web-tree-sitter";
+import { conditionsOf } from "./conditions.js";
 import type { FileDecls, UseDecl } from "./declarations.js";
 import { entriesOf, type Entry } from "./lists.js";
 import { generatedAt } from "./macro-calls.js";
@@ -8,7 +9,6 @@ import {
 	type BodyItem,
 	textIn,
 } from "./module-graph.js";
-import { conditionsOf } from "./module-tree.js";
 
 const nameOf = (source: string, node: Node): string =>
 	textIn(source, node).replace(/^r#/u, "");

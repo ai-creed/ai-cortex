@@ -286,6 +286,72 @@ it("takes the lock file at the workspace root of the member", () => {
 	expect(versions("solo/src/lib.rs")).toEqual(["1.0.3"]);
 });
 
+describe("the features of a package", () => {
+	const all = crates(
+		{
+			"app/Cargo.toml": pkg(
+				"app",
+				[
+					"[features]",
+					'default = ["full"]',
+					'full = ["util/fast", "t/slow", "gone", "dep:serde", "other/x"]',
+					"[dependencies]",
+					'util = { path = "../util", optional = true }',
+					'serde = { version = "1", optional = true }',
+					'other = "1"',
+					"[dev-dependencies]",
+					't = { package = "tools", path = "../tools" }',
+				].join("\n"),
+			),
+			"util/Cargo.toml": pkg("util", '[features]\nfast = ["std"]\nstd = []\n'),
+			"tools/Cargo.toml": pkg("tools", "[features]\nslow = []\n"),
+		},
+		[
+			"app/src/lib.rs",
+			"app/src/main.rs",
+			"app/tests/it.rs",
+			"util/src/lib.rs",
+			"tools/src/lib.rs",
+		],
+	);
+	const own = (root: string, feature: string): string =>
+		`${crateAt(all, root).package}:feature="${feature}"`;
+	const lib = "app/src/lib.rs";
+
+	it("belong to all crates of the package and to no other one", () => {
+		const ids = all.map((c) => [c.root.split("/")[0], c.package]);
+		expect(new Set(ids.map((id) => id.join())).size).toBe(3);
+		expect(new Set(all.map((c) => c.package)).size).toBe(3);
+	});
+
+	it("turn on what their lines name in packages of the repo", () => {
+		expect(crateAt(all, lib).turnsOn(own(lib, "default"))).toEqual([
+			own(lib, "full"),
+		]);
+		expect(crateAt(all, lib).turnsOn(own(lib, "full"))).toEqual([
+			own("util/src/lib.rs", "fast"),
+		]);
+		expect(crateAt(all, lib).turnsOn(own("util/src/lib.rs", "fast"))).toEqual([
+			own("util/src/lib.rs", "std"),
+		]);
+	});
+
+	it("reach a dev-dependency only from the tests", () => {
+		const test = crateAt(all, "app/tests/it.rs");
+		expect(test.turnsOn(own(lib, "full"))).toEqual([
+			own("util/src/lib.rs", "fast"),
+			own("tools/src/lib.rs", "slow"),
+		]);
+	});
+
+	it.each(["test", "p99:test", 'p99:feature="x"', "feature"])(
+		"are no other name: %s",
+		(name) => {
+			expect(crateAt(all, lib).turnsOn(name)).toEqual([]);
+		},
+	);
+});
+
 it("skips a manifest that does not parse and keeps the others", () => {
 	const all = crates(
 		{

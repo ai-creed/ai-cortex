@@ -2116,11 +2116,11 @@ it.each([
 	["two behind references", "<A, B>(w: W<&A, &B>)", "W.hit#2"],
 	["a parameter and a type", "<A>(w: W<A, u8>)", "W.hit#2"],
 	["one type twice", "(w: W<u8, u8>)", "W.hit#1"],
-	["two unnamed ones", "(w: W<impl Port, impl Port>)", "::hit"],
-	["arrays that may differ", "(w: W<[u8; 1], [u8; 2]>)", "::hit"],
-	["two dyn types", "(w: W<Box<dyn Fn(u8)>, Box<dyn Fn(i8)>>)", "::hit"],
-	["types of another crate", "(w: W<dep::V<u8>, dep::V<i8>>)", "::hit"],
-	["lists that are not known", "(w: W<Vec<<u8 as P>::A>, Vec<u8>>)", "::hit"],
+	["two unnamed ones", "(w: W<impl Port, impl Port>)", "W.hit#0"],
+	["arrays that may differ", "(w: W<[u8; 1], [u8; 2]>)", "W.hit#0"],
+	["two dyn types", "(w: W<Box<dyn Fn(u8)>, Box<dyn Fn(i8)>>)", "W.hit#0"],
+	["types of another crate", "(w: W<dep::V<u8>, dep::V<i8>>)", "W.hit#0"],
+	["lists that are not known", "(w: W<Vec<<u8 as P>::A>, Vec<u8>>)", "W.hit#0"],
 ])("tells the parameters of a function apart: %s", async (_n, head, want) => {
 	const files = {
 		[LIB]: `${TWICE}pub fn call${head} { w.hit(); }`,

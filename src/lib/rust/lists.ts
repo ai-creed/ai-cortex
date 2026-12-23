@@ -1,5 +1,5 @@
 import type { Node } from "web-tree-sitter";
-import { conditionsFrom } from "./cfg.js";
+import { conditionsFrom, coversAll } from "./cfg.js";
 
 /** An entry of a list: a parameter, an argument, a field, a generic, an element, a match arm or a statement. */
 export type Entry = {
@@ -10,12 +10,14 @@ export type Entry = {
 
 const NONE: ReadonlySet<string> = new Set();
 
-/** Whether an attribute gives a `cfg` that is not among the conditions that hold anyway. */
+/** Whether an attribute gives a `cfg` that the conditions that hold anyway leave open. */
 function gates(item: Node, source: string, held: ReadonlySet<string>): boolean {
 	const attribute = item.namedChildren.find((c) => c?.type === "attribute");
 	if (!attribute) return false;
 	const text = source.slice(attribute.startIndex, attribute.endIndex);
-	return conditionsFrom(text).some((condition) => !held.has(condition));
+	return conditionsFrom(text).some(
+		(condition) => !held.has(condition) && !coversAll([[condition]], held),
+	);
 }
 
 /** The entries of a list without its attributes and comments. `held`: the `cfg` conditions that the list is under. */

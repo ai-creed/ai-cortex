@@ -1,6 +1,16 @@
+import type { Ways } from "../cfg.js";
+import {
+	type Held,
+	heldIn,
+	heldWith,
+	type Verdict,
+	waysOf,
+	whether,
+} from "../conditions.js";
+import type { Decl } from "../declarations.js";
 import { entriesOf, genericsIn } from "../lists.js";
 import { scopeAt } from "../module-graph.js";
-import type { CallScope, TraitName } from "../modules.js";
+import type { Scope, TraitName } from "../modules.js";
 import {
 	BLANKET_TRAITS,
 	OWN_TRAITS,
@@ -30,30 +40,78 @@ import {
 	type TraitRef,
 } from "./trait-refs.js";
 
-export type Known = "yes" | "no" | "maybe";
+export type Known = Verdict;
 
 /** What a question about a type and a trait depends on, besides the two. */
 export type Env = {
 	index: MethodIndex;
-	conditions: ReadonlySet<string>; // the `cfg` predicates that the call is under
+	held: readonly Held[]; // what holds for the call, in each module that its file is
 	// The traits that a `where` clause around asks of anything but a plain parameter.
 	asked: ReadonlySet<string>;
-	key: string; // what tells the two sets apart from others
+	key: string; // what tells the two apart from others
 };
 
 export const envOf = (
 	index: MethodIndex,
-	conditions: ReadonlySet<string>,
+	held: readonly Held[],
 	asked: ReadonlySet<string>,
 ): Env => ({
 	index,
-	conditions,
+	held,
 	asked,
-	key: `${[...conditions].sort()}\0${[...asked].sort()}`,
+	key: `${held.map(({ key }) => key).join("\0\0")}\0\0\0${[...asked].sort()}`,
 });
 
-export const under = (env: Env, conditions: readonly string[]): boolean =>
-	conditions.every((c) => env.conditions.has(c));
+/** Whether what one of `ways` has to hold for is there for the call. */
+export const under = (env: Env, ways: Ways): Known => whether(env.held, ways);
+
+function declsIn(t: Ty, into: Decl[] = []): readonly Decl[] {
+	switch (t.k) {
+		case "repo":
+			into.push(t.decl);
+			for (const arg of t.args) declsIn(arg, into);
+			break;
+		case "std":
+		case "outside":
+			for (const arg of t.args) declsIn(arg, into);
+			break;
+		case "ref":
+		case "maybeRef":
+			declsIn(t.to, into);
+			break;
+		case "bound":
+			into.push(...t.traits);
+	}
+	return into;
+}
+
+/** `env` for a question about code that can only be there where `decls` are. */
+export function given(env: Env, decls: readonly Decl[]): Env {
+	const { graph } = env.index;
+	const held = decls.reduce(
+		(all, { file, modPath, node }) =>
+			heldWith(all, waysOf(graph, graph.files.get(file)!, modPath, node)),
+		env.held,
+	);
+	return held === env.held ? env : envOf(env.index, held, env.asked);
+}
+
+/** `given` for the types that `type` names. */
+export const givenType = (env: Env, type: Ty): Env => given(env, declsIn(type));
+
+/**
+ * Those of `list` of which one is certain to be there: each that is so by itself, or else all of them when no `cfg` leaves
+ * out every one.
+ */
+export function certainOf<T extends { ways: Ways }>(
+	env: Env,
+	list: readonly T[],
+): ReadonlySet<T> {
+	const alone = list.filter(({ ways }) => under(env, ways) === "yes");
+	if (alone.length > 0 || list.length < 2) return new Set(alone);
+	const all = list.flatMap(({ ways }) => ways);
+	return new Set(under(env, all) === "yes" ? list : []);
+}
 
 const RANK: Record<Known, number> = { no: 0, maybe: 1, yes: 2 };
 
@@ -440,14 +498,14 @@ const holds = (env: Env, type: Ty, bound: BoundRef): Known =>
 const isPlain = (t: Ty): boolean =>
 	t.k === "std" && (t.name === "String" || PRIMITIVES.has(t.name));
 
-/** Whether an `impl` covers a type. */
-export function fits(env: Env, impl: ImplHeader, type: Ty): Known {
+/** Whether an `impl` that is there covers a type. */
+export function covers(env: Env, impl: ImplHeader, type: Ty): Known {
 	const bound: Bindings = new Map();
 	if (impl.target.k === "unknown" && isNotNamed(impl, type)) return "no";
 	if (impl.generic && isPlain(type)) return "no";
 	let known = match(impl.target, type, bound);
 	if (known === "no") return known;
-	if (impl.fixed || !under(env, impl.conditions)) known = "maybe";
+	if (impl.fixed) known = "maybe";
 	for (const [name, param] of impl.params) {
 		const stands = bound.get(name);
 		if (!stands) {
@@ -477,6 +535,36 @@ export function fits(env: Env, impl: ImplHeader, type: Ty): Known {
 		}
 	}
 	return known;
+}
+
+/** Whether an `impl` is there and covers a type. */
+export function fits(env: Env, impl: ImplHeader, type: Ty): Known {
+	const isThere = under(env, impl.ways);
+	return isThere === "no" ? "no" : least(isThere, covers(env, impl, type));
+}
+
+/**
+ * The impls of `list` that may cover a type. `sure`: those of which one is certain to do so. Impls of one trait do not
+ * overlap, so where each has the trait to itself, no other one can then hold.
+ */
+export function covering<T extends ImplHeader>(
+	env: Env,
+	list: readonly T[],
+	type: Ty,
+): { impls: { impl: T; fit: Known }[]; sure: ReadonlySet<T> } {
+	const impls = list.flatMap((impl) => {
+		if (under(env, impl.ways) === "no") return [];
+		const fit = covers(env, impl, type);
+		return fit === "no" ? [] : [{ impl, fit }];
+	});
+	const whole = impls.filter(({ fit }) => fit === "yes");
+	return {
+		impls,
+		sure: certainOf(
+			env,
+			whole.map(({ impl }) => impl),
+		),
+	};
 }
 
 /** Whether an `impl` may cover `base` behind more references than are tried one by one. */
@@ -661,7 +749,7 @@ function byHeader(env: Env, type: Ty, trait: TraitRef): Known {
 			// A derive on a generic type needs the trait for each type argument.
 			const each = (derive.generic ? type.args : []).reduce<Known>(
 				(all, arg) => least(all, hasTraitRef(env, arg, trait)),
-				under(env, derive.conditions) ? "yes" : "maybe",
+				under(env, derive.ways),
 			);
 			known = most(known, each);
 		}
@@ -766,11 +854,18 @@ function evaluate(env: Env, type: Ty, trait: TraitRef, aside: boolean): Known {
 	if (base) {
 		if (mayHaveDeep(env, base, trait, aside)) known = "maybe";
 	} else {
-		if (!aside)
+		if (!aside) {
+			const some: TraitImpl[] = [];
 			for (const impl of implsFor(env, trait, type)) {
-				known = most(known, fits(env, impl, type));
+				const isThere = under(env, impl.ways);
+				if (isThere === "no") continue;
+				const fit = covers(env, impl, type);
+				if (fit === "yes") some.push(impl);
+				known = most(known, least(isThere, fit));
 				if (known === "yes") return known;
 			}
+			if (certainOf(env, some).size > 0) return "yes";
+		}
 		known = most(known, fromStd(env, type, trait));
 	}
 	if (known === "yes") return known;
@@ -785,10 +880,11 @@ export function hasTrait(
 	index: MethodIndex,
 	type: Ty,
 	{ trait, args }: { trait: TraitName; args: boolean },
-	scope: CallScope,
+	scope: Scope,
 	aside = false,
 ): Known {
-	const env = envOf(index, scope.conditions ?? new Set(), new Set());
+	const held = heldIn(index.graph, scope);
+	const env = givenType(envOf(index, held, new Set()), type);
 	newLookup(index);
 	const ref = "decl" in trait ? repoTrait(trait.decl) : refOfPath(trait.path);
 	return hasTraitRef(env, type, ref, args, aside);

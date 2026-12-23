@@ -1,3 +1,6 @@
+/** Lists of `cfg(...)` texts, of which one has to hold as a whole. */
+export type Ways = readonly (readonly string[])[];
+
 type Predicate =
 	| { k: "atom"; text: string }
 	| { k: "all" | "any" | "not"; of: Predicate[] };
@@ -106,46 +109,48 @@ export const eitherOf = (
 export const opposite = (conditions: readonly string[]): string =>
 	`cfg(not(${allOf(conditions)}))`;
 
-/** `conditions`, and those of the features that the ones in them turn on. */
-export function withFeatures(
-	conditions: Iterable<string>,
-	features: ReadonlyMap<string, readonly string[]> | undefined,
-): Set<string> {
-	const found = new Set(conditions);
-	if (!features?.size) return found;
-	// The set grows while it is read.
-	for (const condition of found) {
-		if (/\b(?:any|not)\(/u.test(condition)) continue;
-		for (const [, name] of condition.matchAll(/[(,]feature="([^"]*)"/gu))
-			for (const other of features.get(name) ?? [])
-				if (features.has(other)) found.add(`cfg(feature="${other}")`);
-	}
-	return found;
+const certainIn = (predicate: Predicate): string[] =>
+	predicate.k === "atom"
+		? [predicate.text]
+		: predicate.k === "all"
+			? predicate.of.flatMap(certainIn)
+			: [];
+
+/** The names in a `cfg(...)` text that are on wherever it holds. */
+export function certainNames(text: string): string[] {
+	const predicate = parse(text);
+	return predicate ? certainIn(predicate) : [];
 }
 
 /**
  * Whether one of `ways` holds in every configuration in which `held` does. Each way is a list of `cfg(...)` texts that
- * have to hold together, without spaces.
+ * have to hold together, without spaces. `certain`: the names that are on.
  */
 export function coversAll(
-	ways: readonly (readonly string[])[],
-	held: readonly string[],
+	ways: Ways,
+	held: Iterable<string>,
+	certain: ReadonlySet<string> = new Set(),
 ): boolean {
 	const read = ways.map((way) => way.map(parse));
 	if (read.flat().includes(null)) return false;
 	const all = read as Predicate[][];
-	const atoms = new Set(all.flat().flatMap(atomsIn));
+	const openIn = (predicate: Predicate): string[] =>
+		atomsIn(predicate).filter((atom) => !certain.has(atom));
+	const atoms = new Set(all.flat().flatMap(openIn));
 	if (atoms.size > MAX_ATOMS) return false;
-	const given = held.flatMap((text) => {
+	const given = Array.from(held).flatMap((text) => {
 		const predicate = parse(text);
 		return predicate && atomsIn(predicate).some((atom) => atoms.has(atom))
 			? [predicate]
 			: [];
 	});
-	const names = [...new Set([...atoms, ...given.flatMap(atomsIn)])];
+	const names = [...new Set([...atoms, ...given.flatMap(openIn)])];
 	if (names.length > MAX_ATOMS) return false;
 	return Array.from({ length: 2 ** names.length }, (_, bits) => {
-		const on = new Set(names.filter((_name, i) => bits & (1 << i)));
+		const on = new Set([
+			...certain,
+			...names.filter((_name, i) => bits & (1 << i)),
+		]);
 		return (
 			!given.every((p) => holds(p, on)) ||
 			all.some((way) => way.every((p) => holds(p, on)))

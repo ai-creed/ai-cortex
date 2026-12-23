@@ -18,6 +18,7 @@ import { isWritten } from "./dependencies.js";
 import type { MethodIndex, TraitImpl } from "./method-index.js";
 import { nameOf } from "./rows.js";
 import {
+	about,
 	conclude,
 	decide,
 	type Found,
@@ -29,7 +30,7 @@ import {
 	unproved,
 } from "./lookup.js";
 import { stdRef, type TraitRef } from "./trait-refs.js";
-import { closureOf, fits, implsFor, under } from "./traits.js";
+import { certainOf, closureOf, fits, implsFor, under } from "./traits.js";
 
 const pathCandidate = (
 	receiver: Ty,
@@ -47,16 +48,17 @@ const pathCandidate = (
 /** `Default::default` of a derive, which no table lists because it takes no `self`. */
 function derived(query: Query, type: Ty): Candidate[] {
 	if (type.k !== "repo" || query.name !== "default") return [];
-	const derive = (query.env.index.derives.get(type.decl.key) ?? []).find(
-		(d) => d.name === "Default",
+	const { env } = query;
+	const derives = (env.index.derives.get(type.decl.key) ?? []).filter(
+		(d) => d.name === "Default" && under(env, d.ways) !== "no",
 	);
-	if (!derive) return [];
+	if (derives.length === 0) return [];
 	return [
 		pathCandidate(type, {
 			target: "outside",
 			inherent: false,
 			std: true,
-			known: under(query.env, derive.conditions) ? "yes" : "maybe",
+			known: certainOf(env, derives).size > 0 ? "yes" : "maybe",
 			trait: "s:Default",
 		}),
 	];
@@ -149,7 +151,7 @@ export function findFunction(
 		written.has(name) && trait.k !== "repo" && nameOf(trait) === owner;
 	if (owner !== undefined && index.traitImpls.all.some(isWrittenFor))
 		return unproved(name);
-	const query = queryOf(index, name, scope, surroundings);
+	const query = about(queryOf(index, name, scope, surroundings), type);
 	const result = fromOnePlace(query, type, candidatesOf(query, type));
 	return markSelfForms(query, type, result, true);
 }
@@ -213,13 +215,14 @@ export function findTraitFunction(
 			isBound ? type : null,
 		);
 	}
+	const own = about(query, type);
 	const list = [
-		...traitCandidates(query, { ref: trait, in: "in" }, type, null),
+		...traitCandidates(own, { ref: trait, in: "in" }, type, null),
 		...unresolved.flatMap((ref) =>
-			traitCandidates(query, { ref, in: "unknown" }, type, null),
+			traitCandidates(own, { ref, in: "unknown" }, type, null),
 		),
-		...looseCandidates(query, type),
-		...openTraitCandidates(query, type),
+		...looseCandidates(own, type),
+		...openTraitCandidates(own, type),
 	];
-	return fromOnePlace(query, type, list);
+	return fromOnePlace(own, type, list);
 }

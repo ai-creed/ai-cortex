@@ -1,4 +1,4 @@
-import { withFeatures } from "./cfg.js";
+import { allHold, type Held, heldAt } from "./conditions.js";
 import type { Decl } from "./declarations.js";
 import {
 	type BodyBlock,
@@ -53,10 +53,10 @@ function broughtInto(
 	graph: ModuleGraph,
 	scope: Module,
 	locals: readonly BodyBlock[],
-	held: ReadonlySet<string>,
+	held: Held,
 ): Brought[] {
 	const gates = (conditions: readonly string[]): boolean =>
-		conditions.some((c) => !held.has(c));
+		!allHold(held, conditions);
 	const found: Brought[] = [];
 	let seen = new Set<string>();
 	/** `own`: the names beside the imports, which hide those that a glob brings. */
@@ -72,7 +72,7 @@ function broughtInto(
 			if (at !== scope && !visible(viewer, imp.use.visibility, at)) continue;
 			const under = (target: Target): boolean =>
 				conditional || gates(conditionsFor(imp, target));
-			const types = leftUnder([...(imp.type ?? [])], () => [...held]);
+			const types = leftUnder([...(imp.type ?? [])], () => held);
 			const uncertain = conditional || gates(imp.conditions);
 			const unresolved = (): void => {
 				found.push({ unresolved: true, conditional: uncertain });
@@ -173,31 +173,23 @@ function broughtInto(
 	return found;
 }
 
-/** A scope and the `cfg` predicates that the code in it is under. */
-export type CallScope = Scope & { conditions?: ReadonlySet<string> };
+const kept = new WeakMap<Held, Map<string, Brought[]>>();
 
-const kept = new WeakMap<ModuleGraph, Map<string, Brought[]>>();
-
-const NONE: ReadonlySet<string> = new Set();
-
-/** `broughtInto` for the code of a scope, which is under the `cfg` of its module too. */
+/** `broughtInto` for the code of a scope. */
 function broughtTo(
 	graph: ModuleGraph,
 	module: Module,
-	{ locals, conditions = NONE }: CallScope,
+	{ locals, at }: Scope,
 ): Brought[] {
-	let found = kept.get(graph);
+	const held = heldAt(graph, module, at);
+	let found = kept.get(held);
 	if (!found) {
 		found = new Map();
-		kept.set(graph, found);
+		kept.set(held, found);
 	}
-	const key = `${module.id}\0${locals.map((block) => block.start)}\0${[...conditions].sort()}`;
+	const key = `${module.id}\0${locals.map((block) => block.start)}`;
 	let brought = found.get(key);
 	if (!brought) {
-		const held = withFeatures(
-			[...module.conditions, ...conditions],
-			module.crate.crate?.features,
-		);
 		brought = broughtInto(graph, module, locals, held);
 		found.set(key, brought);
 	}
@@ -207,7 +199,7 @@ function broughtTo(
 /** The repo traits that may be in scope. `any`: an import that cannot be read may bring one that is not listed. */
 export function repoTraitsIn(
 	graph: ModuleGraph,
-	scope: CallScope,
+	scope: Scope,
 ): { decls: Decl[]; any: boolean } {
 	const decls = new Set<Decl>();
 	let any = false;
@@ -232,7 +224,7 @@ function sameTrait(a: readonly string[], b: readonly string[]): boolean {
 function traitIn(
 	graph: ModuleGraph,
 	module: Module,
-	scope: CallScope,
+	scope: Scope,
 	trait: TraitName,
 ): "in" | "out" | "unknown" {
 	let unsure = false;
@@ -276,7 +268,7 @@ function traitIn(
 
 export function traitScope(
 	graph: ModuleGraph,
-	scope: CallScope,
+	scope: Scope,
 	trait: TraitName,
 ): "in" | "out" | "unknown" {
 	const answers = new Set(
@@ -291,7 +283,7 @@ export function traitScope(
 /** The imports in effect in a scope that lead out of the repo; null for one that does not resolve. */
 export function outsideImports(
 	graph: ModuleGraph,
-	scope: CallScope,
+	scope: Scope,
 ): Array<{ path: readonly string[]; glob: boolean } | null> {
 	const found = new Map<
 		string,

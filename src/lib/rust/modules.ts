@@ -1,5 +1,5 @@
 import type { Crate } from "./cargo.js";
-import { coversAll, withFeatures } from "./cfg.js";
+import { heldIn, oneHolds } from "./conditions.js";
 import { type Decl, type FileDecls, isFunction } from "./declarations.js";
 import { readGenerated } from "./macro-calls.js";
 import {
@@ -20,7 +20,7 @@ import {
 	resolveSegments,
 	unique,
 } from "./module-lookup.js";
-import { buildTree, conditionsAt } from "./module-tree.js";
+import { buildTree } from "./module-tree.js";
 
 export type { Brings } from "./module-lookup.js";
 export { importEdges, setContainers } from "./module-edges.js";
@@ -33,7 +33,6 @@ export type {
 	TraitName,
 } from "./module-graph.js";
 export {
-	type CallScope,
 	canSee,
 	outsideImports,
 	repoTraitsIn,
@@ -185,18 +184,10 @@ export function resolvePath(
 }
 
 /** Whether the `cfg` attributes around the code decide what a path means there. */
-function holdsAt(
-	graph: ModuleGraph,
-	{ file, modPath, at }: Scope,
-	{ ways }: Under,
-): boolean {
-	const own = at === undefined ? [] : conditionsAt(graph.files.get(file)!, at);
-	return modulesAt(graph, file, modPath).every(({ conditions, crate }) => {
-		const all = [...conditions, ...own];
-		const held = [...withFeatures(all, crate.crate?.features)];
-		return ways.every((way) => coversAll(way, held));
-	});
-}
+const holdsAt = (graph: ModuleGraph, scope: Scope, { ways }: Under): boolean =>
+	heldIn(graph, scope).every((held) =>
+		ways.every((way) => oneHolds(held, way)),
+	);
 
 function readPath(
 	graph: ModuleGraph,

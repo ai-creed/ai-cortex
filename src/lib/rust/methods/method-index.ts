@@ -1,5 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import { blocksAround } from "../blocks.js";
+import type { Ways } from "../cfg.js";
+import { waysOf } from "../conditions.js";
 import {
 	attributesOf,
 	type Decl,
@@ -15,7 +17,6 @@ import {
 } from "../lists.js";
 import { addTo, memberKey, scopeAt, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
-import { conditionsOf } from "../module-tree.js";
 import type { ModuleGraph, Scope } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
 import { STD_TRAITS } from "../std-names.js";
@@ -51,7 +52,7 @@ export const SELF_SHAPES: Record<SelfForm, string> = {
 export type Method = {
 	decl: Decl;
 	form: Form;
-	conditions: readonly string[];
+	ways: Ways; // it is there where one of these holds
 };
 
 export type Param = { bounds: BoundRef[]; sized: boolean };
@@ -67,7 +68,7 @@ export type ImplHeader = {
 	fixed: boolean; // it writes what `Ty` does not keep, such as an array length
 	words: ReadonlySet<string> | null; // the names that a target which is not known may be of; null when it may be any type
 	generic: boolean; // whatever the target stands for has type arguments
-	conditions: readonly string[];
+	ways: Ways; // it is there where one of these holds
 };
 
 export type InherentImpl = ImplHeader & { methods: Map<string, Method[]> };
@@ -96,7 +97,7 @@ export type LooseImpl = Pick<ImplHeader, "target" | "words"> & {
 
 export type Derive = {
 	name: string;
-	conditions: readonly string[];
+	ways: Ways; // it is there where one of these holds
 	generic: boolean;
 };
 
@@ -331,7 +332,7 @@ function headerOf(
 		fixed: isFixed(impl.type) || (isAliased && losesDetail(target)),
 		words: namesFor(graph, scope, impl.type, names, aliases),
 		generic: holdsParameters(owner, impl.type, names, file.source),
-		conditions: conditionsOf(owner, file.source),
+		ways: waysOf(graph, file, impl.modPath, owner),
 	};
 }
 
@@ -400,10 +401,10 @@ export function buildMethodIndex(
 	return index;
 }
 
-const methodIn = (file: FileDecls, decl: Decl): Method => ({
+const methodIn = (graph: ModuleGraph, file: FileDecls, decl: Decl): Method => ({
 	decl,
 	form: selfForm(decl.node, file.source),
-	conditions: conditionsOf(decl.node, file.source),
+	ways: waysOf(graph, file, decl.modPath, decl.node),
 });
 
 function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
@@ -414,7 +415,7 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 		const header = headerOf(graph, file, impl, aliases);
 		const byName = new Map<string, Method[]>();
 		for (const decl of impl.methods) {
-			addTo(byName, decl.name, methodIn(file, decl));
+			addTo(byName, decl.name, methodIn(graph, file, decl));
 			index.methodNames.add(decl.name);
 		}
 		if (!impl.trait) {
@@ -588,14 +589,17 @@ function addTypes(index: MethodIndex, file: FileDecls): void {
 		if (decl.kind === "interface") addTrait(index, file, decl);
 		if (decl.kind !== "struct" && decl.kind !== "enum") continue;
 		const generic = decl.node.childForFieldName("type_parameters") !== null;
+		const own = waysOf(index.graph, file, decl.modPath, decl.node);
 		const derives = attributesOf(decl.node).flatMap((attribute) => {
 			const written = textIn(file.source, attribute);
 			const list = DERIVE.exec(written)?.[1];
-			const conditions = written.startsWith("cfg_attr") ? [written] : [];
+			const ways = written.startsWith("cfg_attr")
+				? own.map((way) => [...way, written])
+				: own;
 			return (list?.split(",") ?? [])
 				.map((path) => path.trim().split("::").at(-1)!)
 				.filter((name) => DERIVABLE.has(name))
-				.map((name) => ({ name, conditions, generic }));
+				.map((name) => ({ name, ways, generic }));
 		});
 		if (derives.length > 0)
 			index.derives.set(decl.key, [
@@ -631,7 +635,7 @@ function addTrait(index: MethodIndex, file: FileDecls, decl: Decl): void {
 		)
 			continue;
 		if (member.node.endIndex > decl.node.endIndex) continue;
-		addTo(info.methods, member.name, methodIn(file, member));
+		addTo(info.methods, member.name, methodIn(graph, file, member));
 		if (member.node.type === "function_item") info.defaults.add(member.name);
 		index.methodNames.add(member.name);
 		nameTrait(index, member.name, trait);

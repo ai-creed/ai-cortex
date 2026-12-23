@@ -2,9 +2,9 @@ import type { Node } from "web-tree-sitter";
 import { DEP_TRAITS } from "../dep-traits.js";
 import { modulesAt, segmentsIn } from "../module-graph.js";
 import {
-	type CallScope,
 	outsideImports,
 	resolvePath,
+	type Scope,
 	type TraitName,
 	traitScope,
 } from "../modules.js";
@@ -16,7 +16,7 @@ import { refOfPath, type TraitRef } from "./trait-refs.js";
 /** The methods of a trait of a dependency whose source was read, if the version that is locked is the one read. */
 export function tableOf(
 	index: MethodIndex,
-	scope: CallScope,
+	scope: Scope,
 	crate: string,
 ): ReturnType<typeof DEP_TRAITS.get> {
 	const table = DEP_TRAITS.get(crate);
@@ -125,7 +125,7 @@ export const isWritten = (
 /** What the imports of a scope bring from dependencies that may have the method. */
 export function dependenciesOf(
 	index: MethodIndex,
-	scope: CallScope,
+	scope: Scope,
 	name: string,
 ): Dependencies {
 	const traits = new Map<string, { trait: TraitRef; form: SelfForm }>();
@@ -167,7 +167,7 @@ export function dependenciesOf(
 /** Traits from outside the repo that are in scope and have the method, and whether an import may bring a trait whose methods are not known. */
 export function outsideCandidates(
 	index: MethodIndex,
-	scope: CallScope,
+	scope: Scope,
 	name: string,
 ): {
 	traits: Array<{ trait: TraitName; form: SelfForm; in: "in" | "unknown" }>;

@@ -1,6 +1,8 @@
 import type { Node } from "web-tree-sitter";
 import type { ImportEdge, SymbolKind } from "../models.js";
 import type { Crate } from "./cargo.js";
+import type { Ways } from "./cfg.js";
+import type { CrateConditions, Held } from "./conditions.js";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
 import type { Entry as ListEntry } from "./lists.js";
 
@@ -13,9 +15,6 @@ export type Resolution =
 
 /** What a path is for code where each of `ways` holds. */
 export type Under = { ways: Ways[]; found: Resolution };
-
-/** Lists of `cfg(...)` texts, of which one has to hold as a whole. */
-export type Ways = readonly (readonly string[])[];
 
 /** The declarations of a body that share a name: more than one when `cfg` picks between them. */
 export type BodyItem = Record<"type" | "value", ListEntry[]>;
@@ -106,7 +105,8 @@ export type Module = {
 	modPath: readonly string[]; // inline modules within the file
 	path: readonly string[]; // from the crate root
 	parent: Module | null;
-	conditions: ReadonlySet<string>;
+	conditions: readonly string[]; // of all the modules around it too
+	held: Held; // what holds for its code then
 	items: Map<string, Entry[]>;
 	imports: Import[];
 	named: Map<string, Import[]>; // the imports by what they bind
@@ -120,6 +120,7 @@ export type Module = {
 /** One crate, or a file that no crate reaches. */
 export type CrateContext = {
 	crate: Crate | null;
+	conditions: CrateConditions;
 	root: Module;
 	macros: Map<string, Target[]>; // every `macro_rules!`, exported or not
 	noStd: "no" | "yes" | "maybe";

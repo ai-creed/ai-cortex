@@ -1,3 +1,4 @@
+import { conditionsOf, heldAt } from "./conditions.js";
 import type { UseDecl } from "./declarations.js";
 import {
 	type BodyBlock,
@@ -20,7 +21,7 @@ import {
 	startsAtRoot,
 	useBase,
 } from "./module-lookup.js";
-import { conditionsOf, importOf } from "./module-tree.js";
+import { importOf } from "./module-tree.js";
 
 // How often what an import brings may change. Only imports that depend on themselves go on for ever.
 const MAX_CHANGES = 32;
@@ -178,10 +179,9 @@ function resolveUse(
 		imp,
 		true,
 	);
-	const left = leftUnder(targets, () => [
-		...module.conditions,
-		...imp.conditions,
-	]);
+	const left = leftUnder(targets, () =>
+		module.crate.conditions.hold([...module.conditions, ...imp.conditions]),
+	);
 	return broughtBy(graph, module, imp, ns, left);
 }
 
@@ -209,8 +209,12 @@ export function localBlocks(
 	if (known) return known;
 
 	const { source } = graph.files.get(module.file)!;
+	const { conditions } = module.crate;
 	const imports = block.uses.map(({ use, gated }) =>
-		importOf(use, gated ? conditionsOf(use.node, source, true) : []),
+		importOf(
+			use,
+			gated ? conditions.own(conditionsOf(use.node, source, true)) : [],
+		),
 	);
 	const blocks = [
 		{ items: block.items, generated: block.generated, imports },
@@ -226,10 +230,9 @@ export function localBlocks(
 			undefined,
 			true,
 		);
-		const left = leftUnder(targets, () => [
-			...module.conditions,
-			...conditionsOf(imp.use.node, source),
-		]);
+		const left = leftUnder(targets, () =>
+			heldAt(graph, module, imp.use.node.startIndex),
+		);
 		return broughtBy(graph, module, imp, ns, left);
 	};
 	settleAll(

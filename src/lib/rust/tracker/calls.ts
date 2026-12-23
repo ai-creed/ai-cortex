@@ -13,7 +13,7 @@ import {
 	type Surroundings,
 	type TraitRef,
 } from "../methods.js";
-import { mayCall, type Resolution } from "../modules.js";
+import { mayCall, type Resolution, type Scope } from "../modules.js";
 import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { STD_TRAIT_MODULES, STD_TRAITS } from "../std-names.js";
 import { stdMethod, words, writtenResult } from "../std-table.js";
@@ -305,7 +305,6 @@ function resolved(
 }
 
 const surroundings = (context: Context): Surroundings => ({
-	conditions: context.conditions,
 	around: context.traits,
 	asked: context.asked,
 });
@@ -334,10 +333,9 @@ function traitCall(
 	name: string,
 	self: Ty | undefined,
 	explicit: Ty[],
-	frame: Frame,
+	scope: Scope,
 	context: Context,
 ): Target {
-	const scope = scopeOf(walk, frame, context);
 	const around = surroundings(context);
 	const find = (arg?: Ty) =>
 		findTraitFunction(walk.index, trait, name, { self, arg }, scope, around);
@@ -423,7 +421,7 @@ export function pathCall(
 					name,
 					written(walk, type, frame, context),
 					explicit,
-					frame,
+					scope,
 					context,
 				)
 			: unprovedTarget(name);
@@ -532,7 +530,7 @@ export function pathCall(
 	const owner = meantBy(segments.slice(0, -1), "type");
 	const trait = traitNamed(owner);
 	if (trait)
-		return traitCall(walk, trait, name, undefined, explicit, frame, context);
+		return traitCall(walk, trait, name, undefined, explicit, scope, context);
 
 	// A module with the name of a primitive type wins over the type where it has the function.
 	if (PRIMITIVES.has(segments.at(-2)!)) {
@@ -621,7 +619,7 @@ function methodCall(
 		walk.index,
 		receiver,
 		name,
-		scopeOf(walk, frame, context),
+		scopeOf(walk, frame, context, nameNode),
 		surroundings(context),
 	);
 	const params = found.chosen.map(

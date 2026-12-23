@@ -1,5 +1,6 @@
+import { heldIn } from "../conditions.js";
 import { type Decl, traitAround } from "../declarations.js";
-import type { CallScope, Scope, TraitName } from "../modules.js";
+import type { Scope, TraitName } from "../modules.js";
 import { BLANKET_TRAITS, STD_TRAITS } from "../std-names.js";
 import { hasStdMethod } from "../std-table.js";
 import type { Ty } from "../types.js";
@@ -29,6 +30,7 @@ import {
 	type Env,
 	envOf,
 	fits,
+	givenType,
 	implsFor,
 	isPointer,
 	newLookup,
@@ -60,7 +62,6 @@ export type Found = {
 
 /** What a call is in, besides its scope. */
 export type Surroundings = {
-	conditions?: ReadonlySet<string>; // the `cfg` predicates that the call is under
 	around?: readonly TraitName[]; // the traits of the `impl` and traits around the call
 	asked?: ReadonlySet<string>; // what a `where` clause around asks of anything but a plain parameter
 };
@@ -69,11 +70,11 @@ export function queryOf(
 	index: MethodIndex,
 	name: string,
 	scope: Scope,
-	{ conditions = new Set(), around = [], asked = new Set() }: Surroundings,
+	{ around = [], asked = new Set() }: Surroundings,
 ): Query {
-	const held: CallScope = { ...scope, conditions };
 	newLookup(index);
-	return { env: envOf(index, conditions, asked), name, scope: held, around };
+	const held = heldIn(index.graph, scope);
+	return { env: envOf(index, held, asked), name, scope, around };
 }
 
 const MAX_STEPS = 16;
@@ -157,7 +158,11 @@ export function decide(
 	if (inherent.length > 0) return settle(query, passed, inherent, passed.maybe);
 	const sure = here.filter((c) => !c.inherent && c.known === "yes");
 	if (sure.length > 0) {
-		if (here.some((c) => c.inherent)) return unproved(query.name);
+		const others = here.filter((c) => c.inherent);
+		// The result of a method from outside would be read from the wrong one of the two.
+		if (others.length > 0 && sure.some((c) => c.target === "outside"))
+			return unproved(query.name);
+		passed.maybe.push(...others);
 		// Another impl of the same trait still counts; another trait would not compile. A trait of the same name that did
 		// not resolve may be the same one.
 		const winners = here.filter((c) =>
@@ -205,12 +210,21 @@ export function conclude(query: Query, passed: Passed): Found {
 const isRepo = (t: Ty): boolean =>
 	t.k === "repo" || (t.k === "bound" && t.traits.length > 0);
 
+/** `query` for a type that the call names or reaches: it compiles only where that is there. */
+export function about(query: Query, type: Ty): Query {
+	const env = givenType(query.env, type);
+	if (env === query.env) return query;
+	const { name, scope, around } = query;
+	return { env, name, scope, around };
+}
+
 /** The candidates of each step and place in turn, for a receiver whose references are known. */
 function walk(
-	query: Query,
+	start: Query,
 	receiver: Ty,
 	candidates: Set<Candidate["target"]>,
 ): Found {
+	let query = start;
 	const passed = passedNothing();
 	let step: Ty | null = receiver;
 	// rustc does not take by value what only unsizing gives: an array as its slice.
@@ -226,6 +240,7 @@ function walk(
 				passed.maybe.every((c) => c.target === "outside")
 				? found({ kind: "outside" })
 				: unproved(query.name);
+		query = about(query, step);
 		passed.repoReceiver ||= isRepo(step);
 		const borrowed = [ref(step, false), ref(step, true)];
 		for (const place of isUnsized ? borrowed : [step, ...borrowed]) {
@@ -244,9 +259,10 @@ const sameOutcome = (a: Outcome, b: Outcome): boolean =>
 	a.kind === b.kind && (a.kind !== "linked" || a.key === (b as typeof a).key);
 
 /** The source does not show how many references there are, so the answer has to hold for any number. */
-function anyReferences(query: Query, to: Ty): Found {
+function anyReferences(start: Query, to: Ty): Found {
 	let base = to;
 	while (base.k === "ref" || base.k === "maybeRef") base = base.to;
+	const query = about(start, base);
 	const targets = new Set<Candidate["target"]>();
 	const all = chainsOf(base).map((t) => walk(query, t, targets));
 	const [first] = all;

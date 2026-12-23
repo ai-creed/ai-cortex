@@ -1,13 +1,15 @@
+import { NOTHING_HELD } from "../conditions.js";
 import type { Ty } from "../types.js";
 import { type MethodIndex, UNKNOWN } from "./method-index.js";
 import { isOpen } from "./open.js";
 import { stdRef } from "./trait-refs.js";
 import {
 	closureOf,
+	covering,
 	deepBase,
 	type Env,
 	envOf,
-	fits,
+	givenType,
 	implsFor,
 	isPointer,
 	match,
@@ -21,13 +23,14 @@ import {
 function derefTarget(env: Env, type: Ty & { k: "repo" }): Ty | null {
 	const { index } = env;
 	let target: Ty | null = null;
-	const all = implsFor(env, stdRef("Deref"), type)
-		.map((impl) => ({ impl, fit: fits(env, impl, type) }))
-		.filter(({ fit }) => fit !== "no");
-	// Impls of one trait do not overlap, so beside one that is certain an uncertain one cannot hold.
-	const sure = all.filter(({ fit }) => fit === "yes");
-	for (const { impl, fit } of sure.length > 0 ? sure : all) {
-		if (fit === "maybe" || !impl.derefTarget) return UNKNOWN;
+	const { impls, sure } = covering(
+		env,
+		implsFor(env, stdRef("Deref"), type),
+		type,
+	);
+	if (impls.length > 0 && sure.size === 0) return UNKNOWN;
+	for (const impl of sure) {
+		if (!impl.derefTarget) return UNKNOWN;
 		const bound = new Map<string, Ty>();
 		match(impl.target, type, bound);
 		const next = substitute(impl.derefTarget, bound);
@@ -58,7 +61,8 @@ export function bindings(pattern: Ty, actual: Ty): Map<string, Ty> {
 /** `derefOf` for a type outside any call. */
 export function nextStep(index: MethodIndex, step: Ty): Ty | null {
 	newLookup(index);
-	return derefOf(envOf(index, new Set(), new Set()), step);
+	const env = envOf(index, NOTHING_HELD, new Set());
+	return derefOf(givenType(env, step), step);
 }
 
 /** Where rustc looks after `step`; null when it looks no further. */

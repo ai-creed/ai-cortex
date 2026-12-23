@@ -1,13 +1,11 @@
 import path from "node:path";
-import type { Node, Tree } from "web-tree-sitter";
+import type { Node } from "web-tree-sitter";
 import type { Crate } from "./cargo.js";
-import { conditionsFrom, withFeatures } from "./cfg.js";
+import { conditionsOf, CrateConditions } from "./conditions.js";
 import {
-	attributedIn,
 	attributesOf,
 	type Decl,
 	type FileDecls,
-	parentsOf,
 	readVisibility,
 	stringValue,
 	type UseDecl,
@@ -29,7 +27,6 @@ import {
 	textIn,
 	UNKNOWN,
 } from "./module-graph.js";
-import { around, nest, type Nested } from "./nested.js";
 import { heldBy, isTooDeep } from "./source.js";
 
 // A file that several `mod` lines name is one module for each. Files that name one another so could multiply without end.
@@ -56,78 +53,6 @@ function derivedName(node: Node, source: string): string | undefined {
 		(a) => attributeHead(a, source) === "proc_macro_derive",
 	);
 	return attribute && wordsIn(textIn(source, attribute))[1];
-}
-
-const cfgText = (attributes: readonly Node[], source: string): string[] =>
-	attributes.flatMap((attribute) => conditionsFrom(textIn(source, attribute)));
-
-/** The range of a node that has `cfg` attributes, in front of it or at the start of its content. */
-interface Gate extends Nested<Gate> {
-	conditions: string[];
-}
-
-const gates = new WeakMap<Tree, readonly Gate[]>();
-
-function gatesIn(tree: Tree, source: string): readonly Gate[] {
-	const known = gates.get(tree);
-	if (known) return known;
-	const found: Gate[] = [];
-	const add = (node: Node, attributes: readonly Node[]): void => {
-		const conditions = cfgText(attributes, source);
-		const { startIndex: from, endIndex: to } = node;
-		if (conditions.length > 0)
-			found.push({ from, to, conditions, outer: null });
-	};
-	// Of two nodes with one range, the one with attributes in front of it is the outer one.
-	for (const { node, attributes } of attributedIn(tree).values()) {
-		// The attributes of a match arm are inside the arm, in front of its pattern.
-		const arm = node.type === "match_pattern" ? node.parent : null;
-		add(arm ?? node, attributes);
-	}
-	for (const node of parentsOf(tree, "inner_attribute_item")) {
-		const inner = node.namedChildren.filter(
-			(child) => child?.type === "inner_attribute_item",
-		);
-		add(
-			node,
-			inner.flatMap((child) => child?.namedChildren[0] ?? []),
-		);
-	}
-	const nested = nest(found);
-	gates.set(tree, nested);
-	return nested;
-}
-
-/** The offset of the function around a node, or one before the file. */
-const functionStart = (node: Node): number => {
-	let up = node.parent;
-	while (up && up.type !== "function_item") up = up.parent;
-	return up?.startIndex ?? -1;
-};
-
-/** The `cfg` attributes on `node` and on everything around it, up to the function around it when `inFunction`. */
-export function conditionsOf(
-	node: Node,
-	source: string,
-	inFunction = false,
-): string[] {
-	const found: string[] = [];
-	const start = inFunction ? functionStart(node) : -1;
-	let gate = around(gatesIn(node.tree, source), node.startIndex + 1);
-	for (; gate && gate.from > start; gate = gate.outer)
-		found.push(...gate.conditions);
-	return found;
-}
-
-/** The `cfg` attributes on everything around the code at `offset`. */
-export function conditionsAt(
-	{ tree, source }: FileDecls,
-	offset: number,
-): string[] {
-	const found: string[] = [];
-	let gate = around(gatesIn(tree, source), offset + 1);
-	for (; gate; gate = gate.outer) found.push(...gate.conditions);
-	return found;
 }
 
 const wordsIn = (text: string): string[] =>
@@ -339,6 +264,7 @@ type Position = {
 
 class Builder {
 	private readonly blocks = new Map<string, Map<string, Block>>();
+	private crates = 0;
 	private crate!: CrateContext;
 	private ancestors = new Set<string>();
 	private instances = new Map<string, number>();
@@ -353,6 +279,7 @@ class Builder {
 			.map((child) => textIn(file.source, child!).replace(/\s/gu, ""));
 		this.crate = {
 			crate,
+			conditions: new CrateConditions(crate, `c${this.crates++}`),
 			root: undefined as unknown as Module,
 			macros: new Map(),
 			noStd: inner.includes("#![no_std]")
@@ -368,11 +295,15 @@ class Builder {
 			modPath: [],
 			path: [],
 			parent: null,
-			conditions: conditionsOf(file.tree.rootNode, file.source),
+			conditions: this.conditionsOf(file.tree.rootNode, file.source),
 			dir: dirOf(root),
 			relative: null,
 		});
 		return this.crate;
+	}
+
+	private conditionsOf(node: Node, source: string): readonly string[] {
+		return this.crate.conditions.own(conditionsOf(node, source));
 	}
 
 	private module(at: Position): Module {
@@ -385,6 +316,9 @@ class Builder {
 		}
 		const key = at.modPath.join(".");
 		const block = blocks.get(key);
+		const conditions = [
+			...new Set([...(at.parent?.conditions ?? []), ...at.conditions]),
+		];
 		const module: Module = {
 			id: this.graph.modules.length,
 			crate: this.crate,
@@ -392,10 +326,8 @@ class Builder {
 			modPath: at.modPath,
 			path: at.path,
 			parent: at.parent,
-			conditions: withFeatures(
-				[...(at.parent?.conditions ?? []), ...at.conditions],
-				this.crate.crate?.features,
-			),
+			conditions,
+			held: this.crate.conditions.hold(conditions),
 			items: new Map(),
 			imports: [],
 			named: new Map(),
@@ -417,7 +349,7 @@ class Builder {
 			const entry = {
 				target: { kind: "decl" as const, decl },
 				visibility: decl.visibility,
-				conditions: conditionsOf(decl.node, file.source),
+				conditions: this.conditionsOf(decl.node, file.source),
 			};
 			add(decl.name, { ...entry, ...namespacesOf(decl) });
 			const derived =
@@ -433,12 +365,12 @@ class Builder {
 					target,
 					...MACRO,
 					visibility: "pub",
-					conditions: conditionsOf(decl.node, file.source),
+					conditions: this.conditionsOf(decl.node, file.source),
 				});
 		}
 		for (const use of file.uses) {
 			if (use.modPath.join(".") !== key) continue;
-			const imp = importOf(use, conditionsOf(use.node, file.source));
+			const imp = importOf(use, this.conditionsOf(use.node, file.source));
 			module.imports.push(imp);
 			if (imp.name) addTo(module.named, imp.name, imp);
 			if (use.glob) module.globs.push(imp);
@@ -467,7 +399,7 @@ class Builder {
 		for (const [name, decls] of byName) {
 			// Also those of an inner attribute, which stands in the body.
 			const conditions = decls.map((d) =>
-				conditionsOf(d.node.childForFieldName("body") ?? d.node, source),
+				this.conditionsOf(d.node.childForFieldName("body") ?? d.node, source),
 			);
 			const attribute = attributesOf(decls[0].node).find(
 				(a) => attributeHead(a, source) === "path",
@@ -506,7 +438,7 @@ class Builder {
 		add: (name: string, entry: Entry) => void,
 	): void {
 		const { source } = this.graph.files.get(at.file)!;
-		const conditions = conditionsOf(mod.node, source);
+		const conditions = this.conditionsOf(mod.node, source);
 		const entry = (target: Target, inner: readonly string[] = []): void =>
 			add(mod.name, {
 				target,
@@ -560,7 +492,7 @@ class Builder {
 			this.instances.set(next.file, count + 1);
 			this.ancestors.add(next.file);
 			const { tree, source: text } = this.graph.files.get(next.file)!;
-			const inner = conditionsOf(tree.rootNode, text);
+			const inner = this.conditionsOf(tree.rootNode, text);
 			const child = this.module({
 				...next,
 				modPath: [],
