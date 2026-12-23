@@ -169,6 +169,7 @@ const MOST_FEATURES = 1000;
 export class CrateConditions {
 	private readonly marked = new Map<string, string>();
 	private readonly sets = new Map<string, Held>();
+	private readonly turned = new Map<string, readonly string[]>();
 	private readonly always: readonly string[]; // the names that are on in every build of the crate
 	private readonly test: string;
 	private readonly underTest: readonly string[];
@@ -200,9 +201,13 @@ export class CrateConditions {
 	}
 
 	private turnsOn(name: string): readonly string[] {
-		return name === this.test
-			? this.underTest
-			: (this.crate?.turnsOn(name) ?? []);
+		if (name === this.test) return this.underTest;
+		let others = this.turned.get(name);
+		if (!others) {
+			others = this.crate?.turnsOn(name) ?? [];
+			this.turned.set(name, others);
+		}
+		return others;
 	}
 
 	/** `conditions` as written in a file of the crate, with every name marked by whose it is. */

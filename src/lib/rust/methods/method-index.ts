@@ -112,7 +112,7 @@ export type ImplsOfTrait = {
 
 export type MethodIndex = {
 	graph: ModuleGraph;
-	inherent: Map<string, InherentImpl[]>; // by the key of the type
+	inherent: Map<string, InherentImpl[]>; // by the key of the type and the name of a method
 	dynInherent: Map<string, InherentImpl[]>; // `impl dyn Port`, by the id of the trait
 	traitImpls: ImplsOfTrait & { byTrait: Map<string, ImplsOfTrait> };
 	traits: Map<string, TraitInfo>; // by the key of the trait
@@ -125,6 +125,10 @@ export type MethodIndex = {
 	aliases: Aliases;
 	cache: Map<string, unknown>; // answers that the lookup keeps
 };
+
+/** What `inherent` keeps the impls of a type that write a method under. */
+export const inherentKey = (type: Decl, method: string): string =>
+	`${type.key}\0${method}`;
 
 export const UNKNOWN: Ty = { k: "unknown" };
 
@@ -482,7 +486,9 @@ function addInherent(
 		return;
 	}
 	const types = implTypes(index.graph, file, impl);
-	for (const type of types) addTo(index.inherent, type.key, entry);
+	for (const type of types)
+		for (const name of entry.methods.keys())
+			addTo(index.inherent, inherentKey(type, name), entry);
 	// A type that cannot be told may be any of those that it names.
 	if (types.length === 0 && target.k === "unknown")
 		addLoose(index, {

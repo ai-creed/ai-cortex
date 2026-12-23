@@ -23,6 +23,7 @@ import { isDeclaredByMacro } from "./aliases.js";
 import { type Dependencies, dependenciesOf, tableOf } from "./dependencies.js";
 import {
 	type Form,
+	inherentKey,
 	type LooseImpl,
 	type Method,
 	type MethodIndex,
@@ -241,7 +242,7 @@ export function implMethods(
 	const { index } = env;
 	const impls =
 		type.k === "repo"
-			? (index.inherent.get(type.decl.key) ?? [])
+			? (index.inherent.get(inherentKey(type.decl, name)) ?? [])
 			: type.k === "bound" && type.dyn && type.traits.length === 1
 				? (index.dynInherent.get(`r:${type.traits[0].key}`) ?? [])
 				: [];
@@ -717,10 +718,10 @@ function mayBeStd(type: Ty, depth: number, name: string): boolean {
 
 /** Whether an inherent method of the name is certain. A type cannot have two of them. */
 function hasOwn({ env, name }: Query, type: Ty & { k: "repo" }): boolean {
-	const own = (env.index.inherent.get(type.decl.key) ?? []).flatMap((impl) => {
-		const methods = impl.methods.get(name);
-		return methods && covers(env, impl, type) === "yes" ? methods : [];
-	});
+	const impls = env.index.inherent.get(inherentKey(type.decl, name)) ?? [];
+	const own = impls
+		.filter((impl) => covers(env, impl, type) === "yes")
+		.flatMap((impl) => impl.methods.get(name) ?? []);
 	return certainOf(env, own).size > 0;
 }
 
@@ -776,21 +777,35 @@ export function unnamedCandidates(query: Query, type: Ty): Candidate[] {
 /** What the impls of bodies and of types without a name may add to the type. */
 export function looseCandidates(query: Query, type: Ty): Candidate[] {
 	const { env, name } = query;
-	// Impls of one trait do not overlap.
-	const isTaken = ({ traits, of }: LooseImpl): boolean =>
-		traits.size === 0
-			? type.k === "repo" && hasOwn(query, type)
-			: of !== null &&
-				covering(
+	const hasOne = (trait: TraitRef | null): boolean =>
+		trait
+			? covering(
 					env,
-					implsFor(env, of, type).filter((impl) => impl.plain),
+					implsFor(env, trait, type).filter((impl) => impl.plain),
 					type,
-				).sure.size > 0;
-	return (env.index.loose.get(name) ?? [])
-		.filter((impl) => mayBeLoose(impl, type) && !isTaken(impl))
-		.map((impl) =>
-			candidate(type, { target: "unknown", inherent: impl.traits.size === 0 }),
-		);
+				).sure.size > 0
+			: type.k === "repo" && hasOwn(query, type);
+	const taken = new Map<string | undefined, boolean>();
+	// Impls of one trait do not overlap.
+	const isTaken = ({ traits, of }: LooseImpl): boolean => {
+		if (traits.size > 0 && !of) return false;
+		let answer = taken.get(of?.id);
+		if (answer === undefined) {
+			answer = hasOne(of);
+			taken.set(of?.id, answer);
+		}
+		return answer;
+	};
+	// Thousands of impls may have the name, and all of a kind say the same.
+	const kinds = new Set<boolean>();
+	for (const impl of env.index.loose.get(name) ?? []) {
+		const inherent = impl.traits.size === 0;
+		if (!kinds.has(inherent) && mayBeLoose(impl, type) && !isTaken(impl))
+			kinds.add(inherent);
+	}
+	return [...kinds].map((inherent) =>
+		candidate(type, { target: "unknown", inherent }),
+	);
 }
 
 /** What may be in the places of `type` without the source showing it. */
