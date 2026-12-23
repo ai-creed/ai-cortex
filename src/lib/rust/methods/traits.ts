@@ -304,6 +304,16 @@ function allOf(
 	return known;
 }
 
+/** Whether two types of other crates are written the same way. Else one may still be another name of the other. */
+const areAlike = (
+	a: Outside,
+	b: Outside,
+	compare: (a: Ty, b: Ty) => Known,
+): boolean =>
+	a.name === b.name &&
+	a.args.length === b.args.length &&
+	allOf(null, a.args, b.args, compare) === "yes";
+
 const isOfStd = (path: readonly string[]): boolean => STD_CRATES.has(path[0]);
 
 /** Whether two `dyn` types name the same traits: `dyn A` and `dyn A + Send` are two types. */
@@ -321,6 +331,8 @@ function haveSameTraits(a: Bound, b: Bound): Known {
 function isSame(a: Ty, b: Ty): Known {
 	if (a.k === "unknown" || b.k === "unknown") return "maybe";
 	if (a.k === "maybeRef" || b.k === "maybeRef") return "maybe";
+	if (a.k === "outside" && b.k === "outside" && areAlike(a, b, isSame))
+		return "yes";
 	if (a.k === "outside") return mayStandFor(a, b);
 	if (b.k === "outside") return mayStandFor(b, a);
 	switch (a.k) {
@@ -359,6 +371,13 @@ export function match(pattern: Ty, actual: Ty, into: Bindings): Known {
 	}
 	if (pattern.k === "unknown" || actual.k === "unknown") return "maybe";
 	if (actual.k === "maybeRef" || pattern.k === "maybeRef") return "maybe";
+	if (pattern.k === "outside" && actual.k === "outside") {
+		const found = new Map(into);
+		if (areAlike(pattern, actual, (a, b) => match(a, b, found))) {
+			for (const [name, type] of found) into.set(name, type);
+			return "yes";
+		}
+	}
 	if (pattern.k === "outside") return mayStandFor(pattern, actual);
 	if (actual.k === "outside") return mayStandFor(actual, pattern);
 	const all = (name: string | null, a: Ty[], b: Ty[]): Known =>

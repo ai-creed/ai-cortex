@@ -220,6 +220,129 @@ describe("a macro of another crate", () => {
 	});
 });
 
+describe("an item that a macro defines in a module", () => {
+	const M =
+		"mod m { pub mod net { pub fn go() {} } pub struct T; impl T { pub fn go() {} } }";
+
+	/** The outcome of the call to `go` in a repo of `DEFINES`, `M` and `items`. */
+	const goIn = async (items: string): Promise<string[]> =>
+		targets(
+			await analyze({ "src/lib.rs": `${DEFINES}\n${M}\n${items}` }),
+			"src/lib.rs::t",
+			"go",
+		);
+
+	it.each([
+		["a module of a glob", "use m::*; module!(net); fn t() { net::go(); }"],
+		[
+			"a module of a glob, for a use line",
+			"use m::*; module!(net); fn t() { use net::go; go(); }",
+		],
+		[
+			"a module of a glob, through another one",
+			"mod k { pub use crate::m::*; module!(net); } fn t() { k::net::go(); }",
+		],
+		[
+			"a module of a glob, as the source of a glob",
+			"use m::*; use net::*; module!(net); fn t() { go(); }",
+		],
+		["a type of a glob", "use m::*; unit!(T); fn t() { T::go(); }"],
+		[
+			"a module that cfg may leave out",
+			"#[cfg(windows)] mod net { pub fn go() {} } #[cfg(not(windows))] module!(net); fn t() { net::go(); }",
+		],
+		[
+			"a module that a macro takes from a path",
+			"macro_rules! head { ($h:ident :: $f:ident) => { mod $h { pub fn $f() {} } } } use m::*; head!(net::go); fn t() { net::go(); }",
+		],
+		[
+			"a module that a macro takes from a path one by one",
+			"macro_rules! head { ($h:tt $($t:tt)*) => { module!($h); } } use m::*; head!(net::go); fn t() { net::go(); }",
+		],
+		[
+			"a module that another macro takes from a path",
+			"macro_rules! head { ($h:ident :: $f:ident) => { module!($h); } } use m::*; tokens! { head!(net::go); } fn t() { net::go(); }",
+		],
+		[
+			"a module in front of the rest of a path",
+			"macro_rules! head { ($h:ident $p:path) => { module!($h); } } use m::*; head!(net::go); fn t() { net::go(); }",
+		],
+		[
+			"a module in front of a repetition",
+			"macro_rules! head { ($h:ident $(:: $f:ident)*) => { module!($h); } } use m::*; head!(net::go); fn t() { net::go(); }",
+		],
+		[
+			"a module in a list with ::",
+			"macro_rules! head { ($($h:ident)::+) => { $( module!($h); )+ } } use m::*; head!(net::go); fn t() { net::go(); }",
+		],
+		[
+			"the last name of a path behind a token",
+			"macro_rules! last { (util $c:tt $f:ident) => { module!($f); } } use m::*; last!(util::net); fn t() { net::go(); }",
+		],
+		[
+			"the last name of a path behind a token in a list",
+			"macro_rules! last { (util $($c:tt $f:ident)*) => { $( module!($f); )* } } use m::*; last!(util::net); fn t() { net::go(); }",
+		],
+		[
+			"the last name of a path that is imported",
+			"macro_rules! bring { ($p:path) => { use $p; } } use m::*; bring!(util::net); fn t() { net::go(); }",
+		],
+		[
+			"the last name of a path behind a word",
+			"macro_rules! bring { ($k:tt $p:path) => { $k $p; } } use m::*; bring!(use util::net); fn t() { net::go(); }",
+		],
+		[
+			"a module of a macro that is given as a path",
+			"macro_rules! run { ($c:path) => { $c!(net); } } use m::*; run!(crate::module); fn t() { net::go(); }",
+		],
+		[
+			"a module of a macro that is given in parts",
+			"macro_rules! run { ($($c:ident)::+) => { $($c)::+!(net); } } use m::*; run!(crate::module); fn t() { net::go(); }",
+		],
+		[
+			"a module of a macro that takes a path from another one",
+			"macro_rules! head { ($h:ident :: $f:ident) => { module!($h); } } macro_rules! run { ($c:ident) => { $c!(net::go); } } use m::*; run!(head); fn t() { net::go(); }",
+		],
+	])("hides %s", async (_n, items) => {
+		expect(await goIn(items)).toEqual(["::go"]);
+	});
+
+	it.each([
+		[
+			"another name",
+			"use m::*; module!(other); fn t() { net::go(); }",
+			"m.net.go",
+		],
+		[
+			"a name that cfg gives to the caller",
+			"#[cfg(windows)] mod net { pub fn go() {} } #[cfg(not(windows))] module!(net); #[cfg(windows)] fn t() { net::go(); }",
+			"net.go",
+		],
+		[
+			"a path that the macro takes as a type",
+			"macro_rules! wrap { ($(#[$a:meta])* [$($v:tt)*] $n:ident ($t:ty)) => { $($v)* struct $n($t); } } use m::*; wrap!([pub] W (net::T)); fn t() { net::go(); }",
+			"m.net.go",
+		],
+		[
+			"a path that a given macro takes as an expression",
+			"macro_rules! wrap { ($n:ident < $($p:ident: $b:ident $(+ $c:ident)*),* >, $e:expr) => { struct $n; } } macro_rules! each { ($c:ident) => { $c!(W<K: Eq + Ord>, (|x| net::size(x))); } } use m::*; each!(wrap); fn t() { net::go(); }",
+			"m.net.go",
+		],
+		[
+			"a path that a macro with one token cannot take apart",
+			"macro_rules! wrap { ($n:ident, $x:tt, $($y:tt),*; $e:expr) => { struct $n; } } use m::*; wrap!(W, (net::go), 1, 2; net::go()); fn t() { net::go(); }",
+			"m.net.go",
+		],
+		[
+			"another name, beside a use line under the cfg of the caller",
+			"module!(other); #[cfg(windows)] use m::net; #[cfg(windows)] fn t() { net::go(); }",
+			"m.net.go",
+		],
+	])("does not hide it with %s", async (_n, items, want) => {
+		expect(await goIn(items)).toEqual([at(want)]);
+	});
+});
+
 describe("a macro that hands names on", () => {
 	it.each([
 		["in brackets", "($i:ident) => { inner!({ let $i = B; }); }", "m!(x);"],

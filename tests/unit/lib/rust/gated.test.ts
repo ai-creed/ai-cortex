@@ -1,0 +1,436 @@
+import { describe, expect, it } from "vitest";
+import { analyze, targets } from "../../../helpers/rust-analyze.js";
+
+const MANIFEST = `[package]
+name = "fixture"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+util = "1"
+`;
+
+const callsIn = async (
+	source: string,
+	name = "go",
+	caller = "run",
+): Promise<string[]> =>
+	targets(
+		await analyze({ "Cargo.toml": MANIFEST, "src/lib.rs": source }),
+		`src/lib.rs::${caller}`,
+		name,
+	).map((to) => to.replace("src/lib.rs::", ""));
+
+const UTIL =
+	"#[cfg(windows)] mod util { pub fn go() {} pub mod sub { pub fn go() {} } pub struct T; impl T { pub fn go() {} } }";
+const A = "mod a { pub fn go() {} }";
+
+describe("what cfg may leave out, beside a glob", () => {
+	it.each([
+		["a gated module", `${UTIL} use util::*; fn run() { go(); }`],
+		["a gated module, in a body", `${UTIL} fn run() { use util::*; go(); }`],
+		["a module of it", `${UTIL} use util::sub::*; fn run() { go(); }`],
+		[
+			"a gated module, through a glob of another one",
+			`mod m { ${UTIL} pub use util::*; } use m::*; fn run() { go(); }`,
+		],
+		[
+			"a gated module, in the path of the call",
+			`mod m { ${UTIL} pub use util::*; } fn run() { m::go(); }`,
+		],
+		[
+			"a gated module, behind a name",
+			`mod m { ${UTIL} pub use util::*; } use m::go; fn run() { go(); }`,
+		],
+		[
+			"a gated module, through a glob of the module above",
+			`${UTIL} use util::*; mod m { pub use super::*; } fn run() { m::go(); }`,
+		],
+		[
+			"a gated module, beside an extern crate",
+			`${UTIL} #[cfg(not(windows))] extern crate util; mod m { pub use super::util::*; } fn run() { m::go(); }`,
+		],
+		["a type of a gated module", `${UTIL} use util::*; fn run() { T::go(); }`],
+		[
+			"a function of the module itself",
+			"#[cfg(windows)] fn go() {} use util::*; fn run() { go(); }",
+		],
+		[
+			"a function of the module, for a path",
+			"mod m { #[cfg(windows)] pub fn go() {} pub use util::*; } fn run() { m::go(); }",
+		],
+		[
+			"a function of the module, for a use line",
+			"mod m { #[cfg(windows)] pub fn go() {} pub use util::*; } use m::go; fn run() { go(); }",
+		],
+		[
+			"a function of the module, in a body",
+			"fn run() { #[cfg(windows)] fn go() {} use util::*; go(); }",
+		],
+		[
+			"a glob of the repo",
+			`${A} #[cfg(windows)] use a::*; #[cfg(not(windows))] use util::*; fn run() { go(); }`,
+		],
+		[
+			"a use line of the repo",
+			`${A} #[cfg(windows)] use a::go; use util::*; fn run() { go(); }`,
+		],
+		[
+			"a module of another name for each cfg",
+			"#[cfg(windows)] mod net { pub fn go() {} } #[cfg(not(windows))] use util::sub as net; use net::*; fn run() { go(); }",
+		],
+		[
+			"a use line for each cfg",
+			`${A} #[cfg(windows)] use a as net; #[cfg(not(windows))] use util::sub as net; use net::*; fn run() { go(); }`,
+		],
+		[
+			"an extern crate",
+			"extern crate util as lib; mod m { #[cfg(windows)] mod lib { pub fn go() {} } use lib::*; } fn run() { m::go(); }",
+		],
+		[
+			"a glob that leads nowhere known",
+			"#[cfg(windows)] fn go() {} use gone::there::*; fn run() { go(); }",
+		],
+		[
+			"a glob that leads nowhere known, in a body",
+			`${A} mod b {} fn run() { #[cfg(windows)] use a::go; use b::there::*; go(); }`,
+		],
+		[
+			"a module, beside a glob in a body that leads nowhere known",
+			`${A} mod b {} fn run() { #[cfg(windows)] use a as net; use b::there::*; net::go(); }`,
+		],
+		[
+			"a glob of a crate of the repo that has a glob",
+			`${A} mod b { pub use util::*; } #[cfg(windows)] use a as net; #[cfg(not(windows))] use b as net; use net::*; fn run() { go(); }`,
+		],
+		[
+			"a module with the name of a primitive",
+			"#[cfg(windows)] mod u8 { pub fn go() {} } fn run() { u8::go(); }",
+		],
+	])("may not be what is meant: %s", async (_n, source) => {
+		expect(await callsIn(source)).toEqual(["::go"]);
+	});
+
+	it("counts for a name that is passed as a value", async () => {
+		for (const [source, want] of [
+			[`${UTIL} use util::*;`, []],
+			[
+				`${UTIL.replace("#[cfg(windows)]", "")} use util::*;`,
+				["src/lib.rs::util.go"],
+			],
+		] as const) {
+			const a = await analyze({
+				"Cargo.toml": MANIFEST,
+				"src/lib.rs": `${source} fn run(f: fn(fn())) { f(go); }`,
+			});
+			const values = a.refs!.filter((r) => r.kind === "value" && r.to);
+			expect(values.map((r) => r.to)).toEqual(want);
+		}
+	});
+
+	it.each([
+		[
+			"a function of std",
+			"#[cfg(windows)] fn swap() {} use std::mem::*; fn run() { swap(); }",
+			"swap",
+			"::swap",
+		],
+		[
+			"a gated module std",
+			"#[cfg(windows)] mod std { pub mod mem { pub fn swap() {} } } use std::mem::*; fn run() { swap(); }",
+			"swap",
+			"::swap",
+		],
+		[
+			"a name that the module of std has not",
+			"#[cfg(windows)] fn go() {} use std::mem::*; fn run() { go(); }",
+			"go",
+			"go",
+		],
+	])("competes with a glob of std: %s", async (_n, source, name, want) => {
+		expect(await callsIn(source, name)).toEqual([want]);
+	});
+
+	it.each([
+		[
+			"the caller is under the same cfg",
+			`${UTIL} use util::*; #[cfg(windows)] fn run() { go(); }`,
+			"util.go",
+		],
+		[
+			"the call is under it",
+			`${UTIL} use util::*; fn run() { #[cfg(windows)] go(); }`,
+			"util.go",
+		],
+		[
+			"the glob is under it",
+			`${UTIL} #[cfg(windows)] use util::*; fn run() { go(); }`,
+			"util.go",
+		],
+		[
+			"the glob of a body is under it",
+			`${UTIL} fn run() { #[cfg(windows)] use util::*; go(); }`,
+			"util.go",
+		],
+		[
+			"the item and the caller are under it",
+			"#[cfg(windows)] fn go() {} use util::*; #[cfg(windows)] fn run() { go(); }",
+			"go",
+		],
+		[
+			"an item without cfg hides the glob",
+			"fn go() {} use util::*; fn run() { go(); }",
+			"go",
+		],
+		[
+			"the item is there for each cfg",
+			"#[cfg(windows)] fn go() {} #[cfg(not(windows))] fn go() {} use util::*; fn run() { go(); }",
+			"go#0",
+		],
+		[
+			"no other glob is there",
+			"#[cfg(windows)] fn go() {} fn run() { go(); }",
+			"go",
+		],
+		[
+			"a use line and the call in a body are under it",
+			`${A} fn run() { #[cfg(windows)] use a::go; use util::*; #[cfg(windows)] go(); }`,
+			"a.go",
+		],
+		[
+			"only the module that cfg picks may have the name",
+			`${A} mod b {} #[cfg(windows)] use a as net; #[cfg(not(windows))] use b as net; use net::*; fn run() { go(); }`,
+			"a.go",
+		],
+		[
+			"no crate has the name",
+			"#[cfg(windows)] mod other { pub fn go() {} } use other::*; fn run() { go(); }",
+			"other.go",
+		],
+	])("is linked where %s", async (_n, source, want) => {
+		expect(await callsIn(source)).toEqual([want]);
+	});
+
+	it.each([
+		[
+			"the module of both cfg is one file",
+			{
+				"src/lib.rs":
+					"#[cfg(windows)] pub mod net; #[cfg(not(windows))] mod net; use net::*; use util::*; fn run() { go(); }",
+				"src/net.rs": "pub fn go() {}",
+			},
+			"src/net.rs::go",
+		],
+		[
+			"an extern crate or a module has the name for each cfg",
+			{
+				"src/lib.rs": `#[cfg(windows)] extern crate std as lib; #[cfg(not(windows))] mod lib { pub use core::borrow; } use util::*;
+mod m { use crate::lib::borrow::Borrow; struct X; impl X { fn go(&self) {} } fn run(x: X) { x.go(); } }`,
+			},
+			"src/lib.rs::m.X.go",
+		],
+		[
+			"the module around, in another file, is under the cfg",
+			{
+				"src/lib.rs": "#[cfg(windows)] mod m; #[cfg(windows)] pub fn go() {}",
+				"src/m.rs":
+					"mod inner { use crate::*; use util::*; pub fn run() { go(); } }",
+			},
+			"src/lib.rs::go",
+		],
+		[
+			"a feature turns on the one of the item",
+			{
+				"Cargo.toml": `${MANIFEST}[features]\nall = ["net", "dep:util", "util/std"]\nnet = ["base"]\nbase = []\n`,
+				"src/lib.rs":
+					'#[cfg(feature = "base")] fn go() {} use util::*; #[cfg(feature = "all")] fn run() { go(); }',
+			},
+			"src/lib.rs::go",
+		],
+		[
+			"a feature turns on the one of the item, around a module",
+			{
+				"Cargo.toml": `${MANIFEST}[features]\nall = ["base"]\nbase = []\n`,
+				"src/lib.rs":
+					'#[cfg(feature = "base")] pub fn go() {} #[cfg(all(test, feature = "all"))] mod m { use super::*; use util::*; fn run() { go(); } }',
+			},
+			"src/lib.rs::go",
+		],
+		[
+			"a feature that does not turn on the one of the item",
+			{
+				"Cargo.toml": `${MANIFEST}[features]\nall = []\nbase = ["all"]\n`,
+				"src/lib.rs":
+					'#[cfg(feature = "base")] fn go() {} use util::*; #[cfg(feature = "all")] fn run() { go(); }',
+			},
+			"::go",
+		],
+		[
+			"one of two features turns on the one of the item",
+			{
+				"Cargo.toml": `${MANIFEST}[features]\nall = ["base"]\nbase = []\n`,
+				"src/lib.rs":
+					'#[cfg(feature = "base")] fn go() {} use util::*; #[cfg(any(feature = "all", test))] fn run() { go(); }',
+			},
+			"::go",
+		],
+	])("knows what else holds where %s", async (_n, files, want) => {
+		const a = await analyze({ "Cargo.toml": MANIFEST, ...files });
+		const found = a.calls.filter(({ from }) => /[:.]run$/u.test(from));
+		expect(found.map(({ to }) => to)).toEqual([want]);
+	});
+
+	it("brings a trait from a module that is one file for both cfg", async () => {
+		const a = await analyze({
+			"Cargo.toml": MANIFEST,
+			"src/lib.rs":
+				"#[cfg(windows)] pub mod net; #[cfg(not(windows))] mod net; use net::*; fn run(x: X) { x.go(); }",
+			"src/net.rs":
+				"pub struct X; pub trait Tr { fn go(&self); } impl Tr for X { fn go(&self) {} }",
+		});
+		expect(targets(a, "src/lib.rs::run", "go")).toEqual(["src/net.rs::X.go"]);
+	});
+
+	it.each([
+		["the function of a module", "mod u8 { pub fn go() {} }", "u8.go"],
+		[
+			"a function that the module lacks",
+			"mod u8 {} trait Tr { fn go(); } impl Tr for u8 { fn go() {} }",
+			"::go",
+		],
+		[
+			"a module of a glob",
+			"mod m { pub mod u8 { pub fn go() {} } } use m::*;",
+			"m.u8.go",
+		],
+		[
+			"a module under the cfg of the caller",
+			"#[cfg(windows)] mod u8 { pub fn go() {} } #[cfg(windows)]",
+			"u8.go",
+		],
+		[
+			"a module of a glob, beside one that a macro defines",
+			"macro_rules! m { ($n:ident) => { mod $n { pub fn go() {} } } } #[cfg(windows)] m!(u8); mod a { pub mod u8 { pub fn go() {} } } use a::*;",
+			"::go",
+		],
+		[
+			"a module of one of two globs",
+			"#[cfg(windows)] mod a { pub mod u8 { pub fn go() {} } } #[cfg(windows)] use a::*; mod b { pub use util::*; } use b::*;",
+			"::go",
+		],
+	])(
+		"reads a path that starts with the name of a primitive type: %s",
+		async (_n, items, want) => {
+			expect(await callsIn(`${items} fn run() { u8::go(); }`)).toEqual([want]);
+		},
+	);
+
+	it("reads such a path beside a glob in the body", async () => {
+		const run = "fn run() { use util::*; u8::go(); }";
+		expect(await callsIn(`mod u8 { pub fn go() {} } ${run}`)).toEqual(["::go"]);
+		expect(await callsIn(`mod u8 { pub fn other() {} } ${run}`)).toEqual([
+			"none",
+		]);
+	});
+
+	const TRAIT =
+		"pub trait Tr { fn go(&self); } impl Tr for u8 { fn go(&self) {} }";
+
+	it.each([
+		["a gated module", `#[cfg(windows)] mod util { ${TRAIT} } use util::*;`],
+		[
+			"a gated module, in a use line",
+			`#[cfg(windows)] mod util { ${TRAIT} } use util::Tr;`,
+		],
+		[
+			"a module for each cfg",
+			`#[cfg(windows)] mod net { ${TRAIT} } #[cfg(not(windows))] use util as net; use net::*;`,
+		],
+	])("may not bring a trait: %s", async (_n, items) => {
+		expect(await callsIn(`${items} fn run(n: u8) { n.go(); }`)).toEqual([
+			"::go",
+		]);
+	});
+
+	it("brings a trait where the caller is under the same cfg", async () => {
+		const items = `#[cfg(windows)] mod util { ${TRAIT} } use util::*;`;
+		expect(
+			await callsIn(`${items} #[cfg(windows)] fn run(n: u8) { n.go(); }`),
+		).toEqual(["util.u8.go"]);
+	});
+});
+
+describe("a cfg inside cfg_attr", () => {
+	const gated = (attribute: string): string =>
+		`#[${attribute}] mod util { pub fn go() {} }`;
+
+	it.each([
+		["one attribute", "cfg_attr(unix, cfg(windows))"],
+		["several attributes", "cfg_attr(unix, allow(dead_code), cfg(windows))"],
+		["a list in the condition", "cfg_attr(all(unix, test), cfg(windows),)"],
+		["another cfg_attr", "cfg_attr(unix, cfg_attr(test, cfg(windows)))"],
+		["a string", 'cfg_attr(unix, doc = "a, (b", cfg(windows))'],
+		["comments", "cfg_attr /* a, b( */ (unix, // c\n cfg /* d */ (windows))"],
+		["a comment in a cfg", "cfg /* a */ (windows)"],
+	])("may leave an item out: %s", async (_n, attribute) => {
+		const source = `${gated(attribute)} fn run() { util::go(); }`;
+		expect(await callsIn(source)).toEqual(["::go"]);
+	});
+
+	it.each([
+		["an attribute", "cfg_attr(unix, allow(dead_code))"],
+		["a cfg for the documentation", "cfg_attr(docsrs, doc(cfg(windows)))"],
+		["a cfg that always holds", "cfg_attr(unix, cfg(all()))"],
+		["a condition that never holds", "cfg_attr(any(), cfg(windows))"],
+	])("leaves no item out with %s", async (_n, attribute) => {
+		const source = `${gated(attribute)} fn run() { util::go(); }`;
+		expect(await callsIn(source)).toEqual(["util.go"]);
+	});
+
+	it.each([
+		["the same", "cfg_attr(unix, cfg(windows))"],
+		["the inner one", "cfg(windows)"],
+		["the other half of the outer one", "cfg(not(unix))"],
+	])("does not count under %s", async (_n, attribute) => {
+		const item = gated("cfg_attr(unix, cfg(windows))");
+		const source = `${item} #[${attribute}] fn run() { util::go(); }`;
+		expect(await callsIn(source)).toEqual(["util.go"]);
+	});
+
+	it("leaves a method of an impl to the body of the trait", async () => {
+		const source = `
+pub struct X;
+pub trait Save { fn save(&self) {} }
+impl Save for X { #[cfg_attr(unix, cfg(windows))] fn save(&self) {} }
+fn run(x: X) { x.save(); }`;
+		expect(await callsIn(source, "save")).toEqual(["::save"]);
+	});
+
+	it.each(["cfg_attr(unix, cfg(windows))", "cfg(windows)"])(
+		"counts at the start of a file and of a module: %s",
+		async (attribute) => {
+			const a = await analyze({
+				"Cargo.toml": MANIFEST,
+				"src/lib.rs": "mod util; fn run() { util::go(); }",
+				"src/util.rs": `#![${attribute}]\npub fn go() {}`,
+			});
+			expect(targets(a, "src/lib.rs::run", "go")).toEqual(["::go"]);
+			const inline = `mod util { #![${attribute}] pub fn go() {} }`;
+			for (const [around, want] of [
+				["", "::go"],
+				[`#[${attribute}]`, "util.go"],
+			])
+				expect(
+					await callsIn(`${inline} ${around} fn run() { util::go(); }`),
+				).toEqual([want]);
+		},
+	);
+
+	it("moves the parameters behind it", async () => {
+		const source = `
+pub struct X; impl X { pub fn go(&self) {} }
+pub struct Y; impl Y { pub fn go(&self) {} }
+fn both(#[cfg_attr(unix, cfg(windows))] a: fn(X), b: fn(Y)) {}
+fn run() { both(|v| v.go()); }`;
+		expect(await callsIn(source)).toEqual(["::go"]);
+	});
+});

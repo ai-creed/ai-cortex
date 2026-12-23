@@ -13,6 +13,7 @@ export type Crate = {
 		{ package: string; versions: readonly string[] }
 	>; // other usable crate names; versions: all in Cargo.lock, [] without one
 	unclear: ReadonlySet<string>; // declared names that may be in the repo but have no usable root
+	features: ReadonlyMap<string, readonly string[]>; // the features that each one turns on
 };
 
 type Table = Record<string, unknown>;
@@ -540,6 +541,12 @@ export function readCrates(
 		const forLibrary = usableNames([...normal, ...dev], versions);
 		const forOthers = usableNames([...normal, ...dev, ...own], versions);
 		const forBuild = usableNames(build, versions);
+		const features = new Map(
+			Object.entries(table(manifest.features)).map(([name, turnsOn]) => [
+				name,
+				texts(turnsOn),
+			]),
+		);
 		for (const target of declaredTargets(repo, dir)) {
 			const usable =
 				target.kind === "lib"
@@ -547,7 +554,7 @@ export function readCrates(
 					: target.kind === "build"
 						? forBuild
 						: forOthers;
-			crates.push({ ...target, ...usable });
+			crates.push({ ...target, ...usable, features });
 		}
 	}
 	return crates;

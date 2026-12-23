@@ -92,7 +92,7 @@ describe("an impl whose type is not read", () => {
 		["nothing here, beside a macro of another crate", "dep::all!();"],
 		["nothing here, beside a file that is not there", "pub mod lost;"],
 		["a struct and a glob of another crate", `${GLOB} use dep::*;`],
-	])("may cover the receiver by a name that is hidden: %s", async (_n, items) => {
+	])("may cover the receiver by a hidden name: %s", async (_n, items) => {
 		const both = `${items}\n${byRef("i32")}${byValue("Q")}`;
 		expect(await probe(both, "x: i32", "x.hit();")).toEqual(["::hit"]);
 	});
@@ -106,7 +106,7 @@ describe("an impl whose type is not read", () => {
 		],
 		["an alias of another name", `${ALIAS} ${GLOB} alias!(P);`],
 		["an import of std", "use std::net::IpAddr as Q; dep::all!();"],
-	])("cannot cover the receiver by a name from a macro: %s", async (_n, items) => {
+	])("cannot cover the receiver by a macro: %s", async (_n, items) => {
 		const other = `pub mod m { use super::ByValue; ${items} ${byValue("Q")} }\n`;
 		expect(await probe(other + byRef("i32"), "x: i32", "x.hit();")).toEqual([
 			key("i32"),
@@ -162,7 +162,7 @@ describe("an impl whose type is not read", () => {
 		["another argument", "ByArg<u8>", "impl ByArg<S>", "::hit"],
 		["a bounded argument", "ByArg<u8>", "impl<T: Own> ByArg<T>", "::hit"],
 		["a lifetime", "ByLife<'static>", "impl<'a> ByLife<'a>", key("String")],
-	])("may count beside an impl of a trait with %s", async (_n, of, impl, want) => {
+	])("may count beside a trait with %s", async (_n, of, impl, want) => {
 		const items = `
 pub trait ByArg<T> { fn hit(&self); }
 pub trait ByLife<'a> { fn hit(&self); }
@@ -213,7 +213,11 @@ describe("the number of type arguments", () => {
 	});
 
 	it.each([
-		["the hasher of std", "HashMap<u8, u8, std::hash::RandomState>", "HashMap<u8, u8>"],
+		[
+			"the hasher of std",
+			"HashMap<u8, u8, std::hash::RandomState>",
+			"HashMap<u8, u8>",
+		],
 		["one that is not known", "HashMap<u8, u8>", "HashMap<u8, u8, gone::H>"],
 		["one of another crate", "HashMap<u8, u8>", "HashMap<u8, u8, dep::H>"],
 	])("may be one type with %s", async (_n, header, type) => {
@@ -246,10 +250,42 @@ describe("the number of type arguments", () => {
 		["a trait object", "Box<dyn Make>", "src/lib.rs::W.hit"],
 		["one that may be sent", "Rc<dyn Make + Send>", "src/lib.rs::W.hit"],
 		["one with arguments", "Box<dyn Iterator<Item = u8>>", "::hit"],
-		["a type of another crate", "dep::Text", "::hit"],
+		["a type of another crate", "dep::Text", "src/lib.rs::W.hit"],
 	])("takes what is written twice for one type: %s", async (_n, type, want) => {
 		const params = `x: W<${type}, ${type}>`;
 		expect(await probe(TWICE, params, "x.hit();")).toEqual([want]);
+	});
+
+	it.each([
+		["the type", "dep::X", "dep::X", "src/lib.rs::z.X.hit"],
+		[
+			"the type and its arguments",
+			"dep::Y<u8>",
+			"dep::Y<u8>",
+			"src/lib.rs::z.Y.hit",
+		],
+		["another argument", "dep::Y<u8>", "dep::Y<u16>", "::hit"],
+		["an argument that is left out", "dep::Y", "dep::Y<u8>", "::hit"],
+		["another type of the crate", "dep::X", "dep::Z", "::hit"],
+		["another number", "dep::Y<1>", "dep::Y<2>", "::hit"],
+		["another list", "dep::Y<[u8; 1]>", "dep::Y<[u8; 2]>", "::hit"],
+	])("knows a type of another crate by %s", async (_n, target, type, want) => {
+		// The macro may write an impl for any type that has none yet.
+		const items = `${byRef(target)} macro_rules! more { ($n:ty) => { impl ByRef for $n { fn hit(&self) {} } } } more!(u8);`;
+		const calls = await probe(items, `x: &${type}`, "ByRef::hit(x);");
+		expect(calls).toEqual([want]);
+	});
+
+	it.each([
+		["let x = dep::Y { a: 1 }; ByRef::hit(&x);"],
+		["let x = dep::Y(1); ByRef::hit(&x);"],
+		["let x = dep::Y; ByRef::hit(&x);"],
+		["let x: dep::Y<_> = make(); ByRef::hit(&x);"],
+	])("does not know the arguments that rustc infers: %s", async (body) => {
+		const items = `${byRef("dep::Y")} macro_rules! more { ($n:ty) => { impl ByRef for $n { fn hit(&self) {} } } } more!(dep::Y<u16>);`;
+		expect(await probe(items, "", body)).toEqual([
+			"src/lib.rs::ByRef.hit+trait",
+		]);
 	});
 
 	it("does not tell a type of another crate from one of std", async () => {

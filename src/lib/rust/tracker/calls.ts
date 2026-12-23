@@ -13,7 +13,7 @@ import {
 	type Surroundings,
 	type TraitRef,
 } from "../methods.js";
-import type { Resolution } from "../modules.js";
+import { mayCall, type Resolution } from "../modules.js";
 import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { STD_TRAIT_MODULES, STD_TRAITS } from "../std-names.js";
 import { stdMethod, words, writtenResult } from "../std-table.js";
@@ -524,6 +524,18 @@ export function pathCall(
 	const trait = traitNamed(owner);
 	if (trait)
 		return traitCall(walk, trait, name, undefined, explicit, frame, context);
+
+	// A module with the name of a primitive type wins over the type where it has the function.
+	if (PRIMITIVES.has(segments.at(-2)!)) {
+		if (owner.kind === "module" && found.kind === "decls") return whole();
+		// What a glob of the body may hide counts as well.
+		const mayBeInRepo = (): boolean =>
+			[scope, { ...scope, locals: [] }].some(
+				(at) => mayCall(walk.graph, at, segments).length > 0,
+			);
+		if (found.kind === "unknown" && (found.under || mayBeInRepo()))
+			return unprovedTarget(name);
+	}
 
 	const named = namedType(prefix, scope, context.self, names, walk.graph);
 	if (named.k !== "unknown") return onType(named, segments.at(-2));

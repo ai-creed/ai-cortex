@@ -53,6 +53,76 @@ function holds(predicate: Predicate, on: ReadonlySet<string>): boolean {
 	}
 }
 
+// Real code does not put one `cfg_attr` into another more than once.
+const MAX_NESTED = 8;
+
+const STRING_OR_SPACE = /("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*|\s+/gu;
+
+/** What stands between the commas of `name(...)`, outside of the lists in it. */
+function argumentsOf(text: string): string[] {
+	const inside = text.slice(text.indexOf("(") + 1, text.lastIndexOf(")"));
+	const found = [""];
+	let depth = 0;
+	for (const [token] of inside.matchAll(
+		/"(?:[^"\\]|\\.)*"|[()[\]{},]|[^()[\]{},"]+|"/gu,
+	)) {
+		if (token === "," && depth === 0) {
+			found.push("");
+			continue;
+		}
+		if ("([{".includes(token)) depth++;
+		else if (")]}".includes(token)) depth--;
+		found[found.length - 1] += token;
+	}
+	return found.filter(Boolean);
+}
+
+/**
+ * The `cfg(...)` texts that have to hold for what an attribute is on. `cfg_attr(a, cfg(b))` adds a `cfg` where `a` holds,
+ * so there `b` has to hold or `a` not to.
+ */
+export function conditionsFrom(attribute: string, nested = 0): string[] {
+	if (!/^\s*cfg/u.test(attribute)) return [];
+	const text = attribute.replace(STRING_OR_SPACE, (_, string) => string ?? "");
+	if (text.startsWith("cfg(")) return [text];
+	if (!text.startsWith("cfg_attr(") || !text.includes("cfg(")) return [];
+	if (nested > MAX_NESTED) return [text];
+	const [when, ...attributes] = argumentsOf(text);
+	return attributes
+		.flatMap((inner) => conditionsFrom(inner, nested + 1))
+		.map((inner) => `cfg(any(not(${when}),${inner.replace(/^cfg/u, "all")}))`);
+}
+
+const allOf = (conditions: readonly string[]): string =>
+	`all(${conditions.map((c) => c.replace(/^cfg/u, "all"))})`;
+
+/** One list of conditions for `ways`, of which one has to hold. */
+export const eitherOf = (
+	ways: readonly (readonly string[])[],
+): readonly string[] =>
+	ways.length === 1 ? ways[0] : [`cfg(any(${ways.map(allOf)}))`];
+
+/** The condition that not all of `conditions` hold. */
+export const opposite = (conditions: readonly string[]): string =>
+	`cfg(not(${allOf(conditions)}))`;
+
+/** `conditions`, and those of the features that the ones in them turn on. */
+export function withFeatures(
+	conditions: Iterable<string>,
+	features: ReadonlyMap<string, readonly string[]> | undefined,
+): Set<string> {
+	const found = new Set(conditions);
+	if (!features?.size) return found;
+	// The set grows while it is read.
+	for (const condition of found) {
+		if (/\b(?:any|not)\(/u.test(condition)) continue;
+		for (const [, name] of condition.matchAll(/[(,]feature="([^"]*)"/gu))
+			for (const other of features.get(name) ?? [])
+				if (features.has(other)) found.add(`cfg(feature="${other}")`);
+	}
+	return found;
+}
+
 /**
  * Whether one of `ways` holds in every configuration in which `held` does. Each way is a list of `cfg(...)` texts that
  * have to hold together, without spaces.

@@ -1,6 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import type { SymbolKind } from "../models.js";
-import { coversAll } from "./cfg.js";
+import { coversAll, eitherOf, opposite } from "./cfg.js";
 import type { Decl, FileDecls, ImplDecl } from "./declarations.js";
 import {
 	type CrateContext,
@@ -16,6 +16,7 @@ import {
 	modulesAt,
 	type Namespace,
 	namespacesOf,
+	scopeKey,
 	type Target,
 	textIn,
 	TOO_MANY,
@@ -142,6 +143,47 @@ type Seen = {
 const isOurs = ({ kind }: Target): boolean =>
 	kind !== "outside" && kind !== "unknown";
 
+const isMadeByAny = (t: Target): boolean =>
+	t.kind === "unknown" && t.made === "any";
+
+const isNamedByMacro = (t: Target): boolean =>
+	t.kind === "unknown" && t.made === "named";
+
+/** Also for a file with one `mod` line for each `cfg`, which is a module for each of them. */
+const isSameModule = (a: Target, b: Target): boolean =>
+	a === b ||
+	(a.kind === "module" &&
+		b.kind === "module" &&
+		scopeKey(a.module.file, a.module.modPath) ===
+			scopeKey(b.module.file, b.module.modPath));
+
+/**
+ * The `cfg` conditions under which an import brings `source`, one of the meanings of its path. Where that has others too,
+ * the conditions of the line itself are not all of them.
+ */
+export function conditionsFor(
+	{ conditions, type, use }: Import,
+	source: Target,
+): readonly string[] {
+	const others = (type ?? []).filter(
+		(target) => !isSameModule(target, source) && !isMadeByAny(target),
+	);
+	if (others.length === 0) return conditions;
+	const { unless } = source;
+	if (unless) return [...conditions, opposite(eitherOf(unless))];
+	const [other] = others;
+	const isElse = other.unless && others.every((t) => t.unless === other.unless);
+	return [
+		...conditions,
+		// The second is a condition that no `cfg` around a call implies.
+		...(isElse
+			? eitherOf(other.unless!)
+			: [`cfg(?${use.node.startIndex}.${type!.indexOf(source)})`]),
+	];
+}
+
+const NOT_KNOWN = ["cfg(?)"];
+
 /**
  * What `name` means in `module`, seen from `viewer`: its items and imports, then what its globs bring. `pastUnknown`:
  * an import that leads nowhere known does not hide what a glob brings.
@@ -165,7 +207,8 @@ function lookup(
 
 	const ways: (readonly string[])[] = [];
 	const result: Lookup = { found: [], gated: true, ways, ...noDoubt() };
-	let generated = false;
+	let ofModule = 0; // how much of what is found stands in the module itself
+	let isNamed = false; // by what a macro is seen to define
 	// `under`: the conditions of the globs on the way.
 	const queue: Seen[] = [
 		{ at: module, from: viewer, gated: false, under: [], veiled: false },
@@ -186,7 +229,8 @@ function lookup(
 					veiled && target.kind !== "outside" ? UNKNOWN : target,
 				);
 			result.gated &&= inDoubt;
-			if (targets.some(isOurs)) ways.push([...under, ...conditions]);
+			if (targets.some((t) => hides(t, ns)))
+				ways.push([...under, ...conditions]);
 		};
 		const take = (
 			targets: Target[],
@@ -229,16 +273,17 @@ function lookup(
 		// It stands before what the globs bring, and beside an item of its name it cannot be a type.
 		veiled ||= mayBeType;
 		result.veiled ||= mayBeType;
-		if (at.unlisted) {
+		if (at === module) ofModule = result.found.length;
+		if (at.unlisted)
 			result.macros = new Set([...(result.macros ?? []), ...at.unlisted]);
-			generated = true;
-		}
+		isNamed ||= mayGenerate(at, name);
 		for (const imp of at.globs) {
 			if (imp === exclude || !visible(from, imp.use.visibility, at)) continue;
 			graph.reading?.add(imp);
 			if (imp.type?.length === 0) result.unresolved = true;
-			const inDoubt = gated || isConditional(imp.conditions, at);
 			for (const source of imp.type ?? []) {
+				const conditions = conditionsFor(imp, source);
+				const inDoubt = gated || isConditional(conditions, at);
 				if (source.kind === "module") {
 					const key = `${source.module.id}:${at.id}`;
 					if (seen.has(key)) continue;
@@ -247,7 +292,7 @@ function lookup(
 						at: source.module,
 						from: at,
 						gated: inDoubt,
-						under: [...under, ...imp.conditions],
+						under: [...under, ...conditions],
 						veiled,
 					});
 				} else if (source.kind === "outside") {
@@ -255,15 +300,22 @@ function lookup(
 						result.outside.push([...source.path, name]);
 				} else if (source.kind === "decl" && source.decl.kind === "enum") {
 					const variants = variantsOf(graph, source.decl, name);
-					add(variants, imp.conditions, inDoubt);
+					add(variants, conditions, inDoubt);
 				} else {
 					result.unresolved = true;
 				}
 			}
 		}
 	}
-	// A macro may define the name, and then it would win over what a glob brings.
-	if (generated && result.found.length > 0) result.found.push(UNKNOWN);
+	// A macro may define the name, and then it wins over what a glob brings, and is there where `cfg` leaves out the rest.
+	if (result.macros && result.found.length > 0) {
+		const isOfModule = result.found.length === ofModule && ways.length > 0;
+		result.found.push({
+			kind: "unknown",
+			made: isNamed ? "named" : "any",
+			...(isOfModule ? { unless: [...ways] } : {}),
+		});
+	}
 	result.hidden &&= result.found.length === 0;
 	if (cacheKey) graph.lookups.set(cacheKey, result);
 	return result;
@@ -312,6 +364,10 @@ function isCertain(path: readonly string[], ns: Namespace): boolean {
 	);
 }
 
+/** Whether a target certainly has the name in the namespace, and then hides what comes from further out. */
+const hides = (target: Target, ns: Namespace): boolean =>
+	isOurs(target) || (target.kind === "outside" && isCertain(target.path, ns));
+
 /** The variant `name` of an enum of a body. */
 function variantsInBody(source: string, item: Node, name: string): Target[] {
 	const variants = item.childForFieldName("body")?.namedChildren ?? [];
@@ -347,10 +403,20 @@ function* ranksOf(
 		sure: false,
 		...noDoubt(),
 	});
-	const add = (targets: Target[], gated: boolean, isSure = false): void => {
+	const add = (
+		targets: Target[],
+		conditions: readonly string[],
+		isSure = false,
+		{ gated, ways }: Pick<Lookup, "gated" | "ways"> = {
+			gated: false,
+			ways: [[]],
+		},
+	): void => {
 		if (targets.length === 0) return;
 		rank.found.push(...targets);
-		if (gated) return;
+		if (targets.some((t) => hides(t, ns)))
+			rank.ways = [...rank.ways, ...ways.map((w) => [...conditions, ...w])];
+		if (gated || conditions.length > 0) return;
 		rank.gated = false;
 		rank.sure ||= targets.some(
 			(t) => t.kind !== "outside" || isSure || isCertain(t.path, ns),
@@ -360,14 +426,14 @@ function* ranksOf(
 	rank = start();
 	if (ns !== "macro")
 		for (const { node, gated } of block.items.get(name)?.[ns] ?? [])
-			add([{ kind: "body", item: node }], gated);
+			add([{ kind: "body", item: node }], gated ? NOT_KNOWN : []);
 	const read = block.imports.filter((i) => i.name === name || i.use.glob);
 	for (const imp of read) graph.reading?.add(imp);
 	const imports = read.filter((imp) => imp.type !== null);
 	rank.unresolved = imports.length < read.length;
 	for (const imp of imports) {
 		if (imp.use.glob) continue;
-		add(broughtInto(imp, ns)!, imp.conditions.length > 0, imp.use.onlyType);
+		add(broughtInto(imp, ns)!, imp.conditions, imp.use.onlyType);
 		rank.veiled ||= ns === "type" && imp.mayBeType;
 	}
 	// Where nothing that is written there has the name for certain, a macro may have defined it.
@@ -377,22 +443,22 @@ function* ranksOf(
 	rank = start();
 	for (const imp of imports) {
 		if (!imp.use.glob) continue;
-		const gated = imp.conditions.length > 0;
 		if (imp.type!.length === 0) rank.unresolved = true;
 		for (const source of imp.type!) {
+			const conditions = conditionsFor(imp, source);
 			if (source.kind === "module") {
 				const found = lookup(graph, source.module, name, ns, module);
-				add(found.found, gated || found.gated);
+				add(found.found, conditions, false, found);
 				// A glob leaves out what it cannot see.
 				addDoubt(rank, { ...found, hidden: false });
 			} else if (source.kind === "outside") {
 				if (outsideBrings(source.path, name, ns))
 					rank.outside.push([...source.path, name]);
 			} else if (source.kind === "decl" && source.decl.kind === "enum") {
-				add(variantsOf(graph, source.decl, name), gated);
+				add(variantsOf(graph, source.decl, name), conditions);
 			} else if (source.kind === "body" && source.item.type === "enum_item") {
 				const { source: text } = graph.files.get(module.file)!;
-				add(variantsInBody(text, source.item, name), gated);
+				add(variantsInBody(text, source.item, name), conditions);
 			} else {
 				rank.unresolved = true;
 			}
@@ -505,26 +571,49 @@ function cratesNamed(
 		: written;
 }
 
-/** What a module has under a name, and the crate of that name where `cfg` may leave out all that the module has. */
-function orCrate(
+/**
+ * What a module has under a name, and what else has the name where `cfg` may leave out all that the module has: `others`,
+ * and what the globs of the module bring.
+ */
+function orElsewhere(
+	module: Module,
+	{ found, gated, ways, outside, unresolved }: Lookup,
+	isLast: boolean,
+	others: () => readonly Target[] = () => [],
+): Target[] {
+	if (!gated || !found.some(isOurs)) return found;
+	const known = unique(found);
+	const all: Target[] = [
+		...known,
+		...others(),
+		...outside.map((path) => ({ kind: "outside" as const, path })),
+		...(unresolved ? [UNKNOWN] : []),
+	];
+	const more = unique(all).slice(known.length);
+	if (more.length === 0 || coversAll(ways, [...module.conditions]))
+		return found;
+	// In the middle of a path what fails is passed over, and this would be taken for that.
+	return !isLast && more.some((t) => t.kind === "unknown")
+		? [UNKNOWN]
+		: [...known, ...more.map((t) => ({ ...t, unless: ways }))];
+}
+
+/** What a name means to a module that does not have it, besides what its globs bring. */
+function beyond(
 	graph: ModuleGraph,
 	module: Module,
 	name: string,
 	ns: Namespace,
-	{ found, gated, ways }: Lookup,
 	exclude: Import | undefined,
 ): Target[] {
-	if (ns !== "type" || !gated || !found.some(isOurs)) return found;
-	const known = unique(found);
-	const crates = unique([
-		...known,
-		...cratesNamed(graph, module, name, exclude),
-	]).slice(known.length);
-	if (crates.length === 0 || coversAll(ways, [...module.conditions]))
-		return found;
-	return crates.some((t) => t.kind === "unknown")
-		? [UNKNOWN]
-		: [...known, ...crates.map((t) => ({ ...t, unless: ways }))];
+	const prelude = ns === "macro" ? undefined : PRELUDE[ns].get(name);
+	return [
+		...(ns === "type" ? cratesNamed(graph, module, name, exclude) : []),
+		...(prelude ? [{ kind: "outside" as const, path: prelude }] : []),
+		...(ns === "type" && PRIMITIVES.has(name)
+			? [{ kind: "outside" as const, path: [name] }]
+			: []),
+	];
 }
 
 /** The targets that are left where all of `held` holds. */
@@ -554,11 +643,15 @@ export function resolveFirst(
 		targets.every((t) => t.kind === "outside" && !isOutsideModule(t.path));
 
 	let found: Target[] = [];
+	const ways: (readonly string[])[] = [];
+	const under = (targets: Target[]): Target[] =>
+		targets.map((t) => ({ ...t, unless: [...ways, ...(t.unless ?? [])] }));
 	// What `cfg` may leave out, or what may be a name of another namespace only, lets the next place answer as well.
 	const join = (next: Target[]): Target[] => {
 		if (found.length === 0) return next;
-		const known = next.filter((t) => t.kind !== "unknown");
-		if (!leavesRepo(found)) return [...found, ...known];
+		const known = next.filter((t) => t.kind !== "unknown" || isNamedByMacro(t));
+		if (!leavesRepo(found))
+			return [...found, ...(first.length === 1 ? under(known) : known)];
 		return leavesRepo(known) ? found : [UNKNOWN];
 	};
 	const doubt = noDoubt();
@@ -573,6 +666,7 @@ export function resolveFirst(
 			if (rank.found.length > 0) {
 				if (outranked() || isVeiled(rank.found)) return [UNKNOWN];
 				found = join(rank.found);
+				ways.push(...rank.ways);
 				if (rank.sure) return mayMeanCrate(found) ? [UNKNOWN] : found;
 			}
 			addDoubt(doubt, rank);
@@ -584,22 +678,26 @@ export function resolveFirst(
 	if (inModule.found.length > 0) {
 		if (outranked() || mayMeanCrate(inModule.found) || isVeiled(inModule.found))
 			return [UNKNOWN];
-		// Without the `cfg` of the repo's `Vec`, the name is that of the prelude.
-		if (
-			inModule.gated &&
-			!leavesRepo(inModule.found.filter((t) => t.kind !== "unknown")) &&
-			ns !== "macro" &&
-			PRELUDE[ns].has(name)
-		)
-			return [UNKNOWN];
-		return join(orCrate(graph, module, name, ns, inModule, exclude));
+		return join(
+			orElsewhere(module, inModule, first.length === 1, () =>
+				beyond(graph, module, name, ns, exclude),
+			),
+		);
 	}
 	addDoubt(doubt, inModule);
 	const mayBeCrate =
 		found.length === 0 &&
 		(first.length > 1 ||
 			(inUse && ns === "type" && isNothingElse(graph, module, blocks, first)));
-	return join(beyondModule(graph, module, first, doubt, mayBeCrate));
+	const rest = join(beyondModule(graph, module, first, doubt, mayBeCrate));
+	// Without the `cfg`, what cannot be read may bring the name.
+	if (
+		found.length === 0 ||
+		leavesRepo(found) ||
+		(!doubt.unresolved && !doubt.macros?.has(name))
+	)
+		return rest;
+	return first.length === 1 ? [...rest, ...under([UNKNOWN])] : [UNKNOWN];
 }
 
 /** Whether a name in a `use` line has no meaning as a value or a macro. */
@@ -711,7 +809,9 @@ export function anchor(
 			const inRoot = lookup(graph, root, name, nsOfName, module, exclude);
 			if (inRoot.found.length > 0)
 				return {
-					targets: orCrate(graph, root, name, nsOfName, inRoot, exclude),
+					targets: orElsewhere(root, inRoot, segments.length === 2, () =>
+						nsOfName === "type" ? cratesNamed(graph, root, name, exclude) : [],
+					),
 					next: 2,
 				};
 		}
@@ -841,7 +941,7 @@ export function resolveSegments(
 		});
 		// Like crates, the `cfg` branches where the path fails are ignored.
 		const found = steps.filter(
-			(list) => !list.every((t) => t.kind === "unknown"),
+			(list) => !list.every((t) => t.kind === "unknown" && !isNamedByMacro(t)),
 		);
 		targets = found.length > 0 ? unique(found.flat()) : [UNKNOWN];
 	}
@@ -876,7 +976,8 @@ export function describe(target: Target): string {
 		case "body":
 			return `${under}b${target.item.startIndex}`;
 		default:
-			return target === TOO_MANY ? "many" : "u";
+			if (target === TOO_MANY) return "many";
+			return `${under}${isNamedByMacro(target) ? "n" : "u"}`;
 	}
 }
 
@@ -896,7 +997,8 @@ function step(
 ): Target[] {
 	if (target.kind === "outside")
 		return [{ kind: "outside", path: [...target.path, name] }];
-	if (target.kind === "unknown") return [UNKNOWN];
+	if (target.kind === "unknown")
+		return [isNamedByMacro(target) ? target : UNKNOWN];
 	if (target.kind === "body") {
 		const { source } = graph.files.get(viewer.file)!;
 		const variants = variantsInBody(source, target.item, name);
@@ -904,7 +1006,8 @@ function step(
 	}
 	if (target.kind === "module") {
 		const member = lookup(graph, target.module, name, ns, viewer);
-		if (member.found.length > 0) return member.found;
+		if (member.found.length > 0)
+			return orElsewhere(target.module, member, last);
 		// A glob from outside may bring the last name of a path, but not a module on the way to it.
 		return last && !isOpen(member) && member.outside.length === 1
 			? [{ kind: "outside", path: member.outside[0] }]

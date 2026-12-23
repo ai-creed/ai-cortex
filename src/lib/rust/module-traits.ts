@@ -1,3 +1,4 @@
+import { withFeatures } from "./cfg.js";
 import type { Decl } from "./declarations.js";
 import {
 	type BodyBlock,
@@ -6,10 +7,16 @@ import {
 	type ModuleGraph,
 	modulesAt,
 	type Scope,
+	type Target,
 	type TraitName,
 } from "./module-graph.js";
 import { localBlocks } from "./module-imports.js";
-import { isUnresolved, visible } from "./module-lookup.js";
+import {
+	conditionsFor,
+	isUnresolved,
+	leftUnder,
+	visible,
+} from "./module-lookup.js";
 import {
 	PRELUDE_TRAIT_MODULES,
 	PRELUDE_TRAITS,
@@ -63,6 +70,9 @@ function broughtInto(
 	): void => {
 		for (const imp of imports) {
 			if (at !== scope && !visible(viewer, imp.use.visibility, at)) continue;
+			const under = (target: Target): boolean =>
+				conditional || gates(conditionsFor(imp, target));
+			const types = leftUnder([...(imp.type ?? [])], () => [...held]);
 			const uncertain = conditional || gates(imp.conditions);
 			const unresolved = (): void => {
 				found.push({ unresolved: true, conditional: uncertain });
@@ -70,20 +80,20 @@ function broughtInto(
 			if (isUnresolved(imp)) {
 				unresolved();
 			} else if (!imp.use.glob) {
-				for (const target of imp.type ?? []) {
+				for (const target of types) {
 					if (target.kind === "unknown") unresolved();
 					else if (target.kind === "outside")
 						found.push({
 							path: target.path,
 							glob: false,
-							conditional: uncertain,
+							conditional: under(target),
 						});
 					else if (
 						target.kind === "decl" &&
 						target.decl.kind === "interface" &&
 						!(imp.name && shadowed.has(imp.name))
 					)
-						found.push({ decl: target.decl, conditional: uncertain });
+						found.push({ decl: target.decl, conditional: under(target) });
 				}
 				// An outside import has a value half as well, which names the same thing.
 				if (!imp.type?.length)
@@ -96,18 +106,18 @@ function broughtInto(
 							});
 					}
 			} else {
-				for (const source of imp.type ?? []) {
+				for (const source of types) {
 					if (source.kind === "module") {
 						const names = new Set([...shadowed, ...own]);
 						for (const other of imports) {
 							if (other.name && other.type?.length) names.add(other.name);
 						}
-						walk(source.module, at, names, uncertain);
+						walk(source.module, at, names, under(source));
 					} else if (source.kind === "outside") {
 						found.push({
 							path: source.path,
 							glob: true,
-							conditional: uncertain,
+							conditional: under(source),
 						});
 					} else if (source.kind === "unknown") {
 						unresolved();
@@ -184,7 +194,10 @@ function broughtTo(
 	const key = `${module.id}\0${locals.map((block) => block.start)}\0${[...conditions].sort()}`;
 	let brought = found.get(key);
 	if (!brought) {
-		const held = new Set([...module.conditions, ...conditions]);
+		const held = withFeatures(
+			[...module.conditions, ...conditions],
+			module.crate.crate?.features,
+		);
 		brought = broughtInto(graph, module, locals, held);
 		found.set(key, brought);
 	}

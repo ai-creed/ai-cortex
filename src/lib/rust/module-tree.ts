@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Node, Tree } from "web-tree-sitter";
 import type { Crate } from "./cargo.js";
+import { conditionsFrom, withFeatures } from "./cfg.js";
 import {
 	attributedIn,
 	attributesOf,
@@ -57,11 +58,8 @@ function derivedName(node: Node, source: string): string | undefined {
 	return attribute && wordsIn(textIn(source, attribute))[1];
 }
 
-function cfgText(attributes: readonly Node[], source: string): string[] {
-	return attributes
-		.filter((attribute) => attributeHead(attribute, source) === "cfg")
-		.map((attribute) => textIn(source, attribute).replace(/\s/gu, ""));
-}
+const cfgText = (attributes: readonly Node[], source: string): string[] =>
+	attributes.flatMap((attribute) => conditionsFrom(textIn(source, attribute)));
 
 /** The range of a node that has `cfg` attributes, in front of it or at the start of its content. */
 interface Gate extends Nested<Gate> {
@@ -334,7 +332,7 @@ type Position = {
 	modPath: readonly string[];
 	path: readonly string[];
 	parent: Module | null;
-	conditions: ReadonlySet<string>;
+	conditions: readonly string[]; // besides those of its parent
 	dir: string; // where the files of its `mod` lines are looked up
 	relative: string | null; // added to `dir` for a file such as `a.rs`
 };
@@ -370,7 +368,7 @@ class Builder {
 			modPath: [],
 			path: [],
 			parent: null,
-			conditions: new Set(conditionsOf(file.tree.rootNode, file.source)),
+			conditions: conditionsOf(file.tree.rootNode, file.source),
 			dir: dirOf(root),
 			relative: null,
 		});
@@ -394,12 +392,16 @@ class Builder {
 			modPath: at.modPath,
 			path: at.path,
 			parent: at.parent,
-			conditions: at.conditions,
+			conditions: withFeatures(
+				[...(at.parent?.conditions ?? []), ...at.conditions],
+				this.crate.crate?.features,
+			),
 			items: new Map(),
 			imports: [],
 			named: new Map(),
 			globs: [],
 			unlisted: block?.unlisted ?? null,
+			generated: null,
 			mayImport: block?.mayImport ?? false,
 		};
 		this.crate.root ??= module;
@@ -463,7 +465,10 @@ class Builder {
 		}
 		// Modules of one name under different `cfg`s are one module here.
 		for (const [name, decls] of byName) {
-			const conditions = decls.map((d) => conditionsOf(d.node, source));
+			// Also those of an inner attribute, which stands in the body.
+			const conditions = decls.map((d) =>
+				conditionsOf(d.node.childForFieldName("body") ?? d.node, source),
+			);
 			const attribute = attributesOf(decls[0].node).find(
 				(a) => attributeHead(a, source) === "path",
 			);
@@ -474,8 +479,8 @@ class Builder {
 				modPath: [...at.modPath, name],
 				path: [...at.path, name],
 				parent: module,
-				conditions: new Set(
-					conditions[0].filter((c) => conditions.every((l) => l.includes(c))),
+				conditions: conditions[0].filter((c) =>
+					conditions.every((l) => l.includes(c)),
 				),
 				dir:
 					moved === null
@@ -502,12 +507,12 @@ class Builder {
 	): void {
 		const { source } = this.graph.files.get(at.file)!;
 		const conditions = conditionsOf(mod.node, source);
-		const entry = (target: Target): void =>
+		const entry = (target: Target, inner: readonly string[] = []): void =>
 			add(mod.name, {
 				target,
 				...MODULE,
 				visibility: readVisibility(mod.node, source).visibility,
-				conditions,
+				conditions: [...conditions, ...inner],
 			});
 		// Without a crate the rules for finding the file do not apply.
 		if (!this.crate.crate) return entry(UNKNOWN);
@@ -555,19 +560,16 @@ class Builder {
 			this.instances.set(next.file, count + 1);
 			this.ancestors.add(next.file);
 			const { tree, source: text } = this.graph.files.get(next.file)!;
+			const inner = conditionsOf(tree.rootNode, text);
 			const child = this.module({
 				...next,
 				modPath: [],
 				path: [...at.path, mod.name],
 				parent: module,
-				conditions: new Set([
-					...module.conditions,
-					...conditions,
-					...conditionsOf(tree.rootNode, text),
-				]),
+				conditions: [...conditions, ...inner],
 			});
 			this.ancestors.delete(next.file);
-			entry({ kind: "module", module: child });
+			entry({ kind: "module", module: child }, inner);
 		}
 		if (!any) entry(UNKNOWN);
 	}

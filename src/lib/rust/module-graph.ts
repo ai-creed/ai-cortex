@@ -70,9 +70,10 @@ export type Target = (
 	| { kind: "module"; module: Module }
 	| { kind: "outside"; path: readonly string[] }
 	| { kind: "body"; item: Node } // an item of a function body, or a variant of one
-	| { kind: "unknown" }
+	// `made`: there is a macro that may define the name; "named": what can be read of it does so
+	| { kind: "unknown"; made?: "any" | "named" }
 ) & {
-	unless?: Ways; // it is found through the name of a crate, which a module of the repo hides where one of these holds
+	unless?: Ways; // something of the repo, which has the name where one of these holds, hides it there
 };
 
 export type Visibility = Decl["visibility"];
@@ -112,6 +113,7 @@ export type Module = {
 	globs: Import[]; // the imports that end in `*`
 	// null when every name defined here is listed; otherwise the words that an unlisted one may be taken from
 	unlisted: ReadonlySet<string> | null;
+	generated: Generated | null;
 	mayImport: boolean; // an item macro or an unparsed region here may add a `use` line
 };
 
@@ -151,7 +153,7 @@ export type Doubt = {
 	outside: (readonly string[])[]; // globs from outside the repo
 };
 
-/** `gated`: `cfg` may leave out all that was found. `ways`: under what each part of it that is of the repo is there. */
+/** `gated`: `cfg` may leave out all that was found. `ways`: under what each part of it is there, if that is certain. */
 export type Lookup = Doubt & { found: Target[]; gated: boolean; ways: Ways };
 
 export const KEYWORD_SEGMENTS = new Set(["", "crate", "self", "super", "Self"]);

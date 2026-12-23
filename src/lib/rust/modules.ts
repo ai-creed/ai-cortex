@@ -1,5 +1,5 @@
 import type { Crate } from "./cargo.js";
-import { coversAll } from "./cfg.js";
+import { coversAll, withFeatures } from "./cfg.js";
 import { type Decl, type FileDecls, isFunction } from "./declarations.js";
 import { readGenerated } from "./macro-calls.js";
 import {
@@ -177,23 +177,25 @@ export function resolvePath(
 		found = readPath(graph, scope, segments, ns);
 		graph.paths.set(key, found);
 	}
-	return found.kind === "unknown" && found.under
-		? readUnder(graph, scope, found.under)
+	return found.kind === "unknown" &&
+		found.under &&
+		holdsAt(graph, scope, found.under)
+		? found.under.found
 		: found;
 }
 
-/** A path that means something else than a crate where the `cfg` attributes around the code hold. */
-function readUnder(
+/** Whether the `cfg` attributes around the code decide what a path means there. */
+function holdsAt(
 	graph: ModuleGraph,
 	{ file, modPath, at }: Scope,
-	{ ways, found }: Under,
-): Resolution {
+	{ ways }: Under,
+): boolean {
 	const own = at === undefined ? [] : conditionsAt(graph.files.get(file)!, at);
-	return modulesAt(graph, file, modPath).every(({ conditions }) =>
-		ways.every((way) => coversAll(way, [...conditions, ...own])),
-	)
-		? found
-		: { kind: "unknown" };
+	return modulesAt(graph, file, modPath).every(({ conditions, crate }) => {
+		const all = [...conditions, ...own];
+		const held = [...withFeatures(all, crate.crate?.features)];
+		return ways.every((way) => coversAll(way, held));
+	});
 }
 
 function readPath(

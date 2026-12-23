@@ -2,7 +2,7 @@
 import type { Node } from "web-tree-sitter";
 import type { FileDecls } from "./declarations.js";
 import { lexRust } from "./lexer.js";
-import { isLogging, namesIn, plain } from "./macro-bindings.js";
+import { isLogging, plain } from "./macro-bindings.js";
 import {
 	addCall,
 	type Call,
@@ -10,17 +10,22 @@ import {
 	handOn,
 	isReading,
 	type Known,
+	MOST_STEPS,
 	type Matched,
 	mayOpen,
+	NO_WORDS,
 	namesBehind,
 	newOutcome,
 	type Outcome,
 	ownAmong,
+	REPEATS,
 	readStatements,
 	type Statements,
 	stronger,
 	Tokens,
 	UNNAMED,
+	type Words,
+	wordsAt,
 } from "./macro-statements.js";
 import {
 	addTo,
@@ -33,13 +38,16 @@ import {
 	textIn,
 } from "./module-graph.js";
 import { heldBy, isTooDeep } from "./source.js";
+import { words } from "./std-table.js";
 
 type Macros = Known & {
 	outcomes: ReadonlyMap<string, Outcome>;
 	files: ReadonlyMap<string, ReadonlySet<string>>; // those that define a macro, by its name
 };
 
-const NO_NAMES: ReadonlySet<string> = new Set();
+// What these match does not start with `::`.
+const WITHOUT_SEPARATOR = words("ident lifetime literal block vis");
+const NO_WORDS_END = words("( [ { , ; =>");
 
 /** What each metavariable of the matcher from `from` to `to` stands for. */
 function matchedIn(
@@ -58,6 +66,62 @@ function matchedIn(
 	return found;
 }
 
+/** Whether what stands at `at` in a matcher, or behind something there that can be empty, can match `::`. */
+function mayMatchSeparator(tokens: Tokens, at: number): boolean {
+	const places = new Set([at]);
+	// The set grows while it is read.
+	for (const place of places) {
+		if (places.size > MOST_STEPS || tokens.text(place) === "::") return true;
+		const hasOperator = REPEATS.has(tokens.text(place + 1));
+		const open = tokens.repetitionTo(place);
+		if (open !== undefined) {
+			places.add(hasOperator ? open + 1 : place + 1);
+			places.add(hasOperator ? place + 2 : place + 3);
+		} else if (tokens.text(place) !== "$") {
+			continue;
+		} else if (tokens.text(place + 1) === "(") {
+			const close = tokens.closers.get(place + 1);
+			if (close === undefined) return true;
+			places.add(place + 2);
+			places.add(close + (REPEATS.has(tokens.text(close + 1)) ? 2 : 3));
+		} else {
+			const kind = tokens.text(place + 3);
+			if (!WITHOUT_SEPARATOR.has(kind)) return true;
+			if (kind === "vis") places.add(place + 4);
+		}
+	}
+	return false;
+}
+
+/**
+ * Whether a metavariable of the matcher from `from` to `to` can take a name out of a path. What `$($t:tt)*` or `$e:expr`
+ * takes stays together.
+ */
+function maySplit(tokens: Tokens, from: number, to: number): boolean {
+	for (let i = from; i < to; i++) {
+		if (tokens.text(i) !== "$" || tokens.text(i + 2) !== ":") continue;
+		const kind = tokens.text(i + 3);
+		if (kind !== "ident" && kind !== "tt") continue;
+		const isRun =
+			tokens.repetitionTo(i + 4) === i - 1 &&
+			["*", "+"].includes(tokens.text(i + 5));
+		if (kind === "tt" && isRun) continue;
+		// A `tt` may be the `::` itself.
+		if (kind === "tt" && !isFirst(tokens, i)) return true;
+		if (tokens.text(i - 1) === "::" || mayMatchSeparator(tokens, i + 4))
+			return true;
+	}
+	return false;
+}
+
+/** Whether no word can stand right in front of what the matcher has at `i`. */
+function isFirst(tokens: Tokens, i: number): boolean {
+	if (tokens.text(i - 1) !== "(" || tokens.text(i - 2) !== "$")
+		return NO_WORDS_END.has(tokens.text(i - 1));
+	const close = tokens.closers.get(i - 1) ?? 0;
+	return NO_WORDS_END.has(tokens.text(close + 1)) && isFirst(tokens, i - 2);
+}
+
 /** What each rule does of the macro whose rules open at `open`. */
 function rulesAt(
 	tokens: Tokens,
@@ -70,6 +134,7 @@ function rulesAt(
 		effect: "any",
 		any: true,
 		given: true,
+		splits: true,
 		calls: [],
 	};
 	const end = tokens.closers.get(open);
@@ -83,7 +148,9 @@ function rulesAt(
 		if (to === undefined || tokens.text(matcher + 1) !== "=>") return [unread];
 		const matched = matchedIn(tokens, i, matcher);
 		const part = { tokens, from: from + 1, to, matched, isNested };
-		rules.push(readStatements({ ...part, isOpen: false }, known));
+		const rule = readStatements({ ...part, isOpen: false }, known);
+		rule.splits ||= isNested || maySplit(tokens, i, matcher);
+		rules.push(rule);
 		i = to;
 	}
 	return rules;
@@ -106,12 +173,16 @@ function* definitionsIn(
 	}
 }
 
+/** The macros of the repo that arguments name. */
+const macrosIn = ({ own }: Known, { names, inPaths }: Words): string[] =>
+	[...names, ...inPaths].filter((name) => own.has(name));
+
 /** Adds to each macro what those do that it calls, until nothing changes. */
 function follow(known: Known, texts: ReadonlyMap<string, Statements[]>) {
 	const outcomes = new Map<string, Outcome>();
 	const callers = new Map<string, { by: string; call: Call }[]>();
 	// The calls that are known, by the names in their arguments: nested ones share those.
-	const seen = new WeakMap<ReadonlySet<string>, Set<string>>();
+	const seen = new WeakMap<Words, Set<string>>();
 	const stale = new Set<string>(texts.keys());
 	const addCaller = (by: string, call: Call): void => {
 		const known = seen.get(call.words) ?? new Set();
@@ -125,7 +196,7 @@ function follow(known: Known, texts: ReadonlyMap<string, Statements[]>) {
 		const own = newOutcome();
 		for (const rule of rules) {
 			// A rule does to its own macro what a call with metavariables would do.
-			addCall(own, rule, { macro: name, words: NO_NAMES, holdsNames: true });
+			addCall(own, rule, { macro: name, words: NO_WORDS, holdsNames: true });
 			for (const call of rule.calls) addCaller(name, call);
 		}
 		outcomes.set(name, own);
@@ -137,8 +208,8 @@ function follow(known: Known, texts: ReadonlyMap<string, Statements[]>) {
 		for (const { by, call } of [...(callers.get(macro) ?? [])]) {
 			if (handOn(outcomes.get(by)!, from, call)) stale.add(by);
 			if (!from.runsGiven) continue;
-			for (const word of call.words)
-				if (known.own.has(word)) addCaller(by, { ...call, macro: word });
+			for (const macro of macrosIn(known, call.words))
+				addCaller(by, { ...call, macro });
 		}
 	}
 	return outcomes;
@@ -261,57 +332,79 @@ function definedBy(
 		if (isReading(path.at(-1)!) || isLogging(graph, path)) return null;
 	const given = textIn(file.source, tree);
 	const found = newOutcome();
-	const add = (macro: string, words: ReadonlySet<string>): void => {
+	const add = (macro: string, words: Words): void => {
 		const from = known.outcomes.get(macro)!;
 		addCall(found, from, { macro, words, holdsNames: false });
-		if (!from.runsGiven) return;
-		for (const word of words)
-			if (known.own.has(word))
-				addCall(found, known.outcomes.get(word)!, {
-					macro: word,
-					words,
-					holdsNames: false,
-				});
+		for (const word of from.runsGiven ? macrosIn(known, words) : [])
+			addCall(found, known.outcomes.get(word)!, {
+				macro: word,
+				words,
+				holdsNames: false,
+			});
 	};
-	for (const macro of own) add(macro, namesIn(given));
+	const tokens = new Tokens(own.length > 0 ? lexRust(given) : []);
+	const written = wordsAt(tokens, 0, tokens.list.length);
+	for (const macro of own) add(macro, written);
 	if (MAY_DEFINE.test(given)) {
 		const { calls, ...items } = readGiven(known, given, own.length > 0);
-		addCall(found, items, { macro: "", words: NO_NAMES, holdsNames: false });
+		addCall(found, items, { macro: "", words: NO_WORDS, holdsNames: false });
 		for (const { macro, words } of calls) add(macro, words);
 	}
-	return found;
+	if (found.splits) for (const name of found.inPaths) found.names.add(name);
+	return { ...found, inPaths: new Set() };
 }
 
-/** The block in which a macro call is a statement. */
-function blockOf(node: Node): Node | null {
+/** The block, module or file in which a macro call is a statement or an item. */
+function listAround(node: Node): Node | null {
 	const { parent } = node;
-	const around =
-		parent?.type === "expression_statement" ? parent.parent : parent;
-	return around?.type === "block" ? around : null;
+	return parent?.type === "expression_statement" ? parent.parent : parent;
+}
+
+/** The inline modules of a file down to the one with the items of `list`; null for the list of something else. */
+function modPathOf(list: Node, source: string): string[] | null {
+	const path: string[] = [];
+	let at: Node | null = list;
+	while (at && at.type !== "source_file") {
+		const owner: Node | null = at.parent;
+		const name = owner?.childForFieldName("name");
+		if (owner?.type !== "mod_item" || !name) return null;
+		path.unshift(plain(textIn(source, name)));
+		at = owner.parent;
+	}
+	return path;
 }
 
 const generated = new WeakMap<FileDecls, Map<number, Generated>>();
 
-/** Finds what the macros of the bodies may define in the blocks in which they are called. */
+/** Finds what the macros may define in the blocks and modules in which they are called. */
 export function readGenerated(graph: ModuleGraph): void {
 	for (const file of graph.files.values()) {
-		const blocks = new Map<number, Outcome>();
+		const lists = new Map<number, { node: Node; defined: Outcome }>();
 		const calls = file.tree.rootNode.descendantsOfType("macro_invocation");
 		for (const node of calls) {
 			const defined = node && definedBy(graph, file, node);
 			if (!defined) continue;
 			if (defined.names.size === 0 && !defined.any && !defined.imports)
 				continue;
-			const block = blockOf(node);
-			if (!block) continue;
-			const known = blocks.get(block.startIndex);
+			const list = listAround(node);
+			if (!list) continue;
+			const known = lists.get(list.id)?.defined;
 			if (known)
 				addCall(known, defined, {
 					macro: "",
-					words: NO_NAMES,
+					words: NO_WORDS,
 					holdsNames: false,
 				});
-			else blocks.set(block.startIndex, defined);
+			else lists.set(list.id, { node: list, defined });
+		}
+		const blocks = new Map<number, Generated>();
+		for (const { node, defined } of lists.values()) {
+			if (node.type === "block") blocks.set(node.startIndex, defined);
+			if (node.type !== "source_file" && node.type !== "declaration_list")
+				continue;
+			const modPath = modPathOf(node, file.source);
+			for (const module of modPath ? modulesAt(graph, file.file, modPath) : [])
+				module.generated = defined;
 		}
 		generated.set(file, blocks);
 	}

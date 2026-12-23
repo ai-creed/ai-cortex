@@ -25,53 +25,80 @@ export const stronger = (a: Effect, b: Effect): Effect =>
 export type Outcome = {
 	effect: Effect;
 	names: Set<string>; // of the items that it writes itself
+	inPaths: Set<string>; // names of items too if `splits`
 	any: boolean; // it may define an item of any name, such as through a glob
 	imports: boolean; // it may write a `use` line
 	impls: boolean; // it may write an `impl`
 	given: boolean; // it may define items under the names that its arguments write
 	runsGiven: boolean; // it calls a macro that its arguments name
+	splits: boolean; // it, or a macro that it calls, may take a path in its arguments apart
 };
 
 export const newOutcome = (): Outcome => ({
 	effect: "none",
 	names: new Set(),
+	inPaths: new Set(),
 	any: false,
 	imports: false,
 	impls: false,
 	given: false,
 	runsGiven: false,
+	splits: false,
 });
 
 // A macro that defines more names than that is taken to define any, or each would be handed on by every macro that calls
 // it, one after the other.
 const MOST_NAMES = 64;
 
-function addNames(into: Outcome, names: ReadonlySet<string>): void {
-	if (!into.any) for (const name of names) into.names.add(name);
+/** The names in the arguments of a macro. `inPaths`: those that stand in a path, such as `a` and `b` in `a::b`. */
+export type Words = Readonly<{
+	names: ReadonlySet<string>;
+	inPaths: ReadonlySet<string>;
+}>;
+
+export const NO_WORDS: Words = { names: new Set(), inPaths: new Set() };
+
+export function wordsAt(tokens: Tokens, from: number, to: number): Words {
+	const names = new Set<string>();
+	const inPaths = new Set<string>();
+	for (let i = from; i < to; i++) {
+		const name = tokens.name(i);
+		if (name === undefined) continue;
+		const isInPath = tokens.text(i - 1) === "::" || tokens.text(i + 1) === "::";
+		(isInPath ? inPaths : names).add(name);
+	}
+	return { names, inPaths };
 }
 
-/** The call of a macro of the repo. `words`: the names in its arguments, or in those of a call around it. */
+function addNames(into: Outcome, { names, inPaths }: Words): void {
+	if (into.any) return;
+	for (const name of names) into.names.add(name);
+	for (const name of inPaths) into.inPaths.add(name);
+}
+
+/** The call of a macro of the repo. `words`: those in its arguments, or in those of a call around it. */
 export type Call = {
 	macro: string;
-	words: ReadonlySet<string>;
+	words: Words;
 	holdsNames: boolean; // its arguments hold metavariables that may be names
 };
 
 /** Adds what a call of the macro that does `from` does to the macro that does `into`. Tells whether that changed it. */
 export function handOn(into: Outcome, from: Outcome, call: Call): boolean {
 	const isChanged = addCall(into, from, call);
-	into.any ||= into.names.size > MOST_NAMES;
+	into.any ||= into.names.size + into.inPaths.size > MOST_NAMES;
 	return isChanged;
 }
 
 /** Adds what a call of the macro that does `from` does. Tells whether that changed `into`. */
 export function addCall(into: Outcome, from: Outcome, call: Call): boolean {
-	const { names, ...flags } = into;
-	const { size } = names;
+	const { names, inPaths, ...flags } = into;
+	const size = names.size + inPaths.size;
 	into.any ||= from.any;
 	into.imports ||= from.imports;
 	into.impls ||= from.impls;
-	addNames(into, from.names);
+	into.splits ||= from.splits;
+	addNames(into, from);
 	if (from.given) addNames(into, call.words);
 	if (from.effect === "every") into.effect = "every";
 	if (call.holdsNames) {
@@ -80,7 +107,7 @@ export function addCall(into: Outcome, from: Outcome, call: Call): boolean {
 		into.runsGiven ||= from.runsGiven;
 	}
 	return (
-		names.size > size ||
+		names.size + inPaths.size > size ||
 		Object.entries(flags).some(([key, value]) => into[key as "any"] !== value)
 	);
 }
@@ -106,7 +133,7 @@ export function namesBehind({ aliases }: Known, name: string): Set<string> {
 }
 
 const OPENERS = words("( [ {");
-const REPEATS = words("* + ?");
+export const REPEATS = words("* + ?");
 
 // What these stand for is no name that something else can bind, and no `let`.
 const WITHOUT_NAMES = words(
@@ -125,7 +152,7 @@ const BEFORE_TYPE = words(": -> & ( , < + = dyn as");
 const BETWEEN = words("as in if else for where");
 
 // Far more than what stands between a word and the name behind it in real rules.
-const MOST_STEPS = 32;
+export const MOST_STEPS = 32;
 
 // Macros of std that bind nothing, beside those whose arguments are read as code.
 const READING_MACROS = words(
@@ -202,7 +229,7 @@ type Part = {
 class StatementReader {
 	readonly found: Statements = { ...newOutcome(), calls: [] };
 	private openUntil = 0; // up to here the brackets lie that a macro may take off
-	private words: ReadonlySet<string> = new Set();
+	private words = NO_WORDS;
 	private wordsUntil = 0; // the end of the arguments that hold `words`
 	private readonly held: Int32Array; // how many metavariables that may hold names stand before each token
 
@@ -272,6 +299,10 @@ class StatementReader {
 				else if (this.holdsName(i)) this.fragment(i);
 			} else if (tokens.isWord(i)) {
 				i = this.word(i);
+			} else if (text === "!" && OPENERS.has(tokens.text(i + 1))) {
+				// `$($part)::+!(...)`
+				if (tokens.repetitionTo(i - 3) !== undefined)
+					i = this.givenMacro(i - 2);
 			}
 		}
 		return this.found;
@@ -335,6 +366,8 @@ class StatementReader {
 			else if (text === "*") found.any = mayBeTrait = true;
 			else if (tokens.isVariable(i)) {
 				mayBeTrait = true;
+				// It brings the last name of the path that it stands for.
+				found.splits ||= this.matchedAt(i)?.kind !== "ident";
 				this.defineGiven(i++);
 			} else if (tokens.isWord(i) && text !== "as") {
 				last = text === "self" ? (heads.at(-1) ?? "") : plain(text);
@@ -399,7 +432,7 @@ class StatementReader {
 		if (BEFORE_EXPRESSION.has(part.tokens.text(at - 1))) return end;
 		this.enter(at + 4, end);
 		found.runsGiven = true;
-		for (const word of this.words) found.names.add(word);
+		addNames(found, this.words);
 		if (this.holdNames(at + 4, end)) {
 			this.bind("any");
 			this.defineGiven(at);
@@ -413,12 +446,7 @@ class StatementReader {
 		// A call in the arguments of another one shares its words, or nested calls would take each word once for each.
 		if (from < this.wordsUntil) return;
 		this.wordsUntil = to;
-		const found = new Set<string>();
-		for (let i = from; i < to; i++) {
-			const name = this.part.tokens.name(i);
-			if (name !== undefined) found.add(name);
-		}
-		this.words = found;
+		this.words = wordsAt(this.part.tokens, from, to);
 	}
 
 	/** Reads a metavariable that is no part of a `let` or an item of the macro itself. */
@@ -466,7 +494,12 @@ class StatementReader {
 	private canFollowKeyword(at: number): boolean {
 		const { tokens, to } = this.part;
 		const isBound = (i: number): boolean => ["=", ":"].includes(tokens.text(i));
-		if (tokens.isVariable(at)) return this.holdsName(at);
+		if (tokens.isVariable(at)) {
+			if (this.matchedAt(at)?.kind !== "path") return this.holdsName(at);
+			// `use` in front of a path brings its last name.
+			this.found.splits = true;
+			return [";", "as"].includes(tokens.text(at + 2));
+		}
 		if (tokens.isWord(at)) {
 			// `let _` names nothing.
 			if (BETWEEN.has(tokens.text(at)) || tokens.text(at) === "_") return false;
