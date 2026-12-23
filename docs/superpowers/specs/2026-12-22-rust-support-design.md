@@ -371,6 +371,10 @@ code, operators and `for` loops can call it where the index cannot see
 **`confidence`** is `full` only when `unprovedCallers.total` is 0 and both
 `callersViaTrait` and `externalTraits` are absent. Otherwise it is `partial`. A
 method reached only through its trait therefore never reports "0 affected, full".
+A target is also `partial` when the index does not hold it, when its uses are not
+recorded as calls (anything but a function, method or constructor), and when it is
+a trait's method that an `impl` with an unrecognised trait of that name may
+implement.
 
 The tool description must say that `tiers` is proved for Rust, that `callersViaTrait`
 means "may run this implementation", and that each unproved entry must be

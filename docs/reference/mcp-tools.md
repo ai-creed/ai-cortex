@@ -113,7 +113,7 @@ The first semantic call downloads the local embedding model. Use `suggest_files`
 
 ### `blast_radius`
 
-Use before modifying a function or class method. It returns affected callers by hop distance and export visibility.
+Use before modifying a function or class method. It returns affected callers by hop distance and export visibility. Only functions, methods and constructors are covered. The answer comes as JSON text, and as structured content that adds `cacheStatus`.
 
 For class methods, use `Class.method` format. The target is named by `qualifiedName` and `file`. If several definitions in one file share a name, the answer lists the callers of all of them.
 
@@ -145,7 +145,7 @@ For example, for `DiskStorage.save`, which implements `Storage.save` (ranges and
 }
 ```
 
-Here `flush` calls `DiskStorage.save`, `run` calls `save` on a `&dyn Storage`, and `sync_all` calls `save` on a value of a generic type without bounds.
+Here `flush` calls `DiskStorage.save`, `run` calls `save` on a `&dyn Storage`, and `sync_all` calls `save` on a value whose type comes from another crate.
 
 #### `unprovedCallers`
 
@@ -156,7 +156,7 @@ There is one entry for each call site. `total` counts all of them and equals `un
 | `unknown target` | a call of this name whose target could not be settled | all |
 | `passed by name` | the function is named without being called, as in `.map(parse)`, and may be called later | Rust |
 | `module scope` | a call outside every function and other item, so there is no caller to list | Rust |
-| `shared name` | a call of a name that several definitions share, where the source does not say which one is meant | Rust |
+| `shared name` | a call of a caller higher up, not of your function, under a name that several definitions of that caller share, where the source does not say which one is meant | Rust |
 
 Check each entry before relying on it: open the line and decide whether it can reach your function. If it can, treat it as a caller. The index does not follow an unproved caller to its own callers, so run `blast_radius` on it when that matters.
 
@@ -165,12 +165,18 @@ Check each entry before relying on it: open the line and decide whether it can r
 These are for Rust targets and are left out when empty.
 
 - `callersViaTrait` lists code that may run the target because it calls a trait's method, or because a function on the way up does. It has the same hop tiers as `tiers`, and `via` names the trait method. A caller that also reaches the target without a trait is only in `tiers`.
-- `implementations` is present when the target is a trait's method. It lists every method in the repo that implements it, so a change to the signature has to change them too.
-- `externalTraits` is present when the target implements a method of a trait that is not found in the repo, such as `Display`, `Add` or `Iterator`. Code outside the repo, operators and `for` loops can call it where the index cannot see.
+- `implementations` is present when the target is a trait's method. It lists the methods in the repo that the index knows to implement it, so a change to the signature has to change them too. Never listed: an `impl` inside a function body, and one that a macro writes. An `impl` whose trait the index did not recognize, such as one of a name that a glob brings, is not listed either; the answer is then `partial`.
+- `externalTraits` is present when the target implements a method of a trait that is not found in the repo, such as `Display`, `Add` or `Iterator`. Calls through such a trait are listed nowhere, those in the repo included: `.into()` and `?` (`From`), `.to_string()` and `println!` (`Display`), `==` (`PartialEq`), `for` (`Iterator`), and calls on a generic bound or a `dyn` value of the trait.
 
 #### `confidence`
 
-`full` means that there is no unproved caller, no caller via a trait and no external trait. Anything else is `partial`. A Rust target that the index does not hold is `partial` too, so empty lists with `partial` can mean that the target may not be indexed: a wrong `file`, a method named without its type, or Rust left out because the repo is above the size limits. `full` is not a proof: see [Limitations](./limitations.md#blast-radius) for what is never listed.
+`full` means that there is no unproved caller, no caller via a trait and no external trait. Anything else is `partial`. A Rust target is also `partial` in these cases:
+
+- The index does not hold it. Empty lists with `partial` can mean that the target may not be indexed: a wrong `file`, a method named without its type, or Rust left out because the repo is above the size limits.
+- Its uses are not recorded as calls: a macro, constant, static, enum, trait, type, field, module, unit struct or unit variant.
+- It is a trait's method, and an `impl` the index did not recognize has a trait of that name with a method of that name.
+
+In the other languages a call at module scope is not reported, so a mistyped name gives empty lists and `full`. `full` is not a proof: see [Limitations](./limitations.md#blast-radius) for what is never listed.
 
 ## Session Continuity
 

@@ -171,11 +171,11 @@ console.log(result.unprovedCallers?.entries);
 
 ```ts
 type BlastExtra = Pick<RepoCache, "symbols" | "refs" | "imports" | "traitImpls" | "moduleCalls"> & {
-	worktreePath?: string; // needed for the `text` of unproved entries
+	worktreePath?: string; // needed for the `text` of unproved entries, and for `full` on a Rust constructor
 };
 ```
 
-Without it the result has no `unprovedCallers`, `implementations` or `externalTraits`, and no `callersViaTrait`. For a Rust target, the calls that are not proved and would have been listed via a trait are then counted in `unresolvedEdges`.
+Without it the result has no `unprovedCallers`, `implementations` or `externalTraits`, and no `callersViaTrait`. For a Rust target, the calls that are not proved and would have been listed via a trait are then counted in `unresolvedEdges`. Its `confidence` also rests on the calls alone: a Rust target that implements a trait from outside the repo, or one that does not exist, can give no callers and `full`. Pass the cache.
 
 Target format:
 
@@ -250,6 +250,10 @@ type RepoCache = {
 	imports: ImportEdge[];
 	calls: CallEdge[];
 	functions: FunctionNode[];
+	symbols: SymbolNode[];
+	refs: RefEdge[];
+	traitImpls?: TraitImplRow[]; // Rust only
+	moduleCalls?: ModuleCall[]; // Rust only
 };
 ```
 

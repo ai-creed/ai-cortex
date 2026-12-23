@@ -17,11 +17,12 @@ This release adds Rust. Before it, a `.rs` file was only a path: no functions, n
 - **Rust sections of `blast_radius`.** `callersViaTrait` lists code that calls a trait's method and so may run the target, `implementations` lists the methods behind a trait's method, and `externalTraits` names traits from outside the repo, such as `Display`, whose callers the index cannot see. Mixing any of these into the proved callers would make that list untrustworthy.
 
 ### Changed
-- **The cache is rebuilt once after the upgrade.** The index contract moves to 3.3, so a 3.2 store is rebuilt on first use. The contract only gains: three nullable columns on `calls` and the tables `trait_impls` and `module_calls`, which hold rows for Rust only.
-- **A `.rs` target no longer answers `full` by default.** Until now any `.rs` target answered with no callers and `full`. `full` now requires that there is no unproved caller, no caller via a trait and no external trait, and that the index holds the target. A target that is not indexed, such as one in a repo above the size limits, answers `partial`, because empty lists say nothing about it. For other languages `confidence` and `unresolvedEdges` are as before.
+- **The cache is rebuilt once after the upgrade.** The index contract moves to 3.3, so a 3.2 store is rebuilt on first use. The contract only gains: three nullable columns on `calls`, the tables `trait_impls` and `module_calls`, and the `refs` kind `value` for a function that is named without being called. All of them hold rows for Rust only.
+- **A `.rs` target no longer answers `full` by default.** Until now any `.rs` target answered with no callers and `full`. `full` now requires that there is no unproved caller, no caller via a trait and no external trait, and that the index holds the target as a function, method or constructor. A target that is not indexed, such as one in a repo above the size limits, answers `partial`, because empty lists say nothing about it. For other languages `confidence` and `unresolvedEdges` are as before.
 - **`queryBlastRadius` takes an optional fifth argument.** Passing the cache adds `unprovedCallers` and the Rust sections. Without it, results for other languages are as before.
 
 ### Fixed
+- **`blast_radius` gives its whole answer as structured content.** The structured content held only `cacheStatus`, and a client that shows structured content in place of the text, such as Claude Code, showed an agent no callers at all. It now holds the answer and `cacheStatus`.
 - **A change that is undone is now noticed.** A file edited and indexed, then changed back with an editor, `git checkout` or `git stash`, kept its old rows while the tree was dirty or after it became clean. The next refresh now compares every file when the last index was made from a dirty tree, and records that state for a full index too.
 - **A file that is not valid UTF-8 has one hash.** A full index hashed its decoded text while a refresh hashed its bytes. Both now hash the bytes.
 
@@ -34,6 +35,7 @@ This release adds Rust. Before it, a `.rs` file was only a path: no functions, n
 - **Large Rust repos get no Rust analysis.** Above 15,000,000 bytes or 4,000,000 tokens of `.rs` files, only the other languages are indexed.
 - **Macros hide code.** Code that a macro generates is not seen, and a call that a macro builds from a bare name, as in `make!(a, save)`, appears in no list.
 - **Some names may be missed.** A call through a name that another file renames, or that a `use` inside a macro brings in, may be in no list.
+- **Outside traits.** Calls through a trait from outside the repo, such as `.into()`, `?` or `==`, are listed nowhere, those in the repo included.
 - **Module scope.** In Rust, a call outside every function to a caller above the target, and a place that passes such a caller by name, are not listed. In other languages, calls at module scope are still not reported.
 - **Method calls can stay unproved.** External crates are not read, so near an import from a dependency that ai-cortex has no table for, a method call is often unproved.
 
