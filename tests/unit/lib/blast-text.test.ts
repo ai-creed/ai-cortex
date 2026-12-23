@@ -98,8 +98,18 @@ describe("calledName", () => {
 		).toBeUndefined();
 	});
 
-	it("falls back to the name inside the fewest brackets", () =>
-		expect(
-			found("a.ts", 'x["save"].save.call(\nsave(1))', ["save", "save"], "save"),
-		).toBe(1));
+	it("takes the one ref of the name where no arguments are found", () =>
+		expect(found("a.ts", 'x.save.call(\n"(")', ["save"], "save")).toBe(1));
+
+	it.each([
+		["a C++ raw string", "a.cpp", 'x.save(R"(")",\nx.save(1))'],
+		["a nested template", "a.ts", "x.save(`${`)`}`,\nx.save(1))"],
+		["a regex", "a.ts", "x.save(/\\)\\)/,\nx.save(1))"],
+		["a nested f-string", "a.py", "x.save(f'{x[')']}',\nx.save(1))"],
+		["generic arguments", "a.rs", "x.save::<{ 1 > 2 }>(\nx.save(1))"],
+	])(
+		"takes no name where several are inside and %s hides the arguments",
+		(_, file, source) =>
+			expect(found(file, source, ["save", "save"], "save")).toBeUndefined(),
+	);
 });

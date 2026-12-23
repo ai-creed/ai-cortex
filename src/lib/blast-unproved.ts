@@ -7,7 +7,7 @@ import {
 	callSiteText,
 	reader,
 } from "./blast-text.js";
-import { grouped, isRust, rowRange, splitKey } from "./blast-tiers.js";
+import { grouped, isRust, rowRange, splitKey } from "./blast-common.js";
 import type { LinkedCall } from "./blast-walk.js";
 import type { CallEdge, Range } from "./models.js";
 

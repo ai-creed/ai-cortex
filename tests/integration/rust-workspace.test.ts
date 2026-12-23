@@ -1306,6 +1306,94 @@ describe("blast_radius says what it cannot see", () => {
 			});
 	});
 
+	/** Both versions' answers about a crate of this one file. */
+	async function crate(name: string, source: string) {
+		const repo = initRepo(path.join(root, name), {
+			"Cargo.toml":
+				'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+			"src/lib.rs": source,
+		});
+		const built = await indexRepo(repo);
+		const db = getCacheDbFilePath(built.repoKey, built.worktreeKey);
+		return (qualifiedName: string) => [
+			blast("src/lib.rs", qualifiedName, db),
+			inMemory("src/lib.rs", qualifiedName, built),
+		];
+	}
+
+	it("is partial for a trait method that an unrecognised impl may implement", async () => {
+		const answers = await crate(
+			"unknown",
+			[
+				"pub mod store { pub trait Storage { fn save(&self); } pub fn run(s: &dyn Storage) { s.save() } }",
+				"use store::*;",
+				"macro_rules! imp { ($t:ident) => { pub struct $t; impl Storage for $t { fn save(&self) {} } } }",
+				"imp!(Mem);",
+				"pub struct Disk; impl Storage for Disk { fn save(&self) {} }",
+				"",
+			].join("\n"),
+		);
+		for (const r of answers("store.Storage.save"))
+			expect([r.implementations, r.confidence]).toEqual([undefined, "partial"]);
+	});
+
+	it("stays full beside outside traits of another name or method", async () => {
+		const answers = await crate(
+			"other",
+			[
+				"pub trait Storage { fn save(&self); }",
+				"pub struct Disk; impl Storage for Disk { fn save(&self) {} }",
+				"impl std::fmt::Display for Disk { fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } }",
+				"impl other::Storage for Disk { fn load(&self) {} }",
+				"",
+			].join("\n"),
+		);
+		for (const r of answers("Storage.save"))
+			expect([r.implementations, r.confidence]).toEqual([
+				[{ qualifiedName: "Disk.save", file: "src/lib.rs" }],
+				"full",
+			]);
+	});
+
+	it("is full only for kinds whose uses are recorded", async () => {
+		const answers = await crate(
+			"kinds2",
+			[
+				"macro_rules! check { () => {} }",
+				"pub const LIMIT: usize = 3;",
+				"pub static NAME: usize = 3;",
+				"pub enum E { Unit, Tuple(u8), Unused(u8) }",
+				"pub trait T {}",
+				"pub struct Unit;",
+				"pub struct Pair(u8);",
+				"pub struct Braced { pub x: u8 }",
+				"pub struct Generic<T>(pub T) where T: Copy;",
+				"pub struct Empty<T> where T: Copy;",
+				"pub fn lone() {}",
+				"pub fn f() { check!(); let _ = (LIMIT, NAME, E::Unit, E::Tuple(1), Unit, Pair(1), Braced { x: 1 }); }",
+				"",
+			].join("\n"),
+		);
+		for (const [name, confidence] of [
+			["check", "partial"],
+			["LIMIT", "partial"],
+			["NAME", "partial"],
+			["E", "partial"],
+			["E.Unit", "partial"],
+			["E.Unused", "full"],
+			["T", "partial"],
+			["Unit", "partial"],
+			["lone", "full"],
+			["E.Tuple", "full"],
+			["Pair", "full"],
+			["Braced", "full"],
+			["Generic", "full"],
+			["Empty", "partial"],
+		])
+			for (const r of answers(name))
+				expect([name, r.confidence]).toEqual([name, confidence]);
+	});
+
 	it("leaves other languages as they were", () => {
 		for (const r of [
 			blast("web/loose.ts", "nope"),

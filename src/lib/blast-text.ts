@@ -1,7 +1,7 @@
 // The line of an unproved call site that shows the called name.
 import fs from "node:fs";
 import path from "node:path";
-import { isRust } from "./blast-tiers.js";
+import { isRust } from "./blast-common.js";
 import type { Range } from "./models.js";
 import { lexRust } from "./rust/lexer.js";
 
@@ -10,8 +10,9 @@ export type NameRow = { name: string; range: Range };
 const MOST_TEXT = 160;
 const NAME_GOES_ON = /^[\p{ID_Continue}$]/u;
 
+// `=>` is one token, so that its `>` closes no generic arguments.
 const C_LIKE =
-	/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|[()<>]|[^\s()<>"'`/]+|\//gu;
+	/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|=>|[()<>=]|[^\s()<>="'`/]+|\//gu;
 const PYTHON =
 	/#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[()<>]|[^\s()<>"'#]+/gu;
 
@@ -90,7 +91,7 @@ const COMMENTS = /\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*/gu;
 
 /**
  * The name that a call calls: the one whose arguments close the call. Where no argument list can be told apart, it is
- * the first one of the stored name for a struct literal, and else the last one that is inside the fewest brackets.
+ * the first one of the stored name for a struct literal, and else the only one.
  */
 export function calledName(
 	file: string,
@@ -122,17 +123,8 @@ export function calledName(
 			return before.ref;
 	}
 	const named = inside.filter(({ ref }) => ref.name === name);
-	if (code.endsWith("}")) return named[0]?.ref;
-	let next = 0;
-	let depth = 0;
-	let best: { ref: NameRow; depth: number } | undefined;
-	for (const { ref, start } of named) {
-		for (; next < tokens.length && tokens[next].start < start; next++)
-			if (tokens[next].text === "(") depth++;
-			else if (tokens[next].text === ")") depth--;
-		if (!best || depth <= best.depth) best = { ref, depth };
-	}
-	return best?.ref;
+	// Of several, nothing says which one the call is, and no line is better than the line of another call.
+	return code.endsWith("}") || named.length === 1 ? named[0]?.ref : undefined;
 }
 
 /** Reads files of the worktree only, each once. */

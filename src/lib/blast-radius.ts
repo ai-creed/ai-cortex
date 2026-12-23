@@ -7,7 +7,7 @@ import {
 	rowRange,
 	splitKey,
 	tiersOf,
-} from "./blast-tiers.js";
+} from "./blast-common.js";
 import {
 	type Unproved,
 	dbUnproved,
@@ -56,7 +56,7 @@ const confidenceOf = (
 	unresolvedEdges === 0 &&
 	!rust?.callersViaTrait &&
 	!rust?.sections.externalTraits &&
-	(rust?.isIndexed ?? true)
+	(rust?.canBeFull ?? true)
 		? "full"
 		: "partial";
 
@@ -303,7 +303,7 @@ export function queryBlastRadiusDb(
 			.get() as { value: string } | undefined;
 
 		const rust = isRust(target.file)
-			? rustFromDb(db, targetKey, maxHops)
+			? rustFromDb(db, targetKey, maxHops, worktree?.value)
 			: undefined;
 
 		const { tiers, totalAffected } =
