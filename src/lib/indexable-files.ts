@@ -29,10 +29,12 @@ async function walkFs(dir: string, root: string): Promise<string[]> {
 
 export async function listIndexableFiles(repoPath: string): Promise<string[]> {
 	try {
-		const listed = await readGit(
-			repoPath,
-			"ls-files --cached --others --exclude-standard",
-		);
+		const listed = await readGit(repoPath, [
+			"ls-files",
+			"--cached",
+			"--others",
+			"--exclude-standard",
+		]);
 		const candidates = listed
 			.split("\n")
 			.map((line) => line.trim())

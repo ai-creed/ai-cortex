@@ -1,19 +1,24 @@
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 /**
  * The output of a git command that reads the repo at `worktreePath`. `git status` and `git diff` also rewrite
  * `.git/index` when the time of a file has changed, `git diff` even without optional locks, and an indexed repo is
- * never written to.
+ * never written to. There is no shell in between, which would run a `$(...)` in the name of a folder.
  */
 export async function readGit(
 	worktreePath: string,
-	args: string,
+	args: readonly string[],
 ): Promise<string> {
-	const { stdout } = await execAsync(
-		`git --no-optional-locks -c diff.autoRefreshIndex=false -C ${JSON.stringify(worktreePath)} ${args}`,
-	);
+	const { stdout } = await execFileAsync("git", [
+		"--no-optional-locks",
+		"-c",
+		"diff.autoRefreshIndex=false",
+		"-C",
+		worktreePath,
+		...args,
+	]);
 	return stdout;
 }

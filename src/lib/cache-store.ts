@@ -88,11 +88,15 @@ export function deriveCacheMeta(cache: RepoCache): CacheMetaSidecar {
 export async function buildRepoFingerprint(
 	worktreePath: string,
 ): Promise<string> {
-	return (await readGit(worktreePath, "rev-parse HEAD")).trimEnd();
+	return (await readGit(worktreePath, ["rev-parse", "HEAD"])).trimEnd();
 }
 
 export async function isWorktreeDirty(worktreePath: string): Promise<boolean> {
-	const status = await readGit(worktreePath, "status --porcelain -unormal");
+	const status = await readGit(worktreePath, [
+		"status",
+		"--porcelain",
+		"-unormal",
+	]);
 	return status.length > 0;
 }
 

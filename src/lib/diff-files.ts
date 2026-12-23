@@ -63,7 +63,7 @@ async function gitDiffNames(
 	worktreePath: string,
 	args: string[],
 ): Promise<string[]> {
-	const names = await readGit(worktreePath, args.join(" "));
+	const names = await readGit(worktreePath, args);
 	return names
 		.split("\n")
 		.map((l) => l.trim())

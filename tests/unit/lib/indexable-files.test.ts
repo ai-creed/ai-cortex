@@ -3,18 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:child_process", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:child_process")>();
-	return { ...actual, exec: vi.fn() };
+	return { ...actual, execFile: vi.fn() };
 });
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
 	return { default: actual, ...actual };
 });
 
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import { listIndexableFiles } from "../../../src/lib/indexable-files.js";
 
-const mockExec = vi.mocked(exec);
+const mockExec = vi.mocked(execFile);
 
 function mockGitSuccess(stdout: string): void {
 	mockExec.mockImplementation((...args: any[]) => {
