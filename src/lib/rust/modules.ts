@@ -1,6 +1,7 @@
 import type { Crate } from "./cargo.js";
 import { coversAll } from "./cfg.js";
 import { type Decl, type FileDecls, isFunction } from "./declarations.js";
+import { readGenerated } from "./macro-calls.js";
 import {
 	KEYWORD_SEGMENTS,
 	type ModuleGraph,
@@ -45,6 +46,7 @@ export function buildModules(
 	files: ReadonlyMap<string, FileDecls>,
 ): ModuleGraph {
 	const graph = buildTree(crates, files);
+	readGenerated(graph);
 	resolveImports(graph);
 	graph.frozen = true;
 	return graph;
@@ -74,7 +76,9 @@ export const mayName = (
 	path: readonly string[],
 ): Decl[] =>
 	modulesAt(graph, file, modPath).flatMap((module) => {
-		const blocks = localBlocks(graph, module, locals);
+		const blocks = localBlocks(graph, module, locals).map((block) =>
+			block.generated ? { ...block, generated: null } : block,
+		);
 		const name = path.at(-1)!;
 		if (path.length === 1) return declsNamed(graph, module, blocks, name);
 		return resolveSegments(

@@ -534,7 +534,8 @@ type Region = {
 	end: number;
 	parent: Region | null;
 	scope: Scope;
-	self: string[] | null; // the names of what `Self` stands for
+	// The names of what `Self` stands for, and the blocks around the place that names it.
+	self: { path: string[]; locals: Scope["locals"] } | null;
 	generics: ReadonlySet<string>; // the generic parameters of the item that starts here
 };
 
@@ -607,7 +608,8 @@ function regionsOf(file: FileDecls): Region[] {
 			if (!block) continue;
 			locals = [block, ...locals];
 		} else if (node.type === "impl_item" || node.type === "trait_item") {
-			self = selfPath(file.source, node);
+			const path = selfPath(file.source, node);
+			self = path && { path, locals };
 		}
 		const generics = GENERIC_ITEMS.has(node.type)
 			? parametersOf(file.source, node)
@@ -696,7 +698,9 @@ export function resolveAt(
 	ns: "type" | "value",
 ): Resolution {
 	const { scope, self } = regionAt(file, offset);
-	const path =
-		segments[0] === "Self" && self ? [...self, ...segments.slice(1)] : segments;
-	return resolvePath(graph, { ...scope, at: offset }, path, ns);
+	const here = { ...scope, at: offset };
+	if (segments[0] !== "Self" || !self)
+		return resolvePath(graph, here, segments, ns);
+	const path = [...self.path, ...segments.slice(1)];
+	return resolvePath(graph, { ...here, locals: self.locals }, path, ns);
 }

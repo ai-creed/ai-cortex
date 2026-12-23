@@ -1,7 +1,7 @@
-import { attributesOf } from "../declarations.js";
-import { isIdentifier, KEYWORDS, lexRust } from "../lexer.js";
-import type { ModuleGraph } from "../module-graph.js";
-import { words } from "../std-table.js";
+import { attributesOf } from "./declarations.js";
+import { isIdentifier, KEYWORDS, lexRust } from "./lexer.js";
+import type { ModuleGraph } from "./module-graph.js";
+import { words } from "./std-table.js";
 
 const LITERAL = '"'; // stands for a string or a character, which the lexer leaves out
 const LIFETIME = "'";

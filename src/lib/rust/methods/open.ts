@@ -1,6 +1,8 @@
 import type { Node } from "web-tree-sitter";
 import { attributesOf, type Decl, type FileDecls } from "../declarations.js";
 import { isIdentifier, lexRust } from "../lexer.js";
+import { mayImplement } from "../macro-calls.js";
+import type { ModuleGraph } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
@@ -78,7 +80,11 @@ function unparsed(node: Node): Node[] {
 }
 
 /** The names that macros and unparsed regions of a file are given. */
-function namesGiven(file: FileDecls, ownMacros: ReadonlySet<string>): string[] {
+function namesGiven(
+	graph: ModuleGraph,
+	file: FileDecls,
+	ownMacros: ReadonlySet<string>,
+): string[] {
 	const found: string[] = [];
 	for (const node of unparsed(file.tree.rootNode)) {
 		const names = namesIn(textIn(file.source, node));
@@ -95,7 +101,12 @@ function namesGiven(file: FileDecls, ownMacros: ReadonlySet<string>): string[] {
 			continue;
 		}
 		// An `impl` in a body holds everywhere, and nothing else tells of one that is too deep.
-		if (!isTooDeep(node) && isInFunction(node)) continue;
+		if (
+			!isTooDeep(node) &&
+			!mayImplement(graph, file, node) &&
+			isInFunction(node)
+		)
+			continue;
 		const called = node.childForFieldName("macro");
 		const name = called ? namesIn(textIn(file.source, called)).at(-1) : "";
 		if (name && PLAIN_MACROS.has(name) && !ownMacros.has(name)) continue;
@@ -116,7 +127,7 @@ function read(index: MethodIndex): Openness {
 		),
 	);
 	for (const file of files) {
-		for (const name of namesGiven(file, ownMacros)) names.add(name);
+		for (const name of namesGiven(graph, file, ownMacros)) names.add(name);
 		for (const decl of file.decls)
 			if (
 				(decl.kind === "struct" || decl.kind === "enum") &&

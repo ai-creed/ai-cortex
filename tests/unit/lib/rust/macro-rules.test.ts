@@ -1,0 +1,253 @@
+import { describe, expect, it } from "vitest";
+import { analyze, targets } from "../../../helpers/rust-analyze.js";
+
+const ITEMS = `
+pub struct A;
+impl A { pub fn new() -> A { A } pub fn hit(&self) {} }
+pub struct B;
+impl B { pub fn new() -> B { B } pub fn hit(&self) {} }
+pub const K: A = A;
+pub fn helper() {}
+pub fn other() {}
+pub mod util { pub fn go() {} }
+pub mod more { pub fn helper() {} pub trait Zap { fn zap(self); } }
+pub struct Z;
+impl Z { pub fn zap(&self) {} }
+impl more::Zap for Z { fn zap(self) {} }
+`;
+
+/** The outcomes of the calls to `name` in `fn t() { body }`, beside `ITEMS` and `macros`. */
+async function probe(
+	macros: string,
+	body: string,
+	name: string,
+): Promise<string[]> {
+	const a = await analyze({
+		"src/lib.rs": `${macros}\n${ITEMS}\npub fn t(z: Z) { ${body} }`,
+	});
+	return targets(a, "src/lib.rs::t", name);
+}
+
+const at = (key: string): string => `src/lib.rs::${key}`;
+
+const DEFINES = `
+macro_rules! func { ($n:ident) => { fn $n() {} } }
+macro_rules! constant { ($n:ident) => { const $n: B = B; } }
+macro_rules! fixed { ($n:ident) => { static $n: B = B; } }
+macro_rules! module { ($n:ident) => { mod $n { pub fn go() {} } } }
+macro_rules! unit { ($n:ident) => { struct $n; impl $n { fn new() -> B { B } } } }
+macro_rules! alias { ($n:ident) => { type $n = B; } }
+macro_rules! import { ($n:ident) => { use crate::B as $n; } }
+macro_rules! items { ($($i:item)*) => { $($i)* } }
+macro_rules! tokens { ($($t:tt)*) => { $($t)* } }
+macro_rules! word { ($k:tt, $n:ident) => { $k $n() {} } }
+macro_rules! bind { ($k:tt, $n:ident) => { $k $n = B; } }
+macro_rules! takes { ($n:ident, $m:ident) => { $m!($n); } }
+macro_rules! inner { ({ $($t:tt)* }) => { $($t)* } }
+`;
+
+describe("an item that a macro defines under a name of its arguments", () => {
+	it.each([
+		["a constant", "constant!(K); K.hit();", "hit"],
+		["a static", "fixed!(K); K.hit();", "hit"],
+		["a module", "module!(util); util::go();", "go"],
+		["a struct", "unit!(A); A::new();", "new"],
+		["an alias of a type", "alias!(A); A::new();", "new"],
+		["a use line", "import!(A); A::new();", "new"],
+		["an item that it is given", "items! { struct A; } A::new();", "new"],
+		["a function in tokens", "tokens! { fn helper() {} } helper();", "helper"],
+		["a type in tokens", "tokens! { type A = B; } A::new();", "new"],
+		["a function behind a word", "word!(fn, helper); helper();", "helper"],
+		["another macro", "takes!(helper, func); helper();", "helper"],
+		["a macro in tokens", "tokens! { func!(helper); } helper();", "helper"],
+		["brackets", "inner!({ fn helper() {} }); helper();", "helper"],
+		["a call before it", "helper(); func!(helper);", "helper"],
+		["a path before it", "util::go(); module!(util);", "go"],
+		["a type before it", "A::new(); alias!(A);", "new"],
+		["a block inside", "func!(helper); { helper(); }", "helper"],
+		["a closure inside", "func!(helper); let f = || helper();", "helper"],
+		["a function inside", "func!(A); fn g() { A::new(); }", "new"],
+	])("leaves a call unproved for %s", async (_n, body, name) => {
+		expect(await probe(DEFINES, body, name)).toEqual([`::${name}`]);
+	});
+
+	it.each([
+		["another name", "func!(free); helper();", "helper", "helper"],
+		["the block behind it", "{ func!(helper); } helper();", "helper", "helper"],
+		["a variable", "let a = A; func!(a); a.hit();", "hit", "A.hit"],
+		["an expression", "let _x = func!(helper); helper();", "helper", "helper"],
+	])("keeps the link beside %s", async (_n, body, name, want) => {
+		expect(await probe(DEFINES, body, name)).toEqual([at(want)]);
+	});
+
+	it("binds a variable through a word that may be let", async () => {
+		const body = "let x = A; bind!(let, x); x.hit();";
+		expect(await probe(DEFINES, body, "hit")).toEqual(["::hit"]);
+	});
+});
+
+describe("an item that a macro defines under a name of its own", () => {
+	it.each([
+		["a function", "() => { fn helper() {} }", "helper"],
+		["a constant", "() => { const K: B = B; }", "hit"],
+		["a struct", "() => { struct A; }", "new"],
+		["an enum", "() => { enum A {} }", "new"],
+		["a union", "() => { union A { a: u8 } }", "new"],
+		["a trait", "() => { trait A {} }", "new"],
+		["an alias", "() => { type A = B; }", "new"],
+		["a module", "() => { mod util { pub fn go() {} } }", "go"],
+		["a use line", "() => { use crate::more::helper; }", "helper"],
+		["a renaming use line", "() => { use crate::other as helper; }", "helper"],
+		["a list", "() => { use crate::{more::{helper, Zap}, A as X}; }", "helper"],
+		["a glob", "() => { use crate::more::*; }", "helper"],
+		["a list of self", "() => { use crate::more::{self as util}; }", "go"],
+		["a crate", "() => { extern crate alloc as util; }", "go"],
+		["a list that repeats", "($($x:tt)*) => { $(fn helper() {})* }", "helper"],
+		["its second rule", "(1) => {}; () => { fn helper() {} }", "helper"],
+		["a modifier", "() => { pub const unsafe fn helper() {} }", "helper"],
+		["another macro", "() => { func!(helper); }", "helper"],
+		["one that is handed on", "() => { call!(plain); }", "helper"],
+		["a word that is given", "($k:ident) => { $k helper() {} }", "helper"],
+		[
+			"a word in front of a list",
+			"($k:ident) => { $k crate::more::{Zap, helper}; }",
+			"helper",
+		],
+		["a name that is put together", "() => { fn [<hel per>]() {} }", "helper"],
+	])("leaves a call unproved for %s", async (_n, rules, name) => {
+		const macros = `
+macro_rules! own { ${rules} }
+macro_rules! func { ($n:ident) => { fn $n() {} } }
+macro_rules! plain { () => { fn helper() {} } }
+macro_rules! call { ($m:ident) => { $m!(); } }`;
+		const call = { hit: "K.hit()", new: "A::new()", go: "util::go()" }[name];
+		const body = `own!(); ${call ?? "helper()"};`;
+		expect(await probe(macros, body, name)).toEqual([`::${name}`]);
+	});
+
+	it.each([
+		["an alias", "use own as mine;", "mine!();"],
+		["a path", "", "crate::own!();"],
+		["a macro of a macro", "macro_rules! mk { () => { own!(); } }", "mk!();"],
+		[
+			"a macro that another one writes",
+			"macro_rules! mk { () => { macro_rules! made { () => { fn helper() {} } } } }",
+			"mk!(); made!();",
+		],
+		[
+			"a macro that is named by another one",
+			"macro_rules! mk { ($m:ident) => { macro_rules! $m { () => { fn helper() {} } } } }",
+			"mk!(made); made!();",
+		],
+		[
+			"a name that goes through a macro that is written",
+			"macro_rules! mk { ($n:ident) => { macro_rules! made { () => { fn $n() {} } } } }",
+			"mk!(helper); made!();",
+		],
+	])("reaches it through %s", async (_n, items, call) => {
+		const macros = `macro_rules! own { () => { fn helper() {} } }\n${items}`;
+		expect(await probe(macros, `${call} helper();`, "helper")).toEqual([
+			"::helper",
+		]);
+	});
+
+	it.each([
+		["a block", "() => {{ fn helper() {} helper() }}"],
+		["a function body", "() => { fn free() { fn helper() {} } }"],
+		["a method", "() => { impl B { fn helper() {} } }"],
+		["a use line of another name", "() => { use crate::more::helper as x; }"],
+		["a variant", "() => { enum E { helper } }"],
+		["a function pointer", "() => { let _x: fn(helper: u8); }"],
+		["let _", "($($k:tt)?) => { $($k)? _ = helper; }"],
+	])("keeps the link beside %s", async (_n, rules) => {
+		const macros = `macro_rules! own { ${rules} }`;
+		expect(await probe(macros, "own!(); helper();", "helper")).toEqual([
+			at("helper"),
+		]);
+	});
+
+	it("does not rule out a trait that a macro may import", async () => {
+		const macros = "macro_rules! own { () => { use crate::more::Zap; } }";
+		expect(await probe(macros, "z.zap();", "zap")).toEqual([at("Z.zap#1")]);
+		const rows = await probe(macros, "own!(); z.zap();", "zap");
+		expect(rows).toEqual(["::zap"]);
+	});
+
+	it("knows that a function of std is no trait", async () => {
+		const macros = "macro_rules! own { () => { use std::mem::size_of; } }";
+		const rows = await probe(macros, "own!(); z.zap();", "zap");
+		expect(rows).toEqual([at("Z.zap#1")]);
+	});
+});
+
+describe("an impl that a macro of a body writes", () => {
+	const GO = `
+pub trait Go { fn hit(self); }
+macro_rules! implement { ($g:ident $t:ident) => { impl $g for $t { fn hit(self) {} } } }
+macro_rules! tokens { ($($t:tt)*) => { $($t)* } }
+macro_rules! shown { ($t:ident) => { let _x: Option<$t> = None; } }`;
+
+	it.each([
+		["the type it is given", "implement!(Go A);", "::hit"],
+		["another macro", "tokens! { implement!(Go A); }", "::hit"],
+		["its arguments", "tokens! { impl Go for A { fn hit(self) {} } }", "::hit"],
+		["another crate", "dep::m! { impl Go for A { fn hit(self) {} } }", "::hit"],
+		["no impl", "shown!(A);", at("A.hit")],
+	])("may give a method to a type: %s", async (_n, body, want) => {
+		expect(await probe(GO, `${body} A.hit();`, "hit")).toEqual([want]);
+	});
+});
+
+describe("a macro of another crate", () => {
+	it.each([
+		["an item in its arguments", "dep::m! { fn helper() {} } helper();"],
+		["one behind the call", "helper(); dep::m! { fn helper() {} }"],
+		["one in braces", "dep::m! { if x { fn helper() {} } } helper();"],
+	])("leaves a call unproved for %s", async (_n, body) => {
+		expect(await probe("", body, "helper")).toEqual(["::helper"]);
+	});
+
+	it("leaves a type unproved for a constant or type in its arguments", async () => {
+		const body = "dep::m! { static ref K: B = B; type A = B; } K.hit();";
+		expect(await probe("", body, "hit")).toEqual(["::hit"]);
+		expect(await probe("", `${body} A::new();`, "new")).toEqual(["::new"]);
+	});
+
+	it("keeps a name that is only used in its arguments", async () => {
+		const body = "dep::m!(helper(), A::new()); helper(); util::go();";
+		expect(await probe("", body, "go")).toEqual([at("util.go")]);
+		expect((await probe("", body, "helper")).at(-1)).toBe(at("helper"));
+	});
+});
+
+describe("a macro that hands names on", () => {
+	it.each([
+		["in brackets", "($i:ident) => { inner!({ let $i = B; }); }", "m!(x);"],
+		["to a list", "($($k:tt)*) => { $($k)* = B; }", "m!(let x);"],
+		[
+			"behind a list",
+			"($($k:tt)? $i:ident) => { $($k)? $i = B; }",
+			"m!(let x);",
+		],
+		["with mut", "($k:tt $i:ident) => { $k mut $i = B; }", "m!(let x);"],
+		["in a pattern", "($k:tt $i:ident) => { $k ($i, _) = d(); }", "m!(let x);"],
+		["behind &", "($k:tt $i:ident) => { $k &$i = d(); }", "m!(let x);"],
+		["out of a list", "($($k:tt),*) => { $($k)* = B; }", "m!(let, x);"],
+	])("may bind a variable %s", async (_n, rules, call) => {
+		const macros = `${DEFINES}\nmacro_rules! m { ${rules} }`;
+		const body = `let x = A; ${call} x.hit();`;
+		expect(await probe(macros, body, "hit")).toEqual(["::hit"]);
+	});
+
+	it.each([
+		["a call", "($f:ident, $x:ident) => { $f($x); }", "m!(drop, x);"],
+		["a sum", "($a:ident $b:ident) => { $a + $b; }", "m!(x x);"],
+		["a method", "($a:ident $f:ident) => { $a.$f(); }", "m!(x hit);"],
+		["a cast", "($a:ident $t:ty) => { $a as $t; }", "m!(x u8);"],
+		["lines", "($($a:ident),*) => { $( $a; )* }", "m!(x, x);"],
+	])("binds nothing with %s", async (_n, rules, call) => {
+		const body = `let x = A; ${call} x.hit();`;
+		const rows = await probe(`macro_rules! m { ${rules} }`, body, "hit");
+		expect(rows.at(-1)).toBe(at("A.hit"));
+	});
+});

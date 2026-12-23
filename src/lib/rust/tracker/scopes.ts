@@ -9,8 +9,10 @@ import {
 	type UseDecl,
 } from "../declarations.js";
 import { genericsIn } from "../lists.js";
+import { boundIn, isLogging, namesIn } from "../macro-bindings.js";
+import { macroEffect } from "../macro-calls.js";
 import type { Outcome } from "../methods.js";
-import { KEYWORD_SEGMENTS, segmentsIn } from "../module-graph.js";
+import { KEYWORD_SEGMENTS, mayGenerate, segmentsIn } from "../module-graph.js";
 import { typesBehind } from "../module-lookup.js";
 import {
 	type Brings,
@@ -23,8 +25,6 @@ import {
 } from "../modules.js";
 import { type Names, type Ty, typeOf } from "../types.js";
 import { repoNamesOf } from "../values.js";
-import { boundIn, isLogging, namesIn } from "./macro-bindings.js";
-import { macroEffect } from "./macro-rules.js";
 import type { Context, Frame, Generics, Walk } from "./state.js";
 import { join, thaw, UNKNOWN } from "./types.js";
 
@@ -268,6 +268,7 @@ export function lookupName(
 			if (entries.some((entry) => !entry.gated)) return item;
 			gated = item;
 		}
+		if (mayGenerate(at.block, name)) return DOUBT;
 		if (at.block.uses.length === 0) continue;
 		const scope = scopeOf(walk, at, context);
 		const here = innermostBrings(walk.graph, scope, name, ns);
@@ -489,11 +490,16 @@ export function hideByMacro(
 	const called = node.childForFieldName("macro");
 	const path = called && segmentsOf(walk, called);
 	if (!tree || (path && isLogging(walk.graph, path))) return;
+	const text = textOf(walk, tree);
 	const effect = path
-		? macroEffect(walk.graph, scopeOf(walk, frame, context), path)
+		? macroEffect(walk.graph, scopeOf(walk, frame, context), path, text)
 		: "written";
 	if (effect === "none") return;
-	const text = textOf(walk, tree);
+	if (effect === "every") {
+		for (let at: Frame | null = frame; at; at = at.boundary ? null : at.parent)
+			for (const name of at.vars.keys()) frame.vars.set(name, UNKNOWN);
+		return;
+	}
 	for (const name of effect === "any" ? namesIn(text) : boundIn(text)) {
 		if (isConstant(walk, name, frame, context)) continue;
 		const { before, isKnown } = meaning(walk, name, frame, context);

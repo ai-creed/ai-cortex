@@ -213,7 +213,7 @@ export function localBlocks(
 		importOf(use, gated ? conditionsOf(use.node, source, true) : []),
 	);
 	const blocks = [
-		{ items: block.items, imports },
+		{ items: block.items, generated: block.generated, imports },
 		...localBlocks(graph, module, outer),
 	];
 	const resolve = (imp: Import, ns: Namespace): Target[] => {

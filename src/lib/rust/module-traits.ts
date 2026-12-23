@@ -147,7 +147,13 @@ function broughtInto(
 			found.push({ unresolved: true, conditional, silent: true });
 	};
 	// The traits of every block around are in scope, and the names of a block hide only what its own globs bring.
-	for (const { items, imports } of localBlocks(graph, scope, locals)) {
+	for (const { items, imports, generated } of localBlocks(
+		graph,
+		scope,
+		locals,
+	)) {
+		if (generated?.imports)
+			found.push({ unresolved: true, conditional: false });
 		const own = [...items].filter(([, item]) => item.type.length > 0);
 		const names = new Set(own.map(([name]) => name));
 		follow(imports, names, scope, scope, new Set(), false);

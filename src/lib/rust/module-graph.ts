@@ -20,12 +20,30 @@ export type Ways = readonly (readonly string[])[];
 /** The declarations of a body that share a name: more than one when `cfg` picks between them. */
 export type BodyItem = Record<"type" | "value", ListEntry[]>;
 
+/** What the macros that are statements of a block may define there. */
+export type Generated = {
+	names: ReadonlySet<string>;
+	any: boolean; // any name
+	imports: boolean; // through a `use` line, which may bring a trait
+};
+
 /** What a block of a function body declares and imports. */
 export type BodyBlock = {
 	start: number; // where it starts, which tells it from the other blocks of its file
 	uses: readonly { use: UseDecl; gated: boolean }[];
 	items: ReadonlyMap<string, BodyItem>;
+	generated: Generated | null;
 };
+
+/**
+ * Whether a macro may define `name` in a block. An item that is written there cannot have the name as well, since rustc
+ * takes no two of one name.
+ */
+export const mayGenerate = (
+	{ generated }: Pick<BodyBlock, "generated">,
+	name: string,
+): boolean =>
+	generated !== null && (generated.any || generated.names.has(name));
 
 export type Scope = {
 	file: string;
@@ -76,8 +94,7 @@ export type Import = {
 } & Record<Namespace, Target[] | null>;
 
 /** A block of a function body with its `use` lines resolved in the module around it. */
-export type LocalBlock = {
-	items: BodyBlock["items"];
+export type LocalBlock = Pick<BodyBlock, "items" | "generated"> & {
 	imports: readonly Import[];
 };
 

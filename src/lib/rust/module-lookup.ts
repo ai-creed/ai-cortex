@@ -9,6 +9,7 @@ import {
 	KEYWORD_SEGMENTS,
 	type LocalBlock,
 	type Lookup,
+	mayGenerate,
 	memberKey,
 	type Module,
 	type ModuleGraph,
@@ -369,6 +370,8 @@ function* ranksOf(
 		add(broughtInto(imp, ns)!, imp.conditions.length > 0, imp.use.onlyType);
 		rank.veiled ||= ns === "type" && imp.mayBeType;
 	}
+	// Where nothing that is written there has the name for certain, a macro may have defined it.
+	rank.unresolved ||= mayGenerate(block, name);
 	yield rank;
 
 	rank = start();
@@ -410,7 +413,7 @@ export function blockBrings(
 	ns: Namespace,
 ): Brings {
 	let answer: Brings = "no";
-	const block = { imports, items: new Map() };
+	const block = { imports, items: new Map(), generated: null };
 	for (const rank of ranksOf(graph, module, block, name, ns)) {
 		if (rank.sure) return "yes";
 		if (

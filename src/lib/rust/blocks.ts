@@ -1,6 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import type { FileDecls, UseDecl } from "./declarations.js";
 import { entriesOf, type Entry } from "./lists.js";
+import { generatedAt } from "./macro-calls.js";
 import {
 	addTo,
 	type BodyBlock,
@@ -51,8 +52,9 @@ function read(file: FileDecls, block: Node): BodyBlock | null {
 	if (entries.some((entry) => entry.gated))
 		entries = entriesOf(block, source, new Set(conditionsOf(block, source)));
 	entries.forEach(declare);
-	return uses.length > 0 || items.size > 0
-		? { start: block.startIndex, uses, items }
+	const generated = generatedAt(file, block.startIndex);
+	return uses.length > 0 || items.size > 0 || generated
+		? { start: block.startIndex, uses, items, generated }
 		: null;
 }
 

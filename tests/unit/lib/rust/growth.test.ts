@@ -27,6 +27,36 @@ it.each<[string, number, (n: number) => string]>([
 		(n) => `fn g() {} fn f() { m!(${rep(n, "a::<")}u8${rep(n, ">::g()")}); }`,
 	],
 	[
+		"calls of a macro in its own arguments",
+		1000,
+		(n) =>
+			`macro_rules! a { ($i:ident) => { ${rep(n, "a!(")}$i${rep(n, ")")} } }
+			macro_rules! b { ($i:ident) => {} } use crate::b as a; fn f(s: u8) { a!(s); }`,
+	],
+	[
+		"calls of a macro in its arguments in a body",
+		1000,
+		(n) =>
+			`macro_rules! a { ($i:item) => { $i } } fn f() { ${rep(n, "a!(")}fn g() {}${rep(n, ")")}; }`,
+	],
+	[
+		"lists in the lists of a macro",
+		2000,
+		(n) =>
+			`macro_rules! a { ($i:ident) => { ${rep(n, "$($i ")}${rep(n, ")*")} } } fn f(s: u8) { a!(s); }`,
+	],
+	[
+		"macros that call one another",
+		500,
+		(n) =>
+			Array.from(
+				{ length: n },
+				(_, i) =>
+					`macro_rules! m${i} { ($i:ident) => { fn f${i}() {} m${(i + 1) % n}!($i); } }\n`,
+			).join("") +
+			`fn f(s: u8) { ${Array.from({ length: n }, (_, i) => `m${i}!(s);`).join(" ")} }`,
+	],
+	[
 		"imports that lead to one another",
 		400,
 		(n) =>
