@@ -19,6 +19,7 @@ import {
 	TOO_MANY,
 	UNKNOWN,
 	type Visibility,
+	segmentsIn,
 } from "./module-graph.js";
 import {
 	BUILT_IN_CRATES,
@@ -798,38 +799,10 @@ function step(
 	);
 }
 
-/** The segments of a type that is a path, with generic arguments dropped. */
-function typeSegments(node: Node | null, source: string): string[] | null {
-	if (!node) return null;
-	switch (node.type) {
-		case "generic_type":
-		case "generic_type_with_turbofish":
-			return typeSegments(node.childForFieldName("type"), source);
-		case "type_identifier":
-		case "identifier":
-		case "primitive_type":
-		case "crate":
-		case "self":
-		case "super":
-			return [textIn(source, node).replace(/^r#/u, "")];
-		case "scoped_type_identifier":
-		case "scoped_identifier": {
-			const head = node.childForFieldName("path");
-			const name = node.childForFieldName("name");
-			const before = head ? typeSegments(head, source) : [""];
-			return before && name
-				? [...before, textIn(source, name).replace(/^r#/u, "")]
-				: null;
-		}
-		default:
-			return null;
-	}
-}
-
 /** What a type alias stands for. The caller guards against aliases that name each other. */
 function aliased(graph: ModuleGraph, decl: Decl): Target[] {
 	const { source } = graph.files.get(decl.file)!;
-	const segments = typeSegments(decl.node.childForFieldName("type"), source);
+	const segments = segmentsIn(decl.node.childForFieldName("type"), source);
 	if (!segments) return [UNKNOWN];
 	return modulesAt(graph, decl.file, decl.modPath).flatMap((module) =>
 		resolveSegments(graph, module, [], segments, "type", undefined, false),
@@ -844,7 +817,7 @@ export function implTypes(
 	file: FileDecls,
 	impl: ImplDecl,
 ): Decl[] {
-	const segments = typeSegments(impl.type, file.source);
+	const segments = segmentsIn(impl.type, file.source);
 	if (!segments) return [];
 	const isParameter =
 		segments.length === 1 &&

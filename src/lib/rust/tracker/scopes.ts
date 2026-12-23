@@ -4,7 +4,7 @@ import type { CallEdge } from "../../models.js";
 import { blockAt } from "../blocks.js";
 import { genericsIn } from "../lists.js";
 import type { Outcome } from "../methods.js";
-import { KEYWORD_SEGMENTS } from "../module-graph.js";
+import { KEYWORD_SEGMENTS, segmentsIn } from "../module-graph.js";
 import {
 	type Brings,
 	innermostBrings,
@@ -53,34 +53,8 @@ export function followsMacro(walk: Walk, node: Node, name: string): boolean {
 }
 
 /** The segments of a path without generic arguments; null for `<T>::name` and the like. */
-export function segmentsOf(walk: Walk, node: Node): string[] | null {
-	switch (node.type) {
-		case "generic_type":
-		case "generic_type_with_turbofish":
-		case "generic_function": {
-			const inner =
-				node.childForFieldName("type") ?? node.childForFieldName("function");
-			return inner && segmentsOf(walk, inner);
-		}
-		case "identifier":
-		case "type_identifier":
-		case "primitive_type":
-		case "self":
-		case "super":
-		case "crate":
-		case "metavariable":
-			return [nameOf(walk, node)];
-		case "scoped_identifier":
-		case "scoped_type_identifier": {
-			const head = node.childForFieldName("path");
-			const name = node.childForFieldName("name");
-			const before = head ? segmentsOf(walk, head) : [""];
-			return before && name ? [...before, nameOf(walk, name)] : null;
-		}
-		default:
-			return null;
-	}
-}
+export const segmentsOf = (walk: Walk, node: Node): string[] | null =>
+	segmentsIn(node, walk.file.source);
 
 export const scopeOf = (walk: Walk, frame: Frame, context: Context): Scope => ({
 	file: walk.file.file,
@@ -300,22 +274,21 @@ export function originalName(
 	found: Resolution | null,
 	frame: Frame,
 	context: Context,
+	isBare: boolean,
 ): string {
 	if (found?.kind === "decls") {
 		const [first] = found.decls;
-		return found.decls.every((d) => d.name === first.name) ? first.name : name;
+		if (found.decls.every((d) => d.name === first.name)) return first.name;
 	}
+	// The last name of a longer path is not looked up where the aliases of this module are.
+	if (!isBare) return name;
 	const here = context.modPath.join(".");
-	const originals = new Set(
-		[
-			...frame.locals.flatMap(({ uses }) => uses.map(({ use }) => use)),
-			...walk.file.uses.filter((u) => u.modPath.join(".") === here),
-		]
-			.filter((u) => u.alias === name)
-			.map((u) => u.path.at(-1)!),
-	);
-	const [original] = originals;
-	return originals.size === 1 ? original : name;
+	// Where `cfg` picks between renames, the first one in the file counts, as for a swept call.
+	const first = [
+		...frame.locals.flatMap(({ uses }) => uses.map(({ use }) => use)),
+		...walk.file.uses.filter((u) => u.modPath.join(".") === here),
+	].find((u) => u.alias === name);
+	return first?.path.at(-1) ?? name;
 }
 
 export function record(

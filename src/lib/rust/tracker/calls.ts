@@ -173,7 +173,14 @@ export function structLiteral(
 					? { kind: "local" }
 					: {
 							kind: "unproved",
-							name: originalName(walk, written, found, frame, context),
+							name: originalName(
+								walk,
+								written,
+								found,
+								frame,
+								context,
+								segments?.length === 1,
+							),
 						};
 	}
 	record(walk, name, node, "new", outcome, context);
@@ -231,9 +238,10 @@ function resolved(
 	explicit: Ty[],
 	frame: Frame,
 	context: Context,
+	isBare = false, // the path is the one name
 ): Target {
 	const unproved = () =>
-		unprovedTarget(originalName(walk, name, found, frame, context));
+		unprovedTarget(originalName(walk, name, found, frame, context, isBare));
 	if (found.kind === "outside") {
 		const last = found.path.at(-1)!;
 		const wrap = ["Some", "Ok", "Err"].includes(last) ? last : null;
@@ -456,6 +464,7 @@ export function pathCall(
 			explicit,
 			frame,
 			context,
+			true,
 		);
 	}
 
@@ -481,7 +490,16 @@ export function pathCall(
 		return segments.length === 2 ? onType(local.type) : unprovedTarget(name);
 	if (local && local.k !== "item") return unprovedTarget(name);
 	const found = resolve(walk, segments, "value", frame, context);
-	const whole = () => resolved(walk, found, name, explicit, frame, context);
+	const whole = () =>
+		resolved(
+			walk,
+			found,
+			name,
+			explicit,
+			frame,
+			context,
+			segments.length === 1,
+		);
 	if (found.kind === "body") return whole();
 	if (found.kind === "decls" && found.decls[0].kind === "enum_member")
 		return whole();
@@ -635,6 +653,27 @@ function isNoValue(node: Node): boolean {
 	);
 }
 
+/** Whether a `(` follows the name at `end`, behind its generic arguments if it has them. */
+function isBeforeParen(source: string, end: number): boolean {
+	const skip = /\s*/uy;
+	const past = (from: number): number => {
+		skip.lastIndex = from;
+		skip.exec(source);
+		return skip.lastIndex;
+	};
+	let at = past(end);
+	if (source.startsWith("::", at)) at = past(at + 2);
+	if (source[at] === "<") {
+		for (let depth = 0; at < source.length; at++) {
+			if (source[at] === "<") depth++;
+			else if (source[at] === ">" && source[at - 1] !== "-" && --depth === 0)
+				break;
+		}
+		at = past(at + 1);
+	}
+	return source[at] === "(";
+}
+
 /** Takes the `value` row of a name or path that stands as a value, if it can mean a repo function. */
 export function passedByName(
 	walk: Walk,
@@ -653,6 +692,8 @@ export function passedByName(
 	)
 		return;
 	const nameNode = path.childForFieldName("name") ?? path;
+	// Before a `(` it is a call that the grammar read as something else, which the sweep takes.
+	if (isBeforeParen(walk.file.source, nameNode.endIndex)) return;
 	walk.visited.add(nameNode.startIndex);
 	if (isNoValue(node)) return;
 	// A const parameter is a variable, also where a function has its name.

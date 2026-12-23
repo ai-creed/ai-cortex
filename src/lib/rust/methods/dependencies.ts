@@ -1,6 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import { DEP_TRAITS } from "../dep-traits.js";
-import { modulesAt } from "../module-graph.js";
+import { modulesAt, segmentsIn } from "../module-graph.js";
 import {
 	type CallScope,
 	outsideImports,
@@ -11,7 +11,7 @@ import {
 import { STD_CRATES } from "../prelude.js";
 import { dependencyFits, type SelfForm } from "../types.js";
 import { type MethodIndex, scopeAround } from "./method-index.js";
-import { refOfPath, segmentsIn, type TraitRef } from "./trait-refs.js";
+import { refOfPath, type TraitRef } from "./trait-refs.js";
 
 /** The methods of a trait of a dependency whose source was read, if the version that is locked is the one read. */
 export function tableOf(

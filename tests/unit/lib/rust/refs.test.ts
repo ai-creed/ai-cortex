@@ -719,6 +719,7 @@ it.each<[string, string, [string, string | undefined, string | undefined][]]>([
 );
 
 const ONLY_ROWS = `mod m { pub fn parse() {} pub mod inner { pub fn parse() {} } }
+mod n { pub fn parse() {} }
 mod imp { pub fn open() {} }
 mod a { pub use crate::imp::open as p; }
 fn parse() {}
@@ -790,6 +791,17 @@ it.each([
 		"a module that the macro declares over a brought one",
 		"fn f() { custom!({ use m::inner; { mod inner { pub fn parse() {} } take(inner::parse) } }) }",
 	],
+	[
+		"a glob of the module itself beside a line around it",
+		"cfg_if! { if #[cfg(unix)] { use crate::m::parse; mod t { use crate::n::*; fn f() { take(parse); } } } }",
+	],
+	[
+		"a glob beside a line around and a use of super",
+		"cfg_if! { if #[cfg(unix)] { use crate::m::inner; mod t { use super::a; use crate::n::*; fn f() { take(inner::parse); } } } }",
+	],
+	["a closure behind &", "for_each(&|(a, parse)| take(parse));"],
+	["a static closure", "let c = static |(a, parse)| take(parse);"],
+	["a tuple parameter", "fn g((a, parse): (u8, u8)) { take(parse) }"],
 	["a for over a tuple", "for (_, parse) in x { take(parse) }"],
 	["a closure over a tuple", "let c = |(a, parse)| take(parse);"],
 	["a closure with more parameters", "let c = |a, parse, b| take(parse);"],
@@ -808,7 +820,7 @@ it.each([
 	"gives no target where a macro may mean something else: %s",
 	async (_, snippet) => {
 		// A case without an item of its own binds a name behind a use line.
-		const inBody = /^(?:for|let|match) /u.test(snippet)
+		const inBody = /^(?:for|for_each|let|match|fn g)\b/u.test(snippet)
 			? `fn f() { custom!({ use m::parse; ${snippet} }); }`
 			: snippet;
 		expect(await linked(inBody, "parse")).toEqual([undefined]);

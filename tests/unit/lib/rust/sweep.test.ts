@@ -559,3 +559,61 @@ cfg_if! { if #[cfg(unix)] { use imp::open as raw; mod t { ${line} fn f() { raw()
 		expect(await unproved(source)).toEqual([[null, "::open"]]);
 	},
 );
+
+it.each([
+	[
+		"two modules deep",
+		"mod t { mod u { use super::super::*; fn f() { raw(); } } }",
+	],
+	[
+		"three modules deep",
+		"mod t { mod u { mod v { use super::super::super::*; fn f() { raw(); } } } }",
+	],
+])("keeps a call behind a line that reaches out %s", async (_, modules) => {
+	const source = `
+mod imp { pub fn open() {} }
+cfg_if! { if #[cfg(unix)] { use imp::open as raw; ${modules} } }
+`;
+	expect(await unproved(source)).toEqual([[null, "::open"]]);
+});
+
+it.each([
+	[
+		"a cfg pair of renames",
+		"use a::parse as p; #[cfg(not(x))] use a::other as p;\nfn f() { p() }",
+		[["f", "::parse"]],
+	],
+	[
+		"a cfg pair of renames in the body",
+		"fn f() { #[cfg(x)] use a::parse as p; #[cfg(not(x))] use a::other as p; p() }",
+		[["f", "::parse"]],
+	],
+	[
+		"a path on an unresolved type, whose last name is an alias elsewhere",
+		"use a::parse as load; cfg_if! { if #[cfg(unix)] { mod unix; use unix::Config; } } fn f() { Config::load(); }",
+		[["f", "::load"]],
+	],
+])("names what is called: %s", async (_, snippet, expected) => {
+	const source = `
+mod a { pub fn parse() {} pub fn other() {} }
+mod k { pub struct Other; impl Other { pub fn load() {} } }
+${snippet}
+`;
+	expect(await unproved(source)).toEqual(expected);
+});
+
+it.each([
+	[
+		"a bare function named like a trait",
+		"fn default<T: Default>() -> T { T::default() }\nfn f() { let x = default::<u8>(); }",
+		["f", "::default"],
+	],
+	[
+		"a function named like a primitive type",
+		"fn u8<T>() {}\nfn f() { u8::<u8>(); }",
+		["f", "::u8"],
+	],
+	["a damaged path from the root", "fn new() { ::new( }", ["new", "::new"]],
+])("keeps a call that reads as something else: %s", async (_, source, row) => {
+	expect(await unproved(source)).toContainEqual(row);
+});

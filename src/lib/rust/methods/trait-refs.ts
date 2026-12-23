@@ -1,4 +1,5 @@
 import type { Node } from "web-tree-sitter";
+import { segmentsIn } from "../module-graph.js";
 import type { Decl } from "../declarations.js";
 import { DEP_TRAITS } from "../dep-traits.js";
 import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
@@ -61,39 +62,6 @@ export function traitNameOf(
 
 export const isStdMethodTrait = (trait: TraitRef): boolean =>
 	trait.k === "std" && (STD_TRAITS.get(trait.name)?.size ?? 0) > 0;
-
-export function segmentsIn(node: Node, source: string): string[] | null {
-	const text = () =>
-		source.slice(node.startIndex, node.endIndex).replace(/^r#/u, "");
-	switch (node.type) {
-		case "generic_type":
-		case "generic_type_with_turbofish": {
-			const type = node.childForFieldName("type");
-			return type && segmentsIn(type, source);
-		}
-		case "type_identifier":
-		case "identifier":
-		case "primitive_type":
-		case "crate":
-		case "self":
-		case "super":
-			return [text()];
-		case "scoped_type_identifier":
-		case "scoped_identifier": {
-			const head = node.childForFieldName("path");
-			const name = node.childForFieldName("name");
-			const before = head ? segmentsIn(head, source) : [""];
-			return before && name
-				? [
-						...before,
-						source.slice(name.startIndex, name.endIndex).replace(/^r#/u, ""),
-					]
-				: null;
-		}
-		default:
-			return null;
-	}
-}
 
 /** The trait that a written path names, seen from `scope`. */
 export function traitAt(

@@ -147,6 +147,39 @@ export function addTo<K, V>(lists: Map<K, V[]>, key: K, value: V): void {
 export const textIn = (source: string, node: Node): string =>
 	source.slice(node.startIndex, node.endIndex);
 
+/** The segments of a written path without generic arguments; null for `<T>::name` and the like. */
+export function segmentsIn(node: Node | null, source: string): string[] | null {
+	if (!node) return null;
+	switch (node.type) {
+		case "generic_type":
+		case "generic_type_with_turbofish":
+		case "generic_function":
+			return segmentsIn(
+				node.childForFieldName("type") ?? node.childForFieldName("function"),
+				source,
+			);
+		case "identifier":
+		case "type_identifier":
+		case "primitive_type":
+		case "self":
+		case "super":
+		case "crate":
+		case "metavariable":
+			return [textIn(source, node).replace(/^r#/u, "")];
+		case "scoped_identifier":
+		case "scoped_type_identifier": {
+			const head = node.childForFieldName("path");
+			const name = node.childForFieldName("name");
+			const before = head ? segmentsIn(head, source) : [""];
+			return before && name
+				? [...before, textIn(source, name).replace(/^r#/u, "")]
+				: null;
+		}
+		default:
+			return null;
+	}
+}
+
 export function namespacesOf(decl: Decl): Record<Namespace, boolean> {
 	const byKind: Partial<Record<SymbolKind, [boolean, boolean]>> = {
 		struct: [true, false],

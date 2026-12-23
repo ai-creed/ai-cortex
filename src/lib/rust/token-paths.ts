@@ -260,8 +260,18 @@ function usesInMacros(
 				if (tokens[j].text === "crate" && tokens[j - 1].text !== "$")
 					isOfCaller = true;
 		for (const [name, path] of linePaths(tokens, i, to)) {
-			if (outer?.mod && (name === "*" || path[0] === "super"))
-				outer.mod.looksOut = true;
+			// One module more for each further `super`, from the innermost out.
+			let supers = 0;
+			while (path[supers] === "super") supers++;
+			let reach = Math.max(supers, name === "*" ? 1 : 0);
+			let marked: MacroMod | null = null;
+			for (let j = open.length - 1; j >= 0 && reach > 0; j--) {
+				const { mod } = open[j];
+				if (!mod || mod === marked) continue;
+				mod.looksOut = true;
+				marked = mod;
+				reach--;
+			}
 			const use = {
 				from,
 				to,
@@ -335,6 +345,8 @@ function inPatterns(tokens: Token[]): (at: number) => boolean {
 				"move",
 				"return",
 				"async",
+				"&",
+				"static",
 			].includes(tokens[i - 1]?.text)
 		) {
 			const end = next(i, "|", ["=>", ";"]);
@@ -352,6 +364,9 @@ function inPatterns(tokens: Token[]): (at: number) => boolean {
 				else if ([",", ";", "{", "}", "(", "[", "=>"].includes(before)) break;
 			}
 			mark(j + 1, i);
+		} else if (text === ":" && ["}", ")", "]"].includes(tokens[i - 1]?.text)) {
+			// A parameter or a `let` that takes something apart.
+			mark(openers.get(i - 1) ?? i, i);
 		}
 	});
 	let depth = 0;
@@ -473,7 +488,8 @@ export function macroUses(
 		return paths;
 	};
 	return (at, name) => {
-		const inMod = around(mods, at) !== null;
+		const mod = around(mods, at);
+		const inMod = mod !== null;
 		const use = nearest(name, at);
 		if (!use) {
 			const glob = nearest("*", at);
@@ -493,6 +509,8 @@ export function macroUses(
 			isDoubtful:
 				isBound(name, use) ||
 				use.isOfCaller ||
+				// A line around the module is not known to reach into it.
+				(mod !== null && use.from < mod.from) ||
 				(inMod && !paths.every((p) => FROM_A_ROOT.has(p[0]))) ||
 				(use.inRules && !paths.every((p) => FIXED_HEADS.has(p[0]))),
 		};

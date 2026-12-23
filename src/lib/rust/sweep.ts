@@ -13,7 +13,7 @@ import { macroUses, modPathAt, pathAt, resolveAt } from "./token-paths.js";
 import type { TrackedCall } from "./tracker.js";
 
 // What stands in these is read by the compiler and its tools, never run.
-const BUILT_IN_ATTRIBUTES = new Set(
+const UNREAD_ATTRIBUTES = new Set(
 	"cfg derive doc path allow deny warn expect repr link inline deprecated must_use".split(
 		" ",
 	),
@@ -42,7 +42,7 @@ export function notCalls(tokens: Token[]): {
 		let name = from;
 		while (tokens[name + 1]?.text === "::") name += 2;
 		const text = tokens[name]?.text;
-		if (name === from && BUILT_IN_ATTRIBUTES.has(text)) {
+		if (name === from && UNREAD_ATTRIBUTES.has(text)) {
 			skip(from, to - 1);
 			return;
 		}

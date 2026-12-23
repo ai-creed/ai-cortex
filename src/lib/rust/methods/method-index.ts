@@ -13,7 +13,7 @@ import {
 	isReceiver,
 	subjectOf,
 } from "../lists.js";
-import { addTo, memberKey } from "../module-graph.js";
+import { addTo, memberKey, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { conditionsOf } from "../module-tree.js";
 import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
@@ -23,7 +23,6 @@ import { printTy, type SelfForm, type Ty, typeOf } from "../types.js";
 import {
 	type BoundRef,
 	readBounds,
-	segmentsIn,
 	traitAt,
 	type TraitRef,
 } from "./trait-refs.js";
