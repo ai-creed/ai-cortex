@@ -329,6 +329,10 @@ export const CARGO_FILES: ReadonlySet<string> = new Set([
 	"Cargo.lock",
 ]);
 
+// One parse of all files has to fit in the parser's 2 GB of memory and in the heap: more than this keeps less than
+// 1.5 times of room on dense code, and an abort of the parser would cost the later indexes of every language.
+export const rustLimit = { bytes: 15_000_000 };
+
 /** Rust resolves names across the whole repo, so its files are analyzed together. Needs the adapters loaded. */
 export function analyzeRustRepo(
 	worktreePath: string,
@@ -359,6 +363,16 @@ export function analyzeRustRepo(
 		} catch {
 			continue;
 		}
+	}
+
+	let size = 0;
+	for (const [file, content] of contents)
+		if (file.endsWith(".rs")) size += Buffer.byteLength(content);
+	if (size > rustLimit.bytes) {
+		process.stderr.write(
+			`ai-cortex: Rust is not indexed: the .rs files hold ${size} bytes, above the limit of ${rustLimit.bytes}\n`,
+		);
+		return empty;
 	}
 
 	try {
