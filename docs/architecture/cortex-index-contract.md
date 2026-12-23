@@ -314,17 +314,17 @@ Shared by `refs.to_key` and `calls.to_key`. Syntactic, first hit wins:
 If a step yields more than one candidate (overloads aside, which share a key),
 the ref is left unresolved.
 
-Rust is the exception to these rules in three ways:
+Rust does not follow these rules everywhere:
 
 - Re-exports are followed past one hop, until the chain ends or repeats.
 - Glob re-exports are followed.
 - A call known to leave the repo has no `calls` row. Its `refs` row stays, with
   `to_key` NULL.
-
-Rust method calls are also resolved by the receiver's tracked type, so a call can
-link to a trait's default body, which step 1's rule on inherited members does not
-describe. A call to a local `fn`, a closure, a function parameter or a function
-stored in a field has no `calls` row.
+- Method calls are also resolved by the receiver's tracked type, so a call can
+  link to a trait's default body, which step 1's rule on inherited members does
+  not describe.
+- A call to a local `fn`, a closure, a function parameter or a function stored
+  in a field has no `calls` row.
 
 Invariants and limits consumers should rely on:
 
