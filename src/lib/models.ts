@@ -200,6 +200,7 @@ export type BlastHit = {
 	exported: boolean;
 	range?: Range; // NEW: caller function range (v3.1)
 	callSite?: Range; // NEW: edge site reaching the next callee toward the target
+	via?: string; // the trait method through which a caller may reach the target
 };
 
 export type RepoCache = {

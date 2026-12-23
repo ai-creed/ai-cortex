@@ -4,8 +4,18 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	type BlastRadiusResult,
+	type BlastTier,
+	queryBlastRadius,
+	queryBlastRadiusDb,
+} from "../../src/lib/blast-radius.js";
 import { resolveCacheWithFreshness } from "../../src/lib/cache-coordinator.js";
-import { readCacheForWorktree, writeCache } from "../../src/lib/cache-store.js";
+import {
+	getCacheDbFilePath,
+	readCacheForWorktree,
+	writeCache,
+} from "../../src/lib/cache-store.js";
 import { diffChangedFiles } from "../../src/lib/diff-files.js";
 import {
 	buildIncrementalIndex,
@@ -745,5 +755,188 @@ describe("the hash of a file that is not valid UTF-8", () => {
 			identity.worktreeKey,
 		);
 		expect(next?.contentFingerprint).toBe(full.contentFingerprint);
+	});
+});
+
+describe("blast_radius walks definitions", () => {
+	const W = "crates/core/src/walk.rs";
+	const H = "crates/core/src/shared.rs";
+	const blast = (file: string, qualifiedName: string) =>
+		queryBlastRadiusDb(dbPath, { file, qualifiedName });
+	const linesOf = (list: BlastTier[] = []): string[] =>
+		list.flatMap((t) =>
+			t.hits.map(
+				(h) =>
+					`${h.hop} ${h.file}::${h.qualifiedName}${h.via ? ` via ${h.via}` : ""}`,
+			),
+		);
+	const tiers = (r: BlastRadiusResult) => linesOf(r.tiers);
+	const via = (r: BlastRadiusResult) => linesOf(r.callersViaTrait?.tiers);
+
+	it("AC10: DiskStorage.save", () => {
+		const r = blast(W, "DiskStorage.save");
+		expect(r.tiers).toEqual([]);
+		expect(r.callersViaTrait).toMatchObject({
+			totalAffected: 1,
+			tiers: [
+				{
+					hop: 1,
+					label: "direct callers via trait",
+					hits: [
+						{
+							qualifiedName: "run",
+							file: W,
+							hop: 1,
+							exported: true,
+							via: "Storage.save",
+						},
+					],
+				},
+			],
+		});
+		expect(r.confidence).toBe("partial");
+	});
+
+	it("AC10: helper", () => {
+		const r = blast(W, "helper");
+		expect(tiers(r)).toEqual([`1 ${W}::DiskStorage.save`]);
+		expect(via(r)).toEqual([`2 ${W}::run via Storage.save`]);
+		expect(r.callersViaTrait?.tiers[0].label).toBe(
+			"transitive callers via trait (2 hops)",
+		);
+		expect(r.confidence).toBe("partial");
+	});
+
+	it("AC10: known default body is in neither", () => {
+		for (const t of ["DiskStorage.save", "helper"])
+			expect(JSON.stringify(blast(W, t).callersViaTrait)).not.toContain(
+				"known_default",
+			);
+		expect(tiers(blast(W, "Storage.save"))).toEqual([
+			`1 ${W}::known_default`,
+			`1 ${W}::run`,
+		]);
+	});
+
+	it.each([
+		[
+			"trait's X.save calls helper",
+			"helper",
+			[`1 ${H}::X.save`, `2 ${H}::entry_named`],
+			[`2 ${H}::entry_dyn via Storage.save`],
+			"entry",
+		],
+		[
+			"inherent X.save calls helper_two",
+			"helper_two",
+			[`1 ${H}::X.save`, `2 ${H}::entry`],
+			[],
+			"entry_dyn",
+		],
+		[
+			"one of two From impls calls helper_three",
+			"helper_three",
+			[`1 ${H}::X.from`],
+			[],
+			"entry_from",
+		],
+	])(
+		"keeps definitions with a shared key apart: %s",
+		(_n, target, want, wantVia, absent) => {
+			const r = blast(H, target);
+			expect(tiers(r)).toEqual(want);
+			expect(via(r)).toEqual(wantVia);
+			expect(
+				[...tiers(r), ...via(r)].some(
+					(h) => h.includes(`::${absent}`) && !h.includes(`::${absent}_`),
+				),
+			).toBe(false);
+		},
+	);
+
+	it("AC19: a default body calls helper", () => {
+		const r = blast(W, "helper_default");
+		expect(tiers(r)).toEqual([`1 ${W}::Storage.sync`, `2 ${W}::known_sync`]);
+		expect(via(r)).toEqual([`2 ${W}::run_sync via Storage.sync`]);
+	});
+
+	it("a target with several definitions lists the callers of all of them", () =>
+		expect(tiers(blast(H, "X.save"))).toEqual([
+			`1 ${H}::entry`,
+			`1 ${H}::entry_named`,
+		]));
+
+	it("reports a shared key once at its smallest hop", async () => {
+		const hit = blast(H, "helper").tiers[0].hits[0];
+		expect([hit.qualifiedName, hit.range?.line, hit.callSite?.line]).toEqual([
+			"X.save",
+			14,
+			15,
+		]);
+
+		const repo = initRepo(path.join(root, "hops"), {
+			"Cargo.toml":
+				'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+			"src/lib.rs": [
+				"pub struct X;",
+				"pub trait S { fn save(&self); }",
+				"impl X {",
+				"    pub fn save(&self) { two() }",
+				"}",
+				"impl S for X {",
+				"    fn save(&self) { helper() }",
+				"}",
+				"pub fn helper() {}",
+				"const fn zero() {}",
+				"pub fn two() { helper() }",
+				"",
+			].join("\n"),
+		});
+		const { repoKey, worktreeKey } = await indexRepo(repo);
+		const r = queryBlastRadiusDb(getCacheDbFilePath(repoKey, worktreeKey), {
+			file: "src/lib.rs",
+			qualifiedName: "helper",
+		});
+		expect(tiers(r)).toEqual(["1 src/lib.rs::two", "1 src/lib.rs::X.save"]);
+		expect(r.tiers[0].hits[1].range?.line).toBe(7);
+		expect(r.tiers[0].hits[1].callSite?.line).toBe(7);
+	});
+
+	it("takes a caller that is no function from its symbol", async () => {
+		const repo = initRepo(path.join(root, "kinds"), {
+			"Cargo.toml":
+				'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+			"src/lib.rs":
+				"const fn one() -> u8 { 1 }\npub const LIMIT: u8 = one();\n",
+		});
+		const { repoKey, worktreeKey, calls, functions, symbols } =
+			await indexRepo(repo);
+		const target = { file: "src/lib.rs", qualifiedName: "one" };
+		const hit = {
+			qualifiedName: "LIMIT",
+			file: "src/lib.rs",
+			hop: 1,
+			exported: true,
+		};
+		const db = getCacheDbFilePath(repoKey, worktreeKey);
+		expect(queryBlastRadiusDb(db, target).tiers[0].hits).toEqual([
+			{
+				...hit,
+				range: { line: 2, column: 1, endLine: 2, endColumn: 28 },
+				callSite: { line: 2, column: 23, endLine: 2, endColumn: 27 },
+			},
+		]);
+		const inMemory = queryBlastRadius(
+			target,
+			calls,
+			functions,
+			{},
+			{
+				symbols,
+				refs: [],
+				imports: [],
+			},
+		);
+		expect(inMemory.tiers[0].hits).toEqual([hit]);
 	});
 });
