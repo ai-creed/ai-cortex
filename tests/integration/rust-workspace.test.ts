@@ -1393,6 +1393,51 @@ describe("blast_radius says what it cannot see", () => {
 				expect([name, r.confidence]).toEqual([name, confidence]);
 	});
 
+	it("tells of a target that is no function whether it is exported, and where it is", async () => {
+		const answers = await crate(
+			"seen",
+			[
+				"pub struct Open { pub shown: u8, hidden: u8 }",
+				"struct Closed;",
+				"pub enum E { Unit }",
+				"enum F { Unit }",
+				"pub trait T { fn go(&self); }",
+				"pub const LIMIT: usize = 3;",
+				'#[cfg(feature = "a")] struct Twin;',
+				'#[cfg(not(feature = "a"))] pub struct Twin;',
+				"impl Open { fn shown(&self) {} }",
+				"fn quiet() {}",
+				"pub fn loud() {}",
+				"",
+			].join("\n"),
+		);
+		for (const [name, exported, line] of [
+			["Open", true, 1],
+			["Open.hidden", false, 1],
+			["Closed", false, 2],
+			["E", true, 3],
+			["E.Unit", true, 3],
+			["F.Unit", false, 4],
+			["T", true, 5],
+			["LIMIT", true, 6],
+			["Twin", true, 7],
+			["Open.shown", false, 9],
+			["quiet", false, 10],
+			["loud", true, 11],
+			["Missing", false, undefined],
+		] as const) {
+			const [stored, inMemory] = answers(name).map((r) => r.target);
+			expect([name, stored.exported, inMemory.exported]).toEqual([
+				name,
+				exported,
+				exported,
+			]);
+			// Only the store has places, for a function as for anything else.
+			expect([name, stored.range?.line]).toEqual([name, line]);
+			expect(inMemory).not.toHaveProperty("range");
+		}
+	});
+
 	it("lists the calls of a constructor and stays partial for its other uses", async () => {
 		const answers = await crate(
 			"ctors",
@@ -1449,7 +1494,22 @@ describe("blast_radius says what it cannot see", () => {
 		}
 	});
 
-	it("both versions agree for every Rust function", () => {
+	it("reads a target of another language from its functions alone", async () => {
+		const repo = initRepo(path.join(root, "shape"), {
+			"a.ts": "export interface Shape {}\nexport class Box {}\n",
+		});
+		const built = await indexRepo(repo);
+		const db = getCacheDbFilePath(built.repoKey, built.worktreeKey);
+		const shape = { qualifiedName: "Shape", file: "a.ts", exported: false };
+		expect(blast("a.ts", "Shape", db).target).toEqual(shape);
+		expect(inMemory("a.ts", "Shape", built).target).toEqual(shape);
+		expect(blast("a.ts", "Box", db).target).toMatchObject({
+			exported: true,
+			range: { line: 2 },
+		});
+	});
+
+	it("both versions agree for every Rust definition", () => {
 		const bareHits = (tiers: BlastTier[]) =>
 			tiers.map((tier) => ({
 				...tier,
@@ -1473,8 +1533,8 @@ describe("blast_radius says what it cannot see", () => {
 					: {}),
 			};
 		};
-		const rust = cache.functions.filter((f) => f.file.endsWith(".rs"));
-		expect(rust.length).toBeGreaterThan(20);
+		const rust = (cache.symbols ?? []).filter((s) => s.file.endsWith(".rs"));
+		expect(rust.length).toBeGreaterThan(cache.functions.length);
 		for (const { file, qualifiedName } of rust)
 			expect(bare(inMemory(file, qualifiedName))).toEqual(
 				bare(blast(file, qualifiedName)),

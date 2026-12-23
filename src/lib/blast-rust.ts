@@ -18,6 +18,7 @@ import type {
 	BlastHit,
 	CallEdge,
 	FunctionNode,
+	Range,
 	SymbolNode,
 	TraitImplRow,
 } from "./models.js";
@@ -70,15 +71,21 @@ function memorySource(
 	};
 }
 
-/** The symbol of one definition under a key, which counts the definitions in the order of their names. */
-function memoryDefinitions(symbolsOf: (key: string) => SymbolNode[]) {
-	return ({ key, def }: Reached): SymbolNode | undefined =>
-		[...symbolsOf(key)].sort(
-			(a, b) =>
-				a.nameRange.line - b.nameRange.line ||
-				a.nameRange.column - b.nameRange.column,
-		)[(def ?? 1) - 1];
-}
+/** The definitions under a key in the order of their names, by which `from_def` and `to_def` count them. */
+const inOrder = (symbols: readonly SymbolNode[]): SymbolNode[] =>
+	[...symbols].sort(
+		(a, b) =>
+			a.nameRange.line - b.nameRange.line ||
+			a.nameRange.column - b.nameRange.column,
+	);
+
+type Definition = Pick<SymbolNode, "exported"> & { range?: Range };
+
+/** What the definitions of a target say about it: one that is exported is enough, and the first gives the place. */
+const targetFrom = (definitions: readonly Definition[]): Definition => ({
+	exported: definitions.some((d) => d.exported),
+	range: definitions[0]?.range,
+});
 
 /** What the traits of a target add to its callers. A list that would be empty is left out. */
 function traitSections(implementing: string[], external: string[]) {
@@ -153,19 +160,17 @@ export function rustInMemory(
 		extra?.symbols ?? [],
 		(s) => `${s.file}::${s.qualifiedName}`,
 	);
-	const definitionOf = memoryDefinitions(symbolsOf);
 	const toHit = (reached: Reached): BlastHit => {
 		const { file, name } = splitKey(reached.key);
 		const fn = functions.find(
 			(f) => f.file === file && f.qualifiedName === name,
 		);
-		return hitOf(
-			reached,
-			definitionOf(reached)?.exported ?? fn?.exported ?? false,
-		);
+		const symbol = inOrder(symbolsOf(reached.key))[(reached.def ?? 1) - 1];
+		return hitOf(reached, symbol?.exported ?? fn?.exported ?? false);
 	};
 	return {
 		...rustTiers(walk.proved, extra ? walk.viaTrait : [], toHit),
+		target: targetFrom(inOrder(symbolsOf(targetKey))),
 		shared: { keys: walk.sharedKeys, calls: walk.sharedName },
 		// With `extra` these are listed as callers via a trait.
 		keptOut: extra ? 0 : walk.keptOut.length,
@@ -255,9 +260,22 @@ export function rustFromDb(
 	const exportedFn = db.prepare(
 		"SELECT MAX(exported) AS e FROM functions WHERE file = ? AND qualified_name = ?",
 	);
-	const definitions = db.prepare(
+	const symbols = db.prepare(
 		"SELECT exported, line, col, end_line, end_col FROM symbols WHERE key = ? ORDER BY name_line, name_col",
 	);
+	const definitionsOf = (key: string): Definition[] =>
+		(
+			symbols.all(key) as Array<{
+				exported: number;
+				line: number;
+				col: number;
+				end_line: number;
+				end_col: number;
+			}>
+		).map((r) => ({
+			exported: r.exported === 1,
+			range: rowRange(r.line, r.col, r.end_line, r.end_col),
+		}));
 	const kinds = db.prepare("SELECT kind FROM symbols WHERE key = ?");
 	// `IS NULL` is what the index on `trait_method_key` answers.
 	const unlinked = db.prepare(
@@ -266,23 +284,9 @@ export function rustFromDb(
 	const toHit = (reached: Reached): BlastHit => {
 		const { file, name } = splitKey(reached.key);
 		const fn = exportedFn.get(file, name) as { e: number | null };
-		const symbol = definitions.all(reached.key)[(reached.def ?? 1) - 1] as
-			| {
-					exported: number;
-					line: number;
-					col: number;
-					end_line: number;
-					end_col: number;
-			  }
-			| undefined;
-		const hit = hitOf(reached, (symbol?.exported ?? fn.e) === 1);
-		if (symbol)
-			hit.range = rowRange(
-				symbol.line,
-				symbol.col,
-				symbol.end_line,
-				symbol.end_col,
-			);
+		const symbol = definitionsOf(reached.key)[(reached.def ?? 1) - 1];
+		const hit = hitOf(reached, symbol?.exported ?? fn.e === 1);
+		if (symbol) hit.range = symbol.range;
 		if (reached.site) hit.callSite = reached.site;
 		return hit;
 	};
@@ -298,6 +302,7 @@ export function rustFromDb(
 		.all(targetKey) as Array<{ n: string }>;
 	return {
 		...rustTiers(walk.proved, walk.viaTrait, toHit),
+		target: targetFrom(definitionsOf(targetKey)),
 		shared: { keys: walk.sharedKeys, calls: walk.sharedName },
 		sections: traitSections(
 			implementing.map((r) => r.k),

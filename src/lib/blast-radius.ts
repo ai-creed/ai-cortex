@@ -144,7 +144,9 @@ export function queryBlastRadius(
 	const matchingFns = functions.filter(
 		(f) => f.file === target.file && f.qualifiedName === target.qualifiedName,
 	);
-	const exported = matchingFns.some((f) => f.exported);
+	// What is no function has no row there.
+	const own = matchingFns.length === 0 ? rust?.target : undefined;
+	const exported = own?.exported ?? matchingFns.some((f) => f.exported);
 	const overloadCount = matchingFns.length > 1 ? matchingFns.length : undefined;
 
 	const { tiers, totalAffected } =
@@ -295,7 +297,6 @@ export function queryBlastRadiusDb(
 				"SELECT exported FROM functions WHERE file = ? AND qualified_name = ?",
 			)
 			.all(target.file, target.qualifiedName) as Array<{ exported: number }>;
-		const exported = tfns.some((r) => r.exported === 1);
 		const overloadCount = tfns.length > 1 ? tfns.length : undefined;
 
 		const worktree = db
@@ -305,6 +306,8 @@ export function queryBlastRadiusDb(
 		const rust = isRust(target.file)
 			? rustFromDb(db, targetKey, maxHops)
 			: undefined;
+		const own = tfns.length === 0 ? rust?.target : undefined;
+		const exported = own?.exported ?? tfns.some((r) => r.exported === 1);
 
 		const { tiers, totalAffected } =
 			rust ?? keyWalkFromDb(db, targetKey, maxHops);
@@ -317,7 +320,8 @@ export function queryBlastRadiusDb(
 		);
 		const unresolvedEdges = unproved.total;
 
-		const targetRange = functionRanges(db)(target.file, target.qualifiedName);
+		const targetRange =
+			own?.range ?? functionRanges(db)(target.file, target.qualifiedName);
 		return {
 			target: {
 				qualifiedName: target.qualifiedName,
