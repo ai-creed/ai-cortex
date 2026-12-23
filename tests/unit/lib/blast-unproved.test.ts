@@ -67,6 +67,38 @@ it("orders entries", async () => {
 	);
 });
 
+it.each([
+	["lib/store.ts", 'import { Store } from "../lib/store";'],
+	["lib/store.ts", 'import { Store } from "../lib/store.js";'],
+	["lib/store.tsx", 'import { Store } from "../lib/store";'],
+	["lib/index.ts", 'import { Store } from "../lib";'],
+	["lib/index.ts", 'import { Store } from "../lib/index.js";'],
+	["lib/store.js", 'import { Store } from "../lib/store.js";'],
+])(
+	"puts the files that import %s first when they write %s",
+	async (target, line) => {
+		const { blast, inMemory } = await indexed({
+			[target]: "export class Store {\n\tsave() {}\n}\n",
+			...Object.fromEntries(
+				Array.from({ length: 25 }, (_, i) => [
+					`a/f${i}.ts`,
+					`export function f${i}(x) {\n\tx.save();\n}\n`,
+				]),
+			),
+			"z/user.ts": `${line}\nexport function use(s: Store) {\n\ts.save();\n}\n`,
+		});
+		for (const answer of [
+			blast("Store.save", target),
+			inMemory("Store.save", target),
+		]) {
+			const { total, entries } = answer.unprovedCallers!;
+			expect(total).toBe(26);
+			expect(entries).toHaveLength(20);
+			expect(entries[0].file).toBe("z/user.ts");
+		}
+	},
+);
+
 type Shown = {
 	files: Record<string, string>;
 	target: string;

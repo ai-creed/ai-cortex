@@ -37,7 +37,7 @@ import type {
 	TraitImplRow,
 } from "./models.js";
 
-export { stripTsExt, resolvePythonTargetFile } from "./symbol-resolver.js";
+export { resolvePythonTargetFile } from "./symbol-resolver.js";
 
 function makeEdge(from: string, to: string, raw: RawCallSite): CallEdge {
 	const edge: CallEdge = { from, to, kind: raw.kind };

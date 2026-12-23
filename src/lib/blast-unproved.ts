@@ -10,6 +10,7 @@ import {
 import { grouped, isRust, rowRange, splitKey } from "./blast-common.js";
 import type { LinkedCall } from "./blast-walk.js";
 import type { CallEdge, Range } from "./models.js";
+import { importPathsOf } from "./symbol-resolver.js";
 
 export type UnprovedReason =
 	| "unknown target"
@@ -241,10 +242,14 @@ export function memoryUnproved(
 			);
 			return own.length > 0 && own.every((s) => s.kind !== "method");
 		},
-		importersOf: (file) =>
-			new Set(
-				(extra?.imports ?? []).flatMap((e) => (e.to === file ? [e.from] : [])),
-			),
+		importersOf: (file) => {
+			const paths = importPathsOf(file);
+			return new Set(
+				(extra?.imports ?? []).flatMap((e) =>
+					paths.has(e.to) ? [e.from] : [],
+				),
+			);
+		},
 		callRefs: (file, fromLine, toLine) =>
 			refsIn(file)
 				.filter((r) => r.range.line >= fromLine && r.range.line <= toLine)
@@ -344,7 +349,11 @@ export function dbUnproved(db: Database.Database): UnprovedSource {
 			return n > 0 && !methods;
 		},
 		importersOf: (file) =>
-			new Set((importers.all(file) as Array<{ f: string }>).map((r) => r.f)),
+			new Set(
+				[...importPathsOf(file)]
+					.flatMap((to) => importers.all(to) as Array<{ f: string }>)
+					.map((r) => r.f),
+			),
 		callRefs: (file, fromLine, toLine) =>
 			(callRefs.all(file, fromLine, toLine) as RefColumns[]).map(valueOf),
 	};

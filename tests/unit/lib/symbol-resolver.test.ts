@@ -5,6 +5,7 @@ import {
 	buildReexportTable,
 	buildSymbolIndex,
 	findTargetFile,
+	importPathsOf,
 	resolveCFamilyFallback,
 	resolveName,
 	resolveRefs,
@@ -622,6 +623,17 @@ describe("findTargetFile", () => {
 		expect(findTargetFile("src/c", known, "ts")).toBeNull();
 		known.set("src/c.tsx", true);
 		expect(findTargetFile("src/c", known, "ts")).toBe("src/c.tsx");
+	});
+
+	it.each([
+		["src/a.tsx", ["src/a.tsx", "src/a"]],
+		["src/b/index.js", ["src/b/index.js", "src/b/index", "src/b"]],
+		["index.ts", ["index.ts", "index"]],
+		["src/a.py", ["src/a.py"]],
+		["inc/index.h", ["inc/index.h"]],
+		["src/index.rs", ["src/index.rs"]],
+	])("knows the paths that an import of %s has", (file, paths) => {
+		expect([...importPathsOf(file)]).toEqual(paths);
 	});
 
 	it("matches C-family includes exactly or by a unique basename", () => {

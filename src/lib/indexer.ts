@@ -14,7 +14,6 @@ import {
 	extractCallGraph,
 	extractCallGraphRaw,
 	resolveCallSites,
-	stripTsExt,
 } from "./call-graph.js";
 import { isAdapterExt } from "./adapters/index.js";
 import { ensureAdapters } from "./adapters/ensure.js";
@@ -37,7 +36,7 @@ import type {
 	TraitImplRow,
 } from "./models.js";
 import { resolveRepoIdentity } from "./repo-identity.js";
-import { resolveRefs } from "./symbol-resolver.js";
+import { importPathsOf, resolveRefs } from "./symbol-resolver.js";
 import { functionsFromSymbols } from "./symbols.js";
 
 type FileContentMap = Map<string, string>;
@@ -349,15 +348,6 @@ function fileOfKey(key: string): string {
 	return key.slice(0, key.indexOf("::"));
 }
 
-function importEdgeTargets(edgeTo: string, file: string): boolean {
-	const stripped = stripTsExt(file);
-	return (
-		edgeTo === stripped ||
-		edgeTo === stripped.replace(/\/index$/, "") ||
-		edgeTo === file
-	);
-}
-
 /**
  * Untouched files whose rows must be rebuilt: importers of a touched file,
  * plus one re-export hop (importers of a touched or affected file that has
@@ -369,14 +359,10 @@ function computeAffectedFiles(
 	existingReexports: ReexportRow[],
 ): Set<string> {
 	const importersOf = (targets: string[], skip: Set<string>): string[] => {
-		const out: string[] = [];
-		for (const edge of existingImports) {
-			if (skip.has(edge.from)) continue;
-			if (targets.some((t) => importEdgeTargets(edge.to, t))) {
-				out.push(edge.from);
-			}
-		}
-		return out;
+		const paths = new Set(targets.flatMap((t) => [...importPathsOf(t)]));
+		return existingImports
+			.filter((edge) => !skip.has(edge.from) && paths.has(edge.to))
+			.map((edge) => edge.from);
 	};
 
 	const affected = new Set(importersOf([...touchedSet], touchedSet));

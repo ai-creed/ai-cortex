@@ -42,6 +42,15 @@ export function stripTsExt(value: string): string {
 	return value.replace(/\.(ts|tsx|js|jsx)$/u, "");
 }
 
+/**
+ * The paths that an import of `file` may be stored with. An import of a TypeScript or JavaScript file is stored as it is
+ * written, without the extension, and an `index` file may be written as its folder.
+ */
+export function importPathsOf(file: string): ReadonlySet<string> {
+	const stripped = stripTsExt(file);
+	return new Set([file, stripped, stripped.replace(/\/index$/u, "")]);
+}
+
 export function resolveSpecifier(
 	fromSpecifier: string,
 	fromFile: string,
@@ -194,10 +203,16 @@ export function resolveCFamilyFallback(
 ): string | null {
 	const same = pickUnique(idx.byFile.get(file)?.get(fullName));
 	if (same) return symbolKey(file, same.qualifiedName);
-	const fromIncludes = pickIncludeCandidate(idx, file, fullName, includesByFile);
+	const fromIncludes = pickIncludeCandidate(
+		idx,
+		file,
+		fullName,
+		includesByFile,
+	);
 	if (fromIncludes !== undefined) return fromIncludes;
 	const live = idx.liveByName.get(fullName);
-	if (live && live.length === 1) return symbolKey(live[0].file, live[0].qualifiedName);
+	if (live && live.length === 1)
+		return symbolKey(live[0].file, live[0].qualifiedName);
 	return null;
 }
 
