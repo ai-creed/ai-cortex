@@ -1,5 +1,5 @@
 import { words } from "../std-table.js";
-import type { Ty } from "../types.js";
+import { TOO_LARGE, type Ty } from "../types.js";
 
 export const UNKNOWN: Ty = { k: "unknown" };
 // The type of an expression that does not return. A branch of this type leaves the others to decide.
@@ -101,14 +101,15 @@ export const oneOf = (types: Ty[]): Ty =>
 export function mergeGated(entries: { gated: boolean }[], types: Ty[]): Ty {
 	const always = types.filter((_, i) => !entries[i].gated);
 	if (always.length === types.length) return mergeAll(types);
-	const ways = types
-		.filter((_, i) => entries[i].gated)
-		.map((type) => mergeAll([...always, type]));
-	return oneOf(always.length > 0 ? [mergeAll(always), ...ways] : ways);
+	const gated = types.filter((_, i) => entries[i].gated);
+	if (always.length === 0) return oneOf(gated);
+	const whole = mergeAll(always);
+	return oneOf([whole, ...gated.map((type) => merge(whole, type))]);
 }
 
 /** The written type, with what the value shows for the parts written as `_`. */
 export function fill(written: Ty, value: Ty): Ty {
+	if (written === TOO_LARGE) return written;
 	if (written.k === "unknown") return value;
 	if (written.k === "ref" && value.k === "ref")
 		return { ...written, to: fill(written.to, value.to) };

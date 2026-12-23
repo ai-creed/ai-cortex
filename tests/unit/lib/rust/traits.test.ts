@@ -11,7 +11,9 @@ import {
 	buildMethodIndex,
 	hasTrait,
 	lookupMethod,
+	parameterType,
 } from "../../../../src/lib/rust/methods.js";
+import { substitute } from "../../../../src/lib/rust/methods/traits.js";
 import { buildModules } from "../../../../src/lib/rust/modules.js";
 import { parseRust } from "../../../../src/lib/rust/source.js";
 import type { Ty } from "../../../../src/lib/rust/types.js";
@@ -737,6 +739,17 @@ it("takes unknown references in an argument as an unknown type", () => {
 	expect(lookupMethod(index, receiver, "clone", scope)).toEqual({
 		kind: "outside",
 	});
+});
+
+it("does not know a type when what its parameters stand for is too much", () => {
+	const std = (name: string, args: Ty[]): Ty => ({ k: "std", name, args });
+	const tuple = (n: number, part: Ty): Ty => std("tuple", Array(n).fill(part));
+	const stands = (n: number) => new Map([["T", tuple(n, std("u8", []))]]);
+	const pattern = tuple(20, parameterType("T"));
+	expect(substitute(pattern, stands(5))).toEqual(
+		tuple(20, tuple(5, std("u8", []))),
+	);
+	expect(substitute(pattern, stands(20))).toEqual({ k: "unknown" });
 });
 
 const blanket = (bound: string, receiver: string): string =>

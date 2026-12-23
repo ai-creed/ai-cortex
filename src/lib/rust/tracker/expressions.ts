@@ -4,7 +4,7 @@ import { nextStep } from "../methods.js";
 import { resolvePath } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
 import { words } from "../std-table.js";
-import { type Ty, typeOf } from "../types.js";
+import { limited, type Ty, typeOf } from "../types.js";
 import { call, expect, passedByName, structLiteral } from "./calls.js";
 import { bindPattern } from "./patterns.js";
 import {
@@ -103,9 +103,9 @@ export function expression(
 	const chain = [node];
 	for (let part = firstPart(node); part; part = firstPart(part))
 		chain.push(part);
-	let type = leaf(walk, chain.pop()!, frame, context);
+	let type = limited(leaf(walk, chain.pop()!, frame, context));
 	while (chain.length > 0)
-		type = combine(walk, chain.pop()!, type, frame, context);
+		type = limited(combine(walk, chain.pop()!, type, frame, context));
 	return type;
 }
 

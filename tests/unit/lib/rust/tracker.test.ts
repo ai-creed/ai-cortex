@@ -1938,6 +1938,98 @@ mod own { pub struct Vec; impl Vec { pub fn new() -> Vec { Vec } } }`;
 	},
 );
 
+describe("types that are made of other types", () => {
+	/** The items, parameters and body of code that reaches a `Store` through a type of `n` levels. */
+	type Shape = (n: number) => [items: string, params: string, body: string];
+	const range = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
+	/** `n` variables, each made from the one before, and the way back from the last one to the `Store`. */
+	const chain =
+		(next: (x: string) => string, back: string): Shape =>
+		(n) => {
+			const lines = range(n).map((i) => `let x${i + 1} ${next(`x${i}`)};`);
+			const body = `let x0 = Store; ${lines.join(" ")} x${n}${back.repeat(n)}`;
+			return ["", "", body];
+		};
+	const doubling: [string, Shape][] = [
+		["a tuple", chain((x) => `= (${x}, ${x})`, ".0")],
+		["an array", chain((x) => `= [(${x}, ${x})]`, "[0].1")],
+		["an Option", chain((x) => `= Some((${x}, ${x}))`, ".unwrap().0")],
+		["a written type", chain((x) => `: (_, _) = (${x}, ${x})`, ".1")],
+		[
+			"branches",
+			chain(
+				(x) =>
+					`= if b() { (Some(${x}), None) } else { (None, Some((${x}, ${x}))) }`,
+				".0.unwrap()",
+			),
+		],
+		[
+			"the results of a method",
+			(n) => [
+				"pub struct W<T> { pub v: T } impl<T> W<T> { pub fn twice(self) -> W<(T, T)> { todo!() } }",
+				"a: W<Store>",
+				`a${".twice()".repeat(n)}.v${".0".repeat(n)}`,
+			],
+		],
+		[
+			"an alias",
+			(n) => [
+				`${range(n)
+					.map((i) => `type A${i} = (A${i + 1}, A${i + 1});`)
+					.join("\n")}\ntype A${n} = Store;`,
+				"a: A0",
+				`a${".0".repeat(n)}`,
+			],
+		],
+		[
+			"a generic alias",
+			(n) => [
+				"type Pair<T> = (T, T);",
+				`a: ${"Pair<".repeat(n)}Store${">".repeat(n)}`,
+				`a${".0".repeat(n)}`,
+			],
+		],
+		[
+			"the defaults of a struct",
+			(n) => [
+				`${range(n)
+					.map((i) => `pub struct S${i}<T = (S${i + 1}, S${i + 1})>(T);`)
+					.join("\n")}\ntype S${n} = Store;`,
+				"a: S0",
+				`a${".0.0".repeat(n)}`,
+			],
+		],
+		[
+			"the steps of a dereference",
+			(n) => [
+				`${range(n)
+					.map(
+						(i) =>
+							`pub struct D${i}<T>(Box<T>); impl<T> std::ops::Deref for D${i}<T> { type Target = D${i + 1}<(T, T)>; fn deref(&self) -> &Self::Target { todo!() } }`,
+					)
+					.join("\n")}\npub struct D${n}<T> { pub v: T }`,
+				"a: D0<Store>",
+				`a.v${".0".repeat(n)}`,
+			],
+		],
+	];
+
+	it.each(doubling)("follows %s", async (_n, shape) => {
+		const [items, params, body] = shape(4);
+		const code = `${PRELUDE}\n${items}`;
+		expect(await probe(code, params, `${body}.hit();`, "hit")).toEqual([HIT]);
+	});
+
+	// Each level doubles the parts, so that a few lines more would take all memory.
+	it.each(doubling)("gives up on %s with too many parts", async (_n, shape) => {
+		const [items, params, body] = shape(9);
+		const code = `${PRELUDE}\n${items}`;
+		expect(await probe(code, params, `${body}.hit();`, "hit")).toEqual([
+			"::hit",
+		]);
+	});
+});
+
 describe("deep expressions", () => {
 	const HITS = `${PRELUDE}\npub fn t(s: &Store, b: bool) {`;
 

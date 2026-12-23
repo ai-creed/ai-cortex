@@ -50,6 +50,7 @@ type Context = {
 	generics: Names;
 	graph: ModuleGraph;
 	aliases: ReadonlySet<Decl>; // the aliases that are being expanded
+	budget: { left: number }; // the parts that may still be read for the type at hand
 };
 
 type Path = { segments: string[]; args: Node | null };
@@ -57,6 +58,29 @@ type Path = { segments: string[]; args: Node | null };
 const UNKNOWN: Ty = { k: "unknown" };
 const UNIT: Ty = { k: "std", name: "tuple", args: [] };
 const MAX_ALIASES = 16;
+
+// The largest type in the source of 870 crates has 65 parts.
+const MAX_PARTS = 256;
+
+/** The type of what has more parts than any real type. */
+export const TOO_LARGE: Ty = { k: "unknown" };
+
+/**
+ * `t` unless it has too many parts. A line can make a type of twice the size of the one before out of parts that both
+ * halves share, and what reads or prints such a type does not see that they are shared. So each type that outlives the
+ * expression it is made for goes through here.
+ */
+export function limited(t: Ty): Ty {
+	let left = MAX_PARTS;
+	const fits = (at: Ty): boolean => {
+		if (at.k === "bound") left -= at.traits.length + at.outside.length;
+		if (--left < 0) return false;
+		if (at.k === "ref" || at.k === "maybeRef") return fits(at.to);
+		if (at.k === "repo" || at.k === "std") return at.args.every(fits);
+		return at.k !== "bound" || !at.target || fits(at.target);
+	};
+	return fits(t) ? t : TOO_LARGE;
+}
 
 /** Std traits with `Sized` as a supertrait. */
 const BRINGS_SIZED = words(
@@ -181,6 +205,7 @@ const contextOf = (context: Context, decl: Decl, generics: Names): Context => ({
 	self: UNKNOWN,
 	generics,
 	aliases: new Set([...context.aliases, decl]),
+	budget: context.budget,
 });
 
 /** One type for each type or const parameter of `decl`: the one written, else the default unless rustc infers it. */
@@ -198,6 +223,8 @@ function parametersOf(
 		context.graph.files.get(decl.file)!.source,
 	);
 	const ranges = rangesOf(parameters);
+	context.budget.left -= parameters.length;
+	if (context.budget.left < 0) return { args, generics };
 	parameters.forEach(({ node }, i) => {
 		const name = node.childForFieldName("name");
 		const fallback = node.childForFieldName("default_type");
@@ -379,6 +406,7 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 	const queue = [...bounds];
 	// Wrappers are replaced by what they hold while the queue is read, in source order.
 	for (const [i, bound] of queue.entries()) {
+		if (--context.budget.left < 0) return TOO_LARGE;
 		switch (bound.type) {
 			case "lifetime":
 			case "use_bounds":
@@ -444,6 +472,7 @@ function implTrait(context: Context, node: Node): Ty {
 }
 
 function read(context: Context, node: Node): Ty {
+	if (--context.budget.left < 0) return TOO_LARGE;
 	const field = (name: string): Ty => {
 		const child = node.childForFieldName(name);
 		return child ? read(context, child) : UNKNOWN;
@@ -519,16 +548,30 @@ function read(context: Context, node: Node): Ty {
 	}
 }
 
+const contextAt = (
+	scope: Scope,
+	self: Ty,
+	generics: Names,
+	graph: ModuleGraph,
+): Context => ({
+	scope,
+	self,
+	generics,
+	graph,
+	aliases: new Set(),
+	budget: { left: MAX_PARTS },
+});
+
+/** The type that `make` reads with `context`, unless it or the way to it is too large. */
+function within(context: Context, make: () => Ty): Ty {
+	const type = limited(make());
+	return context.budget.left < 0 ? TOO_LARGE : type;
+}
+
 /** Whether `Self` in a repo trait is sized. */
 export function bringsSized(trait: Decl, graph: ModuleGraph): boolean {
-	const context: Context = {
-		scope: { file: trait.file, modPath: trait.modPath, locals: [] },
-		self: UNKNOWN,
-		generics: new Map(),
-		graph,
-		aliases: new Set(),
-	};
-	return traitBringsSized(context, trait);
+	const scope = { file: trait.file, modPath: trait.modPath, locals: [] };
+	return traitBringsSized(contextAt(scope, UNKNOWN, new Map(), graph), trait);
 }
 
 /** The type that `node` writes. `generics`: what each generic parameter around it stands for. */
@@ -539,8 +582,8 @@ export function typeOf(
 	generics: Names,
 	graph: ModuleGraph,
 ): Ty {
-	const context = { scope, self, generics, graph, aliases: new Set<Decl>() };
-	return node ? read(context, node) : UNKNOWN;
+	const context = contextAt(scope, self, generics, graph);
+	return node ? within(context, () => read(context, node)) : UNKNOWN;
 }
 
 /** The type that a path in an expression or a pattern names, such as the `Store` of `Store::open`. */
@@ -551,8 +594,8 @@ export function namedType(
 	generics: Names,
 	graph: ModuleGraph,
 ): Ty {
-	const context = { scope, self, generics, graph, aliases: new Set<Decl>() };
-	return named(context, node, true);
+	const context = contextAt(scope, self, generics, graph);
+	return within(context, () => named(context, node, true));
 }
 
 /** The type of a generic parameter from its bounds, or of `dyn` and `impl` with these bounds. */
@@ -564,8 +607,8 @@ export function boundOf(
 	generics: Names,
 	graph: ModuleGraph,
 ): Ty {
-	const context = { scope, self, generics, graph, aliases: new Set<Decl>() };
-	return bounded(context, bounds, dyn);
+	const context = contextAt(scope, self, generics, graph);
+	return within(context, () => bounded(context, bounds, dyn));
 }
 
 export function printTy(t: Ty): string {

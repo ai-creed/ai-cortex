@@ -7,7 +7,7 @@ import {
 	SUPERTRAITS,
 } from "../std-names.js";
 import { POINTERS, words } from "../std-table.js";
-import { type Ty, typeOf } from "../types.js";
+import { limited, type Ty, typeOf } from "../types.js";
 import {
 	type ImplHeader,
 	isParameter,
@@ -272,11 +272,14 @@ export function match(pattern: Ty, actual: Ty, into: Bindings): Known {
 
 /** `type` with each parameter replaced by what `bound` has for it. */
 export function substitute(type: Ty, bound: ReadonlyMap<string, Ty>): Ty {
-	if (isParameter(type)) return bound.get(type.name.slice(1)) ?? UNKNOWN;
-	if (type.k === "ref") return ref(substitute(type.to, bound), type.mut);
-	return type.k === "repo" || type.k === "std"
-		? { ...type, args: type.args.map((arg) => substitute(arg, bound)) }
-		: type;
+	const replace = (t: Ty): Ty => {
+		if (isParameter(t)) return bound.get(t.name.slice(1)) ?? UNKNOWN;
+		if (t.k === "ref") return ref(replace(t.to), t.mut);
+		return t.k === "repo" || t.k === "std"
+			? { ...t, args: t.args.map(replace) }
+			: t;
+	};
+	return limited(replace(type));
 }
 
 /** Whether what an `impl` writes as its target cannot name the type at all. */

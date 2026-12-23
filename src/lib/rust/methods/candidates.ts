@@ -557,9 +557,12 @@ export function traitCandidates(
 	return found;
 }
 
-/** Whether std may have an inherent method of the name for the type, or for what a pointer holds. */
-function mayBeStd(type: Ty, shape: string, name: string): boolean {
-	if ((shape.match(/[&<]/gu)?.length ?? 0) > 1) return false;
+/**
+ * Whether std may have an inherent method of the name for the type, or for what a pointer holds. `depth`: the references
+ * and pointers that the method takes the type behind.
+ */
+function mayBeStd(type: Ty, depth: number, name: string): boolean {
+	if (depth > 1) return false;
 	const isPlain = (t: Ty) => t.k === "std" && !isPointer(t);
 	const behind = (t: Ty): Ty =>
 		isPointer(t)
@@ -599,13 +602,13 @@ export function looseCandidates(query: Query, type: Ty): Candidate[] {
 }
 
 /** What may be in the places of `type` without the source showing it. */
-function unseen(query: Query, type: Ty, shape: string): Candidate[] {
+function unseen(query: Query, type: Ty, depth: number): Candidate[] {
 	const found: Candidate[] = [];
 	if (mayBeMacro(query, type))
 		found.push(
 			candidate(type, { target: "unknown", inherent: true, unseen: "macro" }),
 		);
-	if (mayBeStd(type, shape, query.name))
+	if (mayBeStd(type, depth, query.name))
 		found.push(
 			candidate(type, {
 				target: "outside",
@@ -659,12 +662,12 @@ function ownUnseen(query: Query, type: Ty, shape: string): Candidate[] {
 }
 
 export function candidatesAt(query: Query, place: Ty): Candidate[] {
-	const found = views(place).flatMap(([type, shape]) => [
+	const found = views(place).flatMap(([type, shape], depth) => [
 		...inherentCandidates(query, type, shape),
 		...traitsFor(query).flatMap((trait) =>
 			traitCandidates(query, trait, type, shape),
 		),
-		...unseen(query, type, shape),
+		...unseen(query, type, depth),
 		...openTraitCandidates(query, type),
 		...ownUnseen(query, type, shape),
 	]);

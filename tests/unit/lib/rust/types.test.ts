@@ -227,6 +227,31 @@ it.each([
 	expect(ty(written, extra)).toBe(want);
 });
 
+describe("types with many parts", () => {
+	const wide = (levels: number): string =>
+		`${Array.from({ length: levels }, (_, i) => `type A${i} = (${Array(8).fill(`A${i + 1}`)});`).join("\n")}\ntype A${levels} = Store;`;
+
+	it("reads a type of ordinary size whole", () => {
+		expect(ty("A0", wide(2))).toBe(
+			`tuple<${Array(8).fill(`tuple<${Array(8).fill("Store")}>`)}>`,
+		);
+	});
+
+	it.each([
+		["the type itself", "A0", wide(3)],
+		["what an alias leaves out", "First<Store, A0>", wide(3)],
+		["a long tuple", `(${Array(300).fill("Store")})`, ""],
+		[
+			"the bounds of dyn",
+			`Box<dyn ${Array(300).fill("Port").join(" + ")}>`,
+			"",
+		],
+	])("does not know a type when too much is in %s", (_n, written, extra) => {
+		const first = "type First<T, U> = T;";
+		expect(ty(written, `${first}\n${extra}`)).toBe("?");
+	});
+});
+
 it("keeps a declared primitive name apart from the primitive", () => {
 	expect(read("str", "struct str;").k).toBe("repo");
 	expect(read("str", "items!();").k).toBe("std");
