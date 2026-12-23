@@ -16,7 +16,7 @@ import {
 	subjectOf,
 } from "../lists.js";
 import { addTo, memberKey, scopeAt, segmentsIn } from "../module-graph.js";
-import { implTypes } from "../module-lookup.js";
+import { bothOf, implTypes } from "../module-lookup.js";
 import type { ModuleGraph, Scope } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
 import { STD_TRAITS } from "../std-names.js";
@@ -31,9 +31,11 @@ import {
 } from "./aliases.js";
 import {
 	type BoundRef,
+	lastName,
+	type Meaning,
 	readBounds,
-	traitAt,
 	type TraitRef,
+	traitsAt,
 } from "./trait-refs.js";
 
 /**
@@ -75,8 +77,9 @@ export type InherentImpl = ImplHeader & { methods: Map<string, Method[]> };
 
 export type TraitImpl = ImplHeader & {
 	trait: TraitRef;
-	unique: boolean; // two such impls of one trait cannot cover one type
+	plain: boolean; // its trait has no arguments, so two such impls of one trait cannot cover one type
 	written: Map<string, Method[]>;
+	writtenWays: Ways; // those of the item itself; `ways` also says where its path names the trait
 	derefTarget: Ty | null; // `type Target`, of a `Deref`
 };
 
@@ -90,7 +93,7 @@ export type TraitInfo = {
 
 /** An `impl` that the declarations do not hold: in a body, or for a type that they cannot name. */
 export type LooseImpl = Pick<ImplHeader, "target" | "words"> & {
-	trait: string | null; // the last name of its trait
+	traits: ReadonlySet<string>; // the last names that its trait may have; none for an inherent one
 	of: TraitRef | null; // its trait, unless that has arguments: then there may be others for the same type
 	methods: Set<string>;
 };
@@ -117,7 +120,9 @@ export type MethodIndex = {
 	loose: Map<string, LooseImpl[]>; // by the name of a method
 	looseTraits: Map<string, LooseImpl[]>; // by the last name of the trait
 	derives: Map<string, Derive[]>; // by the key of the type
+	unnamed: ImplsOfTrait; // those whose trait did not resolve
 	methodNames: Set<string>;
+	aliases: Aliases;
 	cache: Map<string, unknown>; // answers that the lookup keeps
 };
 
@@ -350,6 +355,7 @@ function addTraitImpl(index: MethodIndex, impl: TraitImpl): void {
 		addTo(to.byTarget, targetKey(impl.target) ?? "*", impl);
 	};
 	add(index.traitImpls);
+	if (impl.trait.k === "unknown") add(index.unnamed);
 	let own = index.traitImpls.byTrait.get(impl.trait.id);
 	if (!own) {
 		own = { all: [], byTarget: new Map() };
@@ -375,6 +381,7 @@ export function buildMethodIndex(
 	files: ReadonlyMap<string, FileDecls>,
 	graph: ModuleGraph,
 ): MethodIndex {
+	const aliases = aliasesOf(graph);
 	const index: MethodIndex = {
 		graph,
 		inherent: new Map(),
@@ -385,10 +392,11 @@ export function buildMethodIndex(
 		loose: new Map(),
 		looseTraits: new Map(),
 		derives: new Map(),
+		unnamed: { all: [], byTarget: new Map() },
 		methodNames: new Set(),
+		aliases,
 		cache: new Map(),
 	};
-	const aliases = aliasesOf(graph);
 	for (const file of files.values()) addTypes(index, file);
 	for (const file of files.values()) addImpls(index, file, aliases);
 	for (const [name, methods] of STD_TRAITS)
@@ -424,9 +432,9 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 		}
 		const scope = implScope(file, impl);
 		const segments = segmentsIn(impl.trait, file.source);
-		const trait: TraitRef = segments
-			? traitAt(graph, scope, segments)
-			: { k: "unknown", id: "u:", name: "" };
+		const traits: Meaning[] = segments
+			? traitsAt(graph, scope, segments)
+			: [{ trait: { k: "unknown", id: "u:", name: "" }, ways: null }];
 		const generics = new Map(
 			[...header.params.keys()].map((n) => [n, parameterType(n)]),
 		);
@@ -435,14 +443,27 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 			.filter((m) => m.kind === "type" && m.name === "Target")
 			.flatMap((m) => m.node.childForFieldName("type") ?? [])
 			.map((node) => typeOf(node, scope, header.target, generics, graph));
-		addTraitImpl(index, {
+		const own = {
 			...header,
-			trait,
-			unique: trait.k !== "unknown" && !hasTraitArgs(impl.trait),
+			plain: !hasTraitArgs(impl.trait),
 			written: byName,
+			writtenWays: header.ways,
 			derefTarget: targets.length === 0 ? null : targets.reduce(common),
-		});
-		for (const name of byName.keys()) nameTrait(index, name, trait);
+		};
+		for (const [i, { trait, ways }] of traits.entries()) {
+			const isOnly = traits.length === 1;
+			addTraitImpl(index, {
+				...own,
+				trait,
+				ways: isOnly
+					? header.ways
+					: ((ways && bothOf(header.ways, ways)) ?? [
+							// A condition that no `cfg` around a call implies.
+							[`cfg(?${impl.type.startIndex}.${i})`],
+						]),
+			});
+			for (const name of byName.keys()) nameTrait(index, name, trait);
+		}
 	}
 	addRest(index, file, known, aliases);
 }
@@ -467,7 +488,7 @@ function addInherent(
 		addLoose(index, {
 			target,
 			words: entry.words,
-			trait: null,
+			traits: new Set(),
 			of: null,
 			methods: new Set(entry.methods.keys()),
 		});
@@ -475,7 +496,7 @@ function addInherent(
 
 function addLoose(index: MethodIndex, impl: LooseImpl): void {
 	for (const name of impl.methods) addTo(index.loose, name, impl);
-	if (impl.trait !== null) addTo(index.looseTraits, impl.trait, impl);
+	for (const name of impl.traits) addTo(index.looseTraits, name, impl);
 }
 
 /** The scope in which something is written that the declarations do not hold. */
@@ -526,19 +547,23 @@ function addRest(
 		);
 		const trait = node.childForFieldName("trait");
 		const path = trait && segmentsIn(trait, file.source);
-		const traitName = path?.at(-1) ?? null;
-		if (traitName !== null)
-			for (const name of defaultsOf(index, file, traitName)) methods.add(name);
 		const { graph } = index;
 		const scope = scopeAround(file, node);
 		const generics = new Map(parameters.map((n) => [n, parameterType(n)]));
-		const named = path && traitAt(graph, scope, path);
+		const named = path ? traitsAt(graph, scope, path) : [];
+		// An import may give the trait another name than the one that the path writes.
+		const traits = new Set(
+			path ? [path.at(-1)!, ...named.map((n) => lastName(n.trait))] : [],
+		);
+		for (const one of traits)
+			for (const name of defaultsOf(index, file, one)) methods.add(name);
+		const [first] = named;
+		const isOne = named.length === 1 && first.trait.k !== "unknown";
 		addLoose(index, {
 			target: typeOf(type, scope, UNKNOWN, generics, graph),
 			words: namesFor(graph, scope, type, parameters, aliases),
-			trait: traitName,
-			of:
-				named && named.k !== "unknown" && !hasTraitArgs(trait!) ? named : null,
+			traits,
+			of: isOne && !hasTraitArgs(trait!) ? first.trait : null,
 			methods,
 		});
 	}

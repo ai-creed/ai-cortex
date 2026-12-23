@@ -22,6 +22,7 @@ import { mayBeAlias, POINTERS, words } from "../std-table.js";
 import { limited, type OwnTraits, type Ty, tyKey, typeOf } from "../types.js";
 import {
 	type ImplHeader,
+	type ImplsOfTrait,
 	isParameter,
 	type LooseImpl,
 	type MethodIndex,
@@ -582,10 +583,17 @@ export function implsFor(
 	type: Ty,
 ): readonly TraitImpl[] {
 	const own = env.index.traitImpls.byTrait.get(trait.id);
-	if (!own) return [];
+	return own ? implsAmong(own, type) : [];
+}
+
+/** Those of a list of impls that may cover the type. */
+export function implsAmong(
+	{ all, byTarget }: ImplsOfTrait,
+	type: Ty,
+): readonly TraitImpl[] {
 	const key = targetKey(type);
-	if (key === null || key === OUTSIDE || deepBase(type)) return own.all;
-	return [key, OUTSIDE, "*"].flatMap((k) => own.byTarget.get(k) ?? []);
+	if (key === null || key === OUTSIDE || deepBase(type)) return all;
+	return [key, OUTSIDE, "*"].flatMap((k) => byTarget.get(k) ?? []);
 }
 
 /** The type that is left without the references and pointers around it. */
@@ -645,7 +653,7 @@ export function mayBeLoose(
 	type: Ty,
 ): boolean {
 	// Only a type of the repo has impls without a trait.
-	if (impl.trait === null && type.k !== "repo" && type.k !== "bound")
+	if (impl.traits.size === 0 && type.k !== "repo" && type.k !== "bound")
 		return false;
 	return impl.target.k === "unknown"
 		? !isNotNamed(impl, type)

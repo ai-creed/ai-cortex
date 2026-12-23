@@ -205,6 +205,35 @@ export function resolvePath(
 	return decided;
 }
 
+/** All that a path may mean for the code of `scope`, where it is compiled. */
+export function meaningsOf(
+	graph: ModuleGraph,
+	scope: Scope,
+	segments: readonly string[],
+	ns: "type" | "value",
+): Target[] {
+	const held = heldInEach(graph, scope);
+	const readings = modulesAt(graph, scope.file, scope.modPath).map(
+		(module, i) =>
+			leftUnder(
+				resolveSegments(
+					graph,
+					module,
+					localBlocks(graph, module, scope.locals),
+					segments,
+					ns,
+					undefined,
+					false,
+				),
+				() => held[i],
+			),
+	);
+	const all = unique(readings.flat());
+	if (readings.length < 2) return all;
+	// Nothing tells of which of the modules a condition is.
+	return all.map((t) => ({ ...t, only: undefined, unless: undefined }));
+}
+
 /** Whether more than one item of the repo may be meant. Those that share a key count as one. */
 const isAmbiguous = (found: Resolution): boolean =>
 	found.kind === "decls" &&

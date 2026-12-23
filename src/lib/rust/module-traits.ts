@@ -13,6 +13,7 @@ import {
 import { localBlocks } from "./module-imports.js";
 import {
 	conditionsFor,
+	isTypeElsewhere,
 	isUnresolved,
 	leftUnder,
 	visible,
@@ -79,8 +80,10 @@ function broughtInto(
 			if (isUnresolved(imp)) {
 				unresolved();
 			} else if (!imp.use.glob) {
+				const isNoTrait = at.imports === imports && isTypeElsewhere(at, imp);
 				for (const target of types) {
 					if (target.kind === "unknown") unresolved();
+					else if (target.kind === "outside" && isNoTrait) continue;
 					else if (target.kind === "outside")
 						found.push({
 							path: target.path,

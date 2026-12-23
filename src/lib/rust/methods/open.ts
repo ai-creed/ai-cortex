@@ -141,12 +141,21 @@ function read(index: MethodIndex): Openness {
 	return { keys, names };
 }
 
-/** Whether a macro may add methods or impls to a type or trait of the repo. */
-export function isOpen(index: MethodIndex, decl: Decl): boolean {
+function opennessOf(index: MethodIndex): Openness {
 	let open = index.cache.get("open") as Openness | undefined;
 	if (!open) {
 		open = read(index);
 		index.cache.set("open", open);
 	}
-	return open.keys.has(decl.key) || open.names.has(decl.name);
+	return open;
 }
+
+/** Whether a macro may add methods or impls to a type or trait of the repo. */
+export function isOpen(index: MethodIndex, decl: Decl): boolean {
+	const { keys, names } = opennessOf(index);
+	return keys.has(decl.key) || names.has(decl.name);
+}
+
+/** Whether a macro holds the name or is given it, and so may define what is called so. */
+export const isGivenToMacro = (index: MethodIndex, name: string): boolean =>
+	opennessOf(index).names.has(name);

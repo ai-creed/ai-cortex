@@ -18,11 +18,19 @@ import { LISTED_MACROS } from "../source.js";
 import { mayBeAlias, words } from "../std-table.js";
 import { PLAIN_MACROS } from "./open.js";
 
+/** What the body of a trait holds that a macro writes. */
+type Body = {
+	names: Set<string>; // of its functions and in the calls of macros; "$" may be any
+	called: Set<string>; // macros
+};
+
 /** The names that stand for a type of another name. */
 export type Aliases = {
 	written: ReadonlySet<string>; // type aliases and renamed imports
 	generated: ReadonlySet<string>; // those that a macro may define
 	types: ReadonlySet<string>; // the names of the types themselves, also those that macros define
+	traits: ReadonlyMap<string, Body>; // those that macros write, "$" for a name that is given
+	writersOf: (name: string) => ReadonlySet<string>; // the macros of the repo that may write such a function
 	hidden: boolean; // there is code that is not read, which may define any name
 };
 
@@ -36,28 +44,105 @@ type Named = {
 	types: ReadonlySet<string>; // that it defines
 	aliases: ReadonlySet<string>; // what stands behind `type`, and behind `as` in a `use` line
 	called: ReadonlySet<string>; // macros
+	functions: ReadonlySet<string>; // that it may write: behind `fn`, or in the call of a macro
+	defined: readonly { name: string; text: string }[]; // macros, without those inside of them
 };
 
-function namedIn(text: string): Named {
+const nameAt = (tokens: Tokens, i: number): string | undefined =>
+	tokens.text(i) === "$" ? "$" : tokens.name(i);
+
+/** The `{` of the trait whose `trait` stands at `at`, or a place without one. */
+function bodyOf(tokens: Tokens, at: number): number {
+	let i = at + 1;
+	while (i < tokens.list.length && !/^(?:;|trait)$/u.test(tokens.text(i))) {
+		const behind = tokens.treeEnd(i) ?? i + 1;
+		// Braces are the value of a constant too: `<const N: usize = { 3 }>`.
+		const isValue =
+			/^[=<]$/u.test(tokens.text(i - 1)) || tokens.text(behind) === ">";
+		if (tokens.text(i) === "{" && !isValue) return i;
+		i = behind;
+	}
+	return -1;
+}
+
+// What stands around a part of an item that the macro is given, where the part is no item itself.
+const BEFORE_PART = words("fn type const where mut dyn impl -> & + : = < ,");
+const BEHIND_PART = words("fn type const unsafe async extern");
+
+/** Adds what the trait whose `trait` stands at `at` may declare. */
+function readTrait(tokens: Tokens, at: number, { names, called }: Body): void {
+	const open = bodyOf(tokens, at);
+	const end = tokens.closers.get(open);
+	// The macro is given the body as well.
+	if (end === undefined) names.add("$");
+	const isPart = (i: number): boolean =>
+		BEFORE_PART.has(tokens.text(i - 1)) || BEHIND_PART.has(tokens.text(i + 2));
+	let i = open + 1;
+	while (end !== undefined && i < end) {
+		const before = tokens.text(i - 1);
+		const word = tokens.text(i);
+		let behind = tokens.treeEnd(i) ?? i + 1;
+		if (tokens.isVariable(i)) {
+			if (!isPart(i)) names.add("$");
+			behind = i + 2;
+		} else if (word === "(" && before === "$") {
+			behind = i + 1; // what is repeated stands in the trait itself
+		} else if (word === "fn" && tokens.text(i + 1) !== "(") {
+			names.add(nameAt(tokens, i + 1) ?? "$");
+		} else if (tokens.isWord(i) && tokens.text(i + 1) === "!") {
+			behind = tokens.treeEnd(i + 2) ?? i + 3;
+			called.add(word);
+			for (let to = i + 3; to < behind; to++) {
+				const name = nameAt(tokens, to);
+				if (name) names.add(name);
+			}
+		}
+		i = behind;
+	}
+}
+
+function namedIn(text: string, traits: Map<string, Body>): Named {
 	const tokens = Tokens.of(text);
-	const nameAt = (i: number): string | undefined =>
-		tokens.text(i) === "$" ? "$" : tokens.name(i);
 	const all = new Set<string>();
 	const types = new Set<string>();
 	const aliases = new Set<string>();
 	const called = new Set<string>();
+	const functions = new Set<string>();
+	let calledTo = 0;
+	const defined: { name: string; text: string }[] = [];
+	let definedTo = 0;
 	let isImport = false;
 	let isApart = false; // `type` or `use` is an argument of its own, and any name may belong to it
 	for (let i = 0; i < tokens.list.length; i++) {
 		const word = tokens.text(i);
-		const name = nameAt(i);
+		const name = nameAt(tokens, i);
 		if (name) all.add(name);
+		if (name && (i < calledTo || tokens.text(i - 1) === "fn"))
+			functions.add(name);
 		if (word === ";") isImport = false;
 		const behind = tokens.isVariable(i) ? i + 2 : i + 1;
-		if (name && tokens.text(behind) === "!" && tokens.closers.has(behind + 1))
+		const callEnd = tokens.closers.get(behind + 1);
+		if (name && tokens.text(behind) === "!" && callEnd !== undefined) {
 			called.add(name);
+			calledTo = Math.max(calledTo, callEnd);
+		}
 		if (tokens.text(i - 1) === "$") continue;
-		const next = nameAt(i + 1);
+		const next = nameAt(tokens, i + 1);
+		const macro = word === "macro_rules" && tokens.name(i + 2);
+		const close = tokens.closers.get(i + 3);
+		if (macro && close !== undefined && i >= definedTo) {
+			const { start } = tokens.list[i];
+			defined.push({
+				name: macro,
+				text: text.slice(start, tokens.list[close].end),
+			});
+			definedTo = close;
+		}
+		if (word === "trait" && next) {
+			const body = traits.get(next) ?? { names: new Set(), called: new Set() };
+			traits.set(next, body);
+			readTrait(tokens, i, body);
+		}
 		if (DEFINING.has(word) && next) types.add(next);
 		else if (word === "type") {
 			if (next) aliases.add(next);
@@ -68,7 +153,14 @@ function namedIn(text: string): Named {
 			else if (tokens.text(i + 1) !== "<") isApart = true;
 		} else if (word === "as" && isImport && next) aliases.add(next);
 	}
-	return { all, types, aliases: isApart ? all : aliases, called };
+	return {
+		all,
+		types,
+		aliases: isApart ? all : aliases,
+		called,
+		functions,
+		defined,
+	};
 }
 
 function isItem({ parent }: Node): boolean {
@@ -91,14 +183,27 @@ function withCallers(
 
 function generatedIn(
 	files: readonly FileDecls[],
-): Pick<Aliases, "generated" | "types"> {
+): Omit<Aliases, "written" | "hidden"> {
+	const traits = new Map<string, Body>();
 	const bodies = new Set<string>();
+	const writers = new Map<string, string[]>(); // the macros by the functions that they may write
 	const callers = new Map<string, string[]>();
 	const calls: { name: string; named: Named; atModule: boolean }[] = [];
 	const naming: string[] = [];
 	const defining: string[] = [];
 	const generated = new Set<string>();
 	const types = new Set<string>();
+	const define = (name: string, named: Named): void => {
+		bodies.add(name);
+		for (const written of named.functions) addTo(writers, written, name);
+		if (named.aliases.has("$")) naming.push(name);
+		if (named.types.has("$")) defining.push(name);
+		for (const called of named.called) {
+			addTo(callers, called, name);
+			// The rules may hand on names of their own.
+			calls.push({ name: called, named, atModule: true });
+		}
+	};
 	for (const { tree, source } of files) {
 		const nodes = tree.rootNode.descendantsOfType([
 			"macro_definition",
@@ -106,25 +211,21 @@ function generatedIn(
 		]);
 		for (const node of nodes) {
 			if (!node) continue;
-			const named = namedIn(textIn(source, node));
+			const named = namedIn(textIn(source, node), traits);
 			for (const name of named.types) types.add(name);
 			for (const name of named.aliases) generated.add(name);
 			const isCall = node.type === "macro_invocation";
 			const path = node.childForFieldName(isCall ? "macro" : "name");
 			const name = segmentsIn(path, source)?.at(-1);
 			if (!name) continue;
-			if (isCall) {
-				calls.push({ name, named, atModule: isItem(node) });
+			if (!isCall) {
+				define(name, named);
 				continue;
 			}
-			bodies.add(name);
-			if (named.aliases.has("$")) naming.push(name);
-			if (named.types.has("$")) defining.push(name);
-			for (const called of named.called) {
-				addTo(callers, called, name);
-				// The rules may hand on names of their own.
-				calls.push({ name: called, named, atModule: true });
-			}
+			calls.push({ name, named, atModule: isItem(node) });
+			// A macro around a definition hands it on. One that a macro writes may hold more than it shows.
+			for (const { name: inner, text } of named.defined)
+				define(inner, namedIn(text, traits));
 		}
 	}
 	for (const { decls } of files)
@@ -147,7 +248,30 @@ function generatedIn(
 		const own = mayName.has(name) ? named.types : types;
 		for (const word of named.all) if (!own.has(word)) generated.add(word);
 	}
-	return { generated, types };
+	for (const { names, called } of traits.values())
+		if ([...called].some((name) => unread.has(name) || isUnread(name)))
+			names.add("$");
+	const known = new Map<string, Set<string>>();
+	const writersOf = (name: string): Set<string> => {
+		const found =
+			known.get(name) ?? withCallers(writers.get(name) ?? [], callers);
+		known.set(name, found);
+		return found;
+	};
+	return { generated, types, traits, writersOf };
+}
+
+/** Whether a trait of the name that a macro writes may declare the method. */
+export function isDeclaredByMacro(
+	{ traits, writersOf }: Aliases,
+	trait: string,
+	method: string,
+): boolean {
+	const body = traits.get(trait);
+	if (!body) return false;
+	const { names, called } = body;
+	if (names.has(method) || names.has("$")) return true;
+	return [...called].some((name) => writersOf(method).has(name));
 }
 
 /** Whether an item macro, a file that is not there or a glob may bring names that nothing here shows. */

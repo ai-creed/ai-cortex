@@ -1,7 +1,14 @@
 import { eitherOf, opposite, type Ways } from "../cfg.js";
 import { ALWAYS } from "../conditions.js";
 import type { Decl } from "../declarations.js";
-import { canSee, repoTraitsIn, type Scope, traitScope } from "../modules.js";
+import { isLikelyAbsent } from "../module-lookup.js";
+import {
+	canSee,
+	meaningsOf,
+	repoTraitsIn,
+	type Scope,
+	traitScope,
+} from "../modules.js";
 import { placeOf, type TraitName } from "../module-graph.js";
 import {
 	OWN_TRAITS,
@@ -12,6 +19,7 @@ import {
 } from "../std-names.js";
 import { words } from "../std-table.js";
 import type { SelfForm, Ty } from "../types.js";
+import { isDeclaredByMacro } from "./aliases.js";
 import { type Dependencies, dependenciesOf, tableOf } from "./dependencies.js";
 import {
 	type Form,
@@ -22,17 +30,25 @@ import {
 	type TraitImpl,
 	UNKNOWN,
 } from "./method-index.js";
-import { isOpen } from "./open.js";
-import { repoTrait, stdRef, traitNameOf, type TraitRef } from "./trait-refs.js";
+import { isGivenToMacro, isOpen } from "./open.js";
+import {
+	lastName,
+	repoTrait,
+	stdRef,
+	traitNameOf,
+	type TraitRef,
+} from "./trait-refs.js";
 import {
 	certainOf,
 	closureOf,
 	covering,
 	covers,
 	type Env,
+	fits,
 	fitsDeep,
 	given,
 	hasTraitRef,
+	implsAmong,
 	implsFor,
 	match,
 	isPointer,
@@ -558,7 +574,7 @@ function runsOf(
 		isSure: asked.length > 0,
 		ways: asked.flatMap(({ ways }) => ways),
 	};
-	const isWhole = methods.some(({ ways }) => ways === impl.ways);
+	const isWhole = methods.some(({ ways }) => ways === impl.writtenWays);
 	if (isWhole || (methods.length > 0 && !hasDefault(env.index, trait, name)))
 		return [own];
 	if (methods.length > 0) {
@@ -611,9 +627,16 @@ export function traitCandidates(
 		}),
 		type,
 	);
-	const isSettled = [...sure].some((impl) => impl.unique);
+	const isSettled = [...sure].some((impl) => impl.plain);
 	const runs = impls
-		.filter(({ impl }) => !isSettled || !impl.unique || sure.has(impl))
+		.filter(
+			({ impl }) =>
+				!isSettled ||
+				!impl.plain ||
+				// Two traits that did not resolve may share a name.
+				trait.k === "unknown" ||
+				sure.has(impl),
+		)
 		.flatMap(({ impl, fit }) =>
 			runsOf(query, trait, impl, shape).map((run) => ({
 				...run,
@@ -707,23 +730,66 @@ export const mayBeMacro = (query: Query, type: Ty): boolean =>
 	isOpen(query.env.index, type.decl) &&
 	!hasOwn(query, type);
 
+/** Whether the name may be that of a trait which a macro writes, with a body for the method, in the scope of the call. */
+function isMadeHere({ env, scope, name }: Query, trait: string): boolean {
+	const { index } = env;
+	const key = `made here\0${placeOf(scope)}\0${env.key}\0${trait}\0${name}`;
+	let answer = index.cache.get(key) as boolean | undefined;
+	if (answer === undefined) {
+		const mayDeclare =
+			isDeclaredByMacro(index.aliases, trait, name) ||
+			(isGivenToMacro(index, trait) &&
+				isDeclaredByMacro(index.aliases, "$", name));
+		answer =
+			mayDeclare &&
+			meaningsOf(index.graph, scope, [trait], "type").some(
+				(target) => target.kind === "unknown" && !isLikelyAbsent(target),
+			);
+		index.cache.set(key, answer);
+	}
+	return answer;
+}
+
+/**
+ * The method that an impl may leave to a trait that a macro writes. Where a macro may bring a trait from elsewhere, the
+ * scope of the call has an import that does not resolve, and with it any trait.
+ */
+export function unnamedCandidates(query: Query, type: Ty): Candidate[] {
+	const { env, name } = query;
+	return implsAmong(env.index.unnamed, type)
+		.filter(
+			(impl) =>
+				!impl.written.has(name) &&
+				isMadeHere(query, lastName(impl.trait)) &&
+				fits(env, impl, type) !== "no",
+		)
+		.map(({ trait }) =>
+			candidate(type, {
+				target: "unknown",
+				inherent: false,
+				trait: trait.id,
+				unseen: "macro",
+			}),
+		);
+}
+
 /** What the impls of bodies and of types without a name may add to the type. */
 export function looseCandidates(query: Query, type: Ty): Candidate[] {
 	const { env, name } = query;
 	// Impls of one trait do not overlap.
-	const isTaken = ({ trait, of }: LooseImpl): boolean =>
-		trait === null
+	const isTaken = ({ traits, of }: LooseImpl): boolean =>
+		traits.size === 0
 			? type.k === "repo" && hasOwn(query, type)
 			: of !== null &&
 				covering(
 					env,
-					implsFor(env, of, type).filter((impl) => impl.unique),
+					implsFor(env, of, type).filter((impl) => impl.plain),
 					type,
 				).sure.size > 0;
 	return (env.index.loose.get(name) ?? [])
 		.filter((impl) => mayBeLoose(impl, type) && !isTaken(impl))
 		.map((impl) =>
-			candidate(type, { target: "unknown", inherent: impl.trait === null }),
+			candidate(type, { target: "unknown", inherent: impl.traits.size === 0 }),
 		);
 }
 
@@ -794,6 +860,7 @@ export function candidatesAt(query: Query, place: Ty): Candidate[] {
 			traitCandidates(query, trait, type, shape),
 		),
 		...unseen(query, type, depth),
+		...unnamedCandidates(query, type),
 		...openTraitCandidates(query, type),
 		...ownUnseen(query, type, shape),
 	]);
@@ -817,6 +884,7 @@ export function deepCandidates(query: Query, base: Ty): Candidate["target"][] {
 		if (declared && hasTraitRef(env, deep, trait, false, true) !== "no")
 			targets.push(traitMethod(query, trait, null, true).target);
 	}
+	targets.push(...unnamedCandidates(query, deep).map((c) => c.target));
 	targets.push(...openTraitCandidates(query, deep).map((c) => c.target));
 	targets.push(...looseCandidates(query, base).map((c) => c.target));
 	if (dependencies(query).open) targets.push("outside");

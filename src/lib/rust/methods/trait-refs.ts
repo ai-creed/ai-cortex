@@ -1,8 +1,16 @@
 import type { Node } from "web-tree-sitter";
-import { segmentsIn } from "../module-graph.js";
+import { eitherOf, opposite, type Ways } from "../cfg.js";
+import { ALWAYS } from "../conditions.js";
 import type { Decl } from "../declarations.js";
 import { DEP_TRAITS } from "../dep-traits.js";
-import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
+import { segmentsIn, type Target } from "../module-graph.js";
+import { bothOf, isAbsent } from "../module-lookup.js";
+import {
+	meaningsOf,
+	type ModuleGraph,
+	resolvePath,
+	type Scope,
+} from "../modules.js";
 import type { TraitName } from "../modules.js";
 import { STD_CRATES } from "../prelude.js";
 import { STD_TRAIT_MODULES, STD_TRAITS } from "../std-names.js";
@@ -63,6 +71,12 @@ export function traitNameOf(
 export const isStdMethodTrait = (trait: TraitRef): boolean =>
 	trait.k === "std" && (STD_TRAITS.get(trait.name)?.size ?? 0) > 0;
 
+/** The name of a trait where it is declared, as the tables of std have it. */
+export function lastName(trait: TraitRef): string {
+	if (trait.k === "repo") return trait.decl.name;
+	return trait.k === "dep" ? trait.path.at(-1)! : trait.name;
+}
+
 /** The trait that a written path names, seen from `scope`. */
 export function traitAt(
 	graph: ModuleGraph,
@@ -81,6 +95,43 @@ export function traitAt(
 			return repoTrait(first);
 	}
 	return { k: "unknown", id: `u:${name}`, name };
+}
+
+/** A trait that a path may name, and where it does: where one of `ways` holds, or null when that is not known. */
+export type Meaning = { trait: TraitRef; ways: Ways | null };
+
+/** Where a path has this meaning; null when nothing tells. */
+function waysTo({ only, unless }: Target): Ways | null {
+	if (!unless) return only ?? null;
+	const rest: Ways = [[opposite(eitherOf(unless))]];
+	return only ? (bothOf(only, rest) ?? null) : rest;
+}
+
+/** Each trait that a written path may name, seen from `scope`: more than one where a `cfg` or a macro decides. */
+export function traitsAt(
+	graph: ModuleGraph,
+	scope: Scope,
+	segments: readonly string[],
+): Meaning[] {
+	const sure = traitAt(graph, scope, segments);
+	if (sure.k !== "unknown") return [{ trait: sure, ways: ALWAYS }];
+	const found = new Map<string, Meaning>();
+	for (const target of meaningsOf(graph, scope, segments, "type")) {
+		if (isAbsent(target)) continue;
+		const trait =
+			target.kind === "outside"
+				? refOfPath(target.path)
+				: target.kind === "decl" && target.decl.kind === "interface"
+					? repoTrait(target.decl)
+					: sure;
+		const ways = waysTo(target);
+		const same = found.get(trait.id);
+		found.set(trait.id, {
+			trait: same?.trait ?? trait,
+			ways: same ? same.ways && ways && [...same.ways, ...ways] : ways,
+		});
+	}
+	return found.size > 0 ? [...found.values()] : [{ trait: sure, ways: null }];
 }
 
 export type Bounds = { bounds: BoundRef[]; relaxed: boolean };

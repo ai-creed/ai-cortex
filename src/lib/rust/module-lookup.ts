@@ -124,6 +124,29 @@ const mayBringMore = (imp: Import, ns: Namespace): boolean =>
 	!isUnresolved(imp) &&
 	!(ns === "type" && imp.mayBeType);
 
+/** Whether something from outside the repo may be of another namespace only, such as a derive macro. */
+const mayBeOther = (target: Target, ns: Namespace): boolean =>
+	target.kind === "outside" && !isCertain(target.path, ns);
+
+/**
+ * Whether a module has a type or trait of the repo wherever it has this import of the same name. rustc rejects two of
+ * them, so the import then brings a macro or a function.
+ */
+export function isTypeElsewhere(at: Module, imp: Import): boolean {
+	if (imp.name === null) return false;
+	const isWithin = (conditions: readonly string[]): boolean =>
+		conditions.every((c) => imp.conditions.includes(c));
+	return (
+		(at.items.get(imp.name) ?? []).some(
+			(entry) => entry.type && isWithin(entry.conditions),
+		) ||
+		(at.named.get(imp.name) ?? []).some(
+			(other) =>
+				other !== imp && other.type?.some(isOurs) && isWithin(other.conditions),
+		)
+	);
+}
+
 /** Whether a glob of what `path`, from outside the repo, names may bring `name`. */
 function outsideBrings(
 	path: readonly string[],
@@ -179,11 +202,10 @@ function fewest(ways: Ways): Ways | undefined {
 	return kept.length > MOST_WAYS ? undefined : kept;
 }
 
-/** The conditions under which one of `a` and one of `b` holds. */
-function bothOf(a: Ways | undefined, b: Ways): Ways {
-	if (!a || a.length * b.length > MOST_WAYS ** 2) return b;
-	const both = a.flatMap((x) => b.map((y) => [...new Set([...x, ...y])]));
-	return fewest(both) ?? b;
+/** The conditions under which one of `a` and one of `b` holds; undefined for too many. */
+export function bothOf(a: Ways, b: Ways): Ways | undefined {
+	if (a.length * b.length > MOST_WAYS ** 2) return undefined;
+	return fewest(a.flatMap((x) => b.map((y) => [...new Set([...x, ...y])])));
 }
 
 /** `target` where the way to it is there under `only`, and hidden under `unless`. */
@@ -193,7 +215,7 @@ function reachedBy(
 ): Target {
 	if ((!only && !unless) || target === TOO_MANY) return target;
 	const both = { ...target };
-	if (only) both.only = bothOf(target.only, only);
+	if (only) both.only = (target.only && bothOf(target.only, only)) ?? only;
 	if (unless)
 		both.unless = target.unless ? [...unless, ...target.unless] : unless;
 	return both;
@@ -321,30 +343,34 @@ function lookup(
 			if (entry[ns]) take([entry.target], entry.visibility, entry.conditions);
 		}
 		let mayBeType = false;
-		const others: Import[] = [];
+		// The imports that may bring nothing of this namespace, and what they bring if they do.
+		const others: { imp: Import; targets: Target[]; isMore: boolean }[] = [];
 		for (const imp of at.named.get(name) ?? []) {
 			if (imp === exclude) continue;
 			graph.reading?.add(imp);
 			const targets = broughtInto(imp, ns);
+			const { onlyType, visibility } = imp.use;
 			if (targets === null) {
 				taken = true;
 				result.unresolved = true;
-			} else if (targets.length > 0) {
-				const { onlyType, visibility } = imp.use;
-				take(targets, visibility, imp.conditions, onlyType);
 			} else if (mayBringMore(imp, ns)) {
-				others.push(imp);
+				others.push({ imp, targets: [UNKNOWN], isMore: true });
+			} else if (!onlyType && targets.some((t) => mayBeOther(t, ns))) {
+				others.push({ imp, targets, isMore: false });
+			} else if (targets.length > 0) {
+				take(targets, visibility, imp.conditions, onlyType);
 			}
 			mayBeType ||= ns === "type" && imp.mayBeType;
 		}
-		if (taken) continue;
 		const own = ways.slice(before);
 		if (own.length > 0) unless = [...nearer, ...own];
-		for (const { use, conditions } of others) {
-			const all = new Set([...under, ...conditions]);
+		const isTaken = taken;
+		for (const { imp, targets, isMore } of others) {
+			if (isMore && isTaken) continue;
+			const all = new Set([...under, ...imp.conditions]);
 			// rustc rejects two things of one name in a module, so where another one is there these bring nothing.
 			if (!own.some((way) => way.every((c) => all.has(c))))
-				take([UNKNOWN], use.visibility, conditions);
+				take(targets, imp.use.visibility, imp.conditions);
 		}
 		if (taken) continue;
 		// It stands before what the globs bring, and beside an item of its name it cannot be a type.
@@ -1108,8 +1134,11 @@ export function describe(target: Target): string {
 			return `${under}d${target.decl.file}:${target.decl.node.startIndex}`;
 		case "module":
 			return `${under}m${target.module.id}`;
-		case "outside":
-			return `${under}o${target.path.join("::")}`;
+		case "outside": {
+			// std hands on what is in core and alloc, under the same path.
+			const [root, ...rest] = target.path;
+			return `${under}o${[STD_CRATES.has(root) ? "std" : root, ...rest].join("::")}`;
+		}
 		case "body":
 			return `${under}b${target.item.startIndex}`;
 		default:

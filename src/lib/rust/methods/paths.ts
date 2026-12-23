@@ -13,6 +13,7 @@ import {
 	type Query,
 	traitCandidates,
 	traitsFor,
+	unnamedCandidates,
 } from "./candidates.js";
 import { isWritten } from "./dependencies.js";
 import type { MethodIndex, TraitImpl } from "./method-index.js";
@@ -119,6 +120,7 @@ function candidatesOf(query: Query, type: Ty): Candidate[] {
 	list.push(
 		...traits,
 		...derived(query, type),
+		...unnamedCandidates(query, type),
 		...openTraitCandidates(query, type),
 		...looseCandidates(query, type),
 	);

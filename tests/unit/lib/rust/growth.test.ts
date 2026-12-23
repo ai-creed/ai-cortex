@@ -92,6 +92,24 @@ it.each<[string, number, (n: number) => string]>([
 		(n) =>
 			`${numbered(n, (i) => `macro_rules! a${i} { () => { fn g${i}() {} `)}${rep(n, "} }")} a0!(); fn f() {}`,
 	],
+	[
+		"traits that macros write",
+		300,
+		(n) =>
+			`macro_rules! a { ($i:ident) => { trait $i { fn g(&self) {} } } }
+			${numbered(n, (i) => `struct X${i}; a!(T${i}); impl T${i} for X${i} {} fn f${i}() { X${i}.g(); X${i}::g(&X${i}); }`)}`,
+	],
+	[
+		"words `trait` in the call of a macro",
+		2000,
+		(n) => `macro_rules! a { ($($t:tt)*) => {} } a!(${rep(n, "trait T, ")});`,
+	],
+	[
+		"macros defined in the call of a macro",
+		500,
+		(n) =>
+			`macro_rules! a { ($($t:tt)*) => { $($t)* } } a! { ${numbered(n, (i) => `macro_rules! b${i} { () => { fn g${i}() {} } }`)} }`,
+	],
 	["shifts of blocks", 2000, (n) => `fn f() { ${rep(n, "{} << ")}1; }`],
 	[
 		"ranges that end in a type",
