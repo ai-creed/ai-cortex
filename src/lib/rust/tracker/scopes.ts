@@ -312,7 +312,11 @@ export function originalName(
 		if (second) return second;
 	}
 	// A macro or a glob may bring the repo item of the written name, where no `use` line shows it.
+	// A constructor of the repo may stand beside the rename without a `use` line of its own, so only a call that can mean
+	// nothing but a function is ruled out this way.
 	const isOnlyOutside =
+		isCall &&
+		!made.has(name) &&
 		resolved.length > 0 &&
 		resolved.every((r) => r.found.kind === "outside") &&
 		!mayBringUnseen(walk, frame);

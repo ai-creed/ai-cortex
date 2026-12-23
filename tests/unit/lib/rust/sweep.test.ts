@@ -777,3 +777,23 @@ it("spends no more time on comparisons than on other operators", async () => {
 	// A scan from each `<` to the end of the file takes about 8 times as long.
 	expect(await time("<")).toBeLessThan(4 * (await time("!=")));
 }, 60_000);
+
+it.each([
+	[
+		"a tuple struct of another module",
+		"mod a { pub struct P(pub u8); } #[cfg(windows)] use winapi::T as P; #[cfg(unix)] use a::P; fn f() { P(1); }",
+	],
+	[
+		"a tuple struct of its own module",
+		"#[cfg(unix)] pub struct P(pub u8); #[cfg(windows)] use winapi::T as P; fn f() { P(1); }",
+	],
+	[
+		"a variant",
+		"mod a { pub enum E { P(u8) } } #[cfg(windows)] use winapi::T as P; #[cfg(unix)] use a::E::P; fn f() { P(1); }",
+	],
+])(
+	"keeps the constructor beside an outside rename: %s",
+	async (_, source) => {
+		expect(await unproved(source)).toEqual([["f", "::P"]]);
+	},
+);
