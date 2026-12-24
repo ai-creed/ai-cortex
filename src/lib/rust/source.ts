@@ -516,17 +516,24 @@ function parseSeparators(
 /** Type arguments from their `::` to behind their `>`, and the brackets `<` and `{`, which follow in a struct. */
 type StructArguments = Record<"from" | "open" | "to" | "brace", number>;
 
-function structArguments(text: string): StructArguments[] {
-	const tokens = lexRust(text);
-	const pairs = matchingBrackets(tokens);
-	return tokens.flatMap(({ text, start: from }, i) => {
-		const open = tokens[i + 1];
-		if (text !== "::" || open?.text !== "<") return [];
+/** The type arguments in front of a `{`, of which those in a struct pattern are not in the tree. */
+export function structArguments(
+	tokens: Token[],
+	pairs: Map<number, number>,
+): StructArguments[] {
+	const found: StructArguments[] = [];
+	for (let i = 0; i + 1 < tokens.length; i++) {
+		if (tokens[i].text !== "::" || tokens[i + 1].text !== "<") continue;
 		const end = afterGenerics(tokens, i + 1, pairs);
-		if (tokens[end]?.text !== "{") return [];
-		const to = tokens[end - 1].end;
-		return [{ from, open: open.start, to, brace: tokens[end].start }];
-	});
+		if (tokens[end]?.text !== "{") continue;
+		found.push({
+			from: tokens[i].start,
+			open: tokens[i + 1].start,
+			to: tokens[end - 1].end,
+			brace: tokens[end].start,
+		});
+	}
+	return found;
 }
 
 /**
@@ -565,7 +572,8 @@ function parsePatterns(
 	let read = parseSeparators(parser, masked);
 	if (!read.tree?.rootNode.hasError) return read;
 	let text = masked;
-	let left = structArguments(masked);
+	const tokens = lexRust(masked);
+	let left = structArguments(tokens, matchingBrackets(tokens));
 	const parseWithout = (hidden: readonly StructArguments[]): string => {
 		read.tree?.delete();
 		const out = text.split("");

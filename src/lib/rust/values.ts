@@ -12,7 +12,7 @@ import {
 } from "./lexer.js";
 import type { ModuleGraph, Resolution } from "./modules.js";
 import { behindMacros } from "./renames.js";
-import { heldBy } from "./source.js";
+import { heldBy, structArguments } from "./source.js";
 import { callers, notCalls, originalsIn, rangesIn } from "./sweep.js";
 import {
 	type Brought,
@@ -166,7 +166,7 @@ function unwalked(file: FileDecls): Span[] {
 	// The query drops the other types when `ERROR` is one of them.
 	const nodes = [
 		...root.descendantsOfType(["macro_invocation", "macro_definition"]),
-		...root.descendantsOfType("ERROR"),
+		...(root.hasError ? root.descendantsOfType("ERROR") : []),
 	];
 	// Array lengths and const arguments are values too, inside a type.
 	const inTypes = root
@@ -203,15 +203,13 @@ function blankedArguments(
 	tokens: Token[],
 	pairs: Map<number, number>,
 ): Span[] {
-	const patterns = file.tree.rootNode.descendantsOfType("struct_pattern");
-	return patterns.flatMap((node) => {
-		const type = node?.childForFieldName("type");
-		if (!type) return [];
-		const start = firstFrom(tokens, type.endIndex);
-		if (tokens[start]?.text !== "::") return [];
-		const end = afterGenerics(tokens, start + 1, pairs);
+	const root = file.tree.rootNode;
+	return structArguments(tokens, pairs).flatMap(({ open, to, brace }) => {
+		if (root.descendantForIndex(brace)?.parent?.type !== "struct_pattern")
+			return [];
+		const end = firstFrom(tokens, to);
 		const found: Span[] = [];
-		for (let from = start; from < end; from++) {
+		for (let from = firstFrom(tokens, open); from < end; from++) {
 			if (tokens[from].text !== "{") continue;
 			const to = pairs.get(from) ?? end;
 			found.push({ from, to });
