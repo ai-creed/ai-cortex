@@ -2,12 +2,7 @@ import type { Node } from "web-tree-sitter";
 import { rangeFromNode } from "../../adapters/_range.js";
 import type { CallEdge } from "../../models.js";
 import { blockAt } from "../blocks.js";
-import {
-	type Decl,
-	type FileDecls,
-	isFunction,
-	type UseDecl,
-} from "../declarations.js";
+import { type Decl, isFunction, type UseDecl } from "../declarations.js";
 import { genericsIn } from "../lists.js";
 import { boundIn, isLogging, namesIn } from "../macro-bindings.js";
 import { macroEffect } from "../macro-calls.js";
@@ -29,6 +24,7 @@ import {
 	resolvePath,
 	type Scope,
 } from "../modules.js";
+import { nodesOf } from "../nodes.js";
 import { behindMacros } from "../renames.js";
 import { type Names, type Ty, typeOf, unknownOf } from "../types.js";
 import { repoNamesOf } from "../values.js";
@@ -452,22 +448,10 @@ function madeName(walk: Walk, decls: Decl[]): string | undefined {
 	return made.every((d) => d.name === made[0].name) ? made[0]?.name : undefined;
 }
 
-const hasMacroCall = new WeakMap<FileDecls, boolean>();
-
-function mayBringUnseen(walk: Walk, frame: Frame): boolean {
-	const { file } = walk;
-	let hasMacro = hasMacroCall.get(file);
-	if (hasMacro === undefined) {
-		hasMacro =
-			file.tree.rootNode.descendantsOfType("macro_invocation").length > 0;
-		hasMacroCall.set(file, hasMacro);
-	}
-	return (
-		hasMacro ||
-		file.uses.some((u) => u.glob) ||
-		frame.locals.some(({ uses }) => uses.some(({ use }) => use.glob))
-	);
-}
+const mayBringUnseen = ({ file }: Walk, frame: Frame): boolean =>
+	nodesOf(file.tree, "macro_invocation").length > 0 ||
+	file.uses.some((u) => u.glob) ||
+	frame.locals.some(({ uses }) => uses.some(({ use }) => use.glob));
 
 export function record(
 	walk: Walk,

@@ -24,6 +24,7 @@ import { isAlone } from "../macro-statements.js";
 import { Tokens } from "../macro-tokens.js";
 import { addTo, type ModuleGraph, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
+import { nodesOf } from "../nodes.js";
 import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
 import {
@@ -270,15 +271,15 @@ function addGiven(
 		const names = wordsIn(node);
 		if (names.has("impl") || names.has("trait")) addNames(names);
 	}
-	const nodes = file.tree.rootNode.descendantsOfType([
+	const nodes = nodesOf(
+		file.tree,
 		"impl_item",
 		"macro_definition",
 		"macro_invocation",
-	]);
+	);
 	const renaming = renamingMacros(graph);
 	const impls = new Map(file.impls.map((impl) => [impl.type.startIndex, impl]));
 	for (const node of nodes) {
-		if (!node) continue;
 		if (node.type === "impl_item") {
 			const type = node.childForFieldName("type");
 			const impl = type ? impls.get(type.startIndex) : undefined;
@@ -452,9 +453,9 @@ function originalsIn(files: readonly FileDecls[]): Originals {
 			node ? namesIn(textIn(source, node)) : [];
 		for (const { alias, path } of [...uses, ...localUses])
 			if (alias && alias !== "_") addTo(found, alias, path.at(-1)!);
-		for (const node of tree.rootNode.descendantsOfType("type_item")) {
-			const type = node?.childForFieldName("type");
-			if (!node || !type || !isTypeAlias(node)) continue;
+		for (const node of nodesOf(tree, "type_item")) {
+			const type = node.childForFieldName("type");
+			if (!type || !isTypeAlias(node)) continue;
 			const [alias] = wordsIn(node.childForFieldName("name"));
 			const inner = unwrapped(type);
 			const parameters = wordsIn(node.childForFieldName("type_parameters"));

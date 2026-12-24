@@ -8,6 +8,7 @@ import {
 	matchingBrackets,
 	type Token,
 } from "./lexer.js";
+import { nodesOf } from "./nodes.js";
 
 export const LISTED_MACROS: ReadonlySet<string> = new Set([
 	"assert",
@@ -582,12 +583,12 @@ export const MAX_NESTING = 128;
 function tooDeep(tree: Tree): { from: number; to: number }[] {
 	const found: { from: number; to: number }[] = [];
 	const ends: number[] = [];
-	for (const node of tree.rootNode.descendantsOfType([
+	for (const node of nodesOf(
+		tree,
 		"block",
 		"declaration_list",
 		"type_arguments",
-	])) {
-		if (!node) continue;
+	)) {
 		while (ends.length > 0 && ends[ends.length - 1] <= node.startIndex)
 			ends.pop();
 		ends.push(node.endIndex);

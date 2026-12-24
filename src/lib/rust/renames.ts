@@ -10,6 +10,7 @@ import {
 	textIn,
 } from "./module-graph.js";
 import { writtenModules } from "./modules.js";
+import { nodesOf, type NodeType } from "./nodes.js";
 import { linePaths } from "./token-paths.js";
 
 /** `onlyType`: see `UseDecl`. `isLocal`: it stands in a body, where no path from a module leads. */
@@ -55,21 +56,16 @@ function bringing({
 	source,
 	tree,
 }: FileDecls): { text: string; isLocal: boolean }[] {
-	const isBringing = (node: Node | null): boolean =>
-		node !== null && /\b(?:use|mod)\b/u.test(textIn(source, node));
-	const macros = ["macro_invocation", "macro_definition"];
-	if (!tree.rootNode.descendantsOfType(macros).some(isBringing)) return [];
+	const isBringing = (node: Node): boolean =>
+		/\b(?:use|mod)\b/u.test(textIn(source, node));
+	const macros: readonly NodeType[] = ["macro_invocation", "macro_definition"];
+	if (!nodesOf(tree, ...macros).some(isBringing)) return [];
 	const found: { text: string; isLocal: boolean }[] = [];
 	const around: Node[] = [];
-	for (const node of tree.rootNode.descendantsOfType([
-		"block",
-		"mod_item",
-		...macros,
-	])) {
-		if (!node) continue;
+	for (const node of nodesOf(tree, "block", "mod_item", ...macros)) {
 		while (around.length > 0 && around.at(-1)!.endIndex <= node.startIndex)
 			around.pop();
-		if (!macros.includes(node.type)) around.push(node);
+		if (node.type === "block" || node.type === "mod_item") around.push(node);
 		else if (isBringing(node))
 			found.push({
 				text: textIn(source, node),

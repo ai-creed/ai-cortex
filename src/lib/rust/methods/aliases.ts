@@ -13,6 +13,7 @@ import {
 } from "../module-graph.js";
 import { isConditional } from "../module-lookup.js";
 import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
+import { nodesOf } from "../nodes.js";
 import { STD_CRATES } from "../prelude.js";
 import { LISTED_MACROS } from "../source.js";
 import { mayBeAlias, words } from "../std-table.js";
@@ -219,12 +220,7 @@ function generatedIn(
 		}
 	};
 	for (const { tree, source } of files) {
-		const nodes = tree.rootNode.descendantsOfType([
-			"macro_definition",
-			"macro_invocation",
-		]);
-		for (const node of nodes) {
-			if (!node) continue;
+		for (const node of nodesOf(tree, "macro_definition", "macro_invocation")) {
 			const named = namedIn(textIn(source, node), traits);
 			for (const name of named.types) types.add(name);
 			for (const name of named.aliases) generated.add(name);

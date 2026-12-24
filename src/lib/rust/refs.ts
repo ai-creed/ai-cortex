@@ -6,6 +6,7 @@ import { blocksAround } from "./blocks.js";
 import type { FileDecls, UseDecl } from "./declarations.js";
 import { type ModuleGraph, modulesAt } from "./module-graph.js";
 import { localBlocks } from "./module-imports.js";
+import { nodesOf } from "./nodes.js";
 import { callers } from "./sweep.js";
 import { isGenericAt, resolveAt } from "./token-paths.js";
 
@@ -88,8 +89,7 @@ function typeKey(
 
 function typeRows(file: FileDecls, graph: ModuleGraph): Row[] {
 	const rows: Row[] = [];
-	for (const node of file.tree.rootNode.descendantsOfType("type_identifier")) {
-		if (!node) continue;
+	for (const node of nodesOf(file.tree, "type_identifier")) {
 		const name = textOf(file, node);
 		const { parent } = node;
 		const isScoped = parent?.type === "scoped_type_identifier";

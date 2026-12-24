@@ -4,6 +4,7 @@ import type { SymbolKind, SymbolNode } from "../models.js";
 import { type Attribute, attributesIn } from "./attributes.js";
 import { symbolKey } from "../symbols.js";
 import { lexRust } from "./lexer.js";
+import { nodesOf, type NodeType } from "./nodes.js";
 
 export type Decl = {
 	key: string;
@@ -75,11 +76,11 @@ const PUBLIC: Visibility = { visibility: "pub", exported: true };
  * The nodes that have a child of this type. The parser finds a parent on a walk from the root over all that is before
  * it, so each is asked for once.
  */
-export function parentsOf(tree: Tree, type: string): Node[] {
+export function parentsOf(tree: Tree, type: NodeType): Node[] {
 	const found: Node[] = [];
 	const seen = new Set<number>();
-	for (const node of tree.rootNode.descendantsOfType(type)) {
-		const parent = node && !seen.has(node.id) ? node.parent : null;
+	for (const node of nodesOf(tree, type)) {
+		const parent = seen.has(node.id) ? null : node.parent;
 		if (!parent) continue;
 		found.push(parent);
 		for (const child of parent.namedChildren)
@@ -562,8 +563,7 @@ export function collectDeclarations(
 
 	/** The `use` lines that no item walk reaches, because they stand in a block. */
 	function blockUses(): void {
-		for (const node of tree.rootNode.descendantsOfType("use_declaration")) {
-			if (!node) continue;
+		for (const node of nodesOf(tree, "use_declaration")) {
 			const modPath: string[] = [];
 			let inBlock = false;
 			for (let up = node.parent; up; up = up.parent) {

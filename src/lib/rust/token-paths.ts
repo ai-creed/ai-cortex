@@ -20,6 +20,7 @@ import {
 	type Scope,
 } from "./modules.js";
 import { around, nest, type Nested } from "./nested.js";
+import { nodesOf, type NodeType } from "./nodes.js";
 import { MAX_NESTING } from "./source.js";
 
 // Stands for a part of a path that is no name, so that the path resolves to nothing.
@@ -187,9 +188,9 @@ function usesInMacros(
 	file: FileDecls,
 	tokens: Token[],
 ): { uses: Map<string, MacroUse[]>; mods: MacroMod[] } {
-	const macros = file.tree.rootNode
-		.descendantsOfType(["macro_invocation", "macro_definition"])
-		.flatMap((node) => (node ? [[node.startIndex, node.endIndex]] : []));
+	const macros = nodesOf(file.tree, "macro_invocation", "macro_definition").map(
+		(node) => [node.startIndex, node.endIndex],
+	);
 	const uses = new Map<string, MacroUse[]>();
 	const mods: MacroMod[] = [];
 	if (macros.length === 0) return { uses, mods };
@@ -546,11 +547,18 @@ type Region = {
 const NO_GENERICS: ReadonlySet<string> = new Set();
 
 // The items that can have generic parameters.
-const GENERIC_ITEMS = new Set(
-	"function_item function_signature_item struct_item enum_item union_item trait_item impl_item type_item associated_type".split(
-		" ",
-	),
-);
+const GENERIC_ITEMS: readonly NodeType[] = [
+	"function_item",
+	"function_signature_item",
+	"struct_item",
+	"enum_item",
+	"union_item",
+	"trait_item",
+	"impl_item",
+	"type_item",
+	"associated_type",
+];
+const HAVE_GENERICS: ReadonlySet<string> = new Set(GENERIC_ITEMS);
 
 /** The names of the type and const parameters of an item. */
 function parametersOf(source: string, node: Node): ReadonlySet<string> {
@@ -590,13 +598,12 @@ function regionsOf(file: FileDecls): Region[] {
 	};
 	found = [root];
 	let around = root;
-	const nodes = file.tree.rootNode.descendantsOfType([
+	for (const node of nodesOf(
+		file.tree,
 		"mod_item",
 		"block",
 		...GENERIC_ITEMS,
-	]);
-	for (const node of nodes) {
-		if (!node) continue;
+	)) {
 		while (node.startIndex >= around.end) around = around.parent!;
 		let { modPath, locals } = around.scope;
 		let { self } = around;
@@ -615,7 +622,7 @@ function regionsOf(file: FileDecls): Region[] {
 			const path = selfPath(file.source, node);
 			self = path && { path, locals };
 		}
-		const generics = GENERIC_ITEMS.has(node.type)
+		const generics = HAVE_GENERICS.has(node.type)
 			? parametersOf(file.source, node)
 			: NO_GENERICS;
 		around = {

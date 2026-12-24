@@ -18,6 +18,7 @@ import {
 import { addTo, memberKey, scopeAt, segmentsIn } from "../module-graph.js";
 import { bothOf, implTypes } from "../module-lookup.js";
 import type { ModuleGraph, Scope } from "../modules.js";
+import { nodesOf } from "../nodes.js";
 import { STD_CRATES } from "../prelude.js";
 import { STD_TRAITS } from "../std-names.js";
 import { words } from "../std-table.js";
@@ -537,13 +538,13 @@ function addRest(
 	aliases: Aliases,
 ): void {
 	const text = (node: Node) => textIn(file.source, node);
-	const found = file.tree.rootNode.descendantsOfType([
+	const found = nodesOf(
+		file.tree,
 		"impl_item",
 		"macro_definition",
 		"macro_invocation",
-	]);
+	);
 	for (const node of found) {
-		if (!node) continue;
 		if (node.type !== "impl_item") {
 			for (const name of functionsIn(text(node))) index.methodNames.add(name);
 			continue;
@@ -591,13 +592,12 @@ function defaultsIn(file: FileDecls): Map<string, string[]> {
 	let found = writtenDefaults.get(file);
 	if (!found) {
 		found = new Map();
-		for (const node of file.tree.rootNode.descendantsOfType("trait_item")) {
-			const name = node?.childForFieldName("name");
+		for (const node of nodesOf(file.tree, "trait_item")) {
+			const name = node.childForFieldName("name");
 			if (!name) continue;
 			const trait = textIn(file.source, name);
 			const list = found.get(trait) ?? [];
-			for (const child of node!.childForFieldName("body")?.namedChildren ??
-				[]) {
+			for (const child of node.childForFieldName("body")?.namedChildren ?? []) {
 				const method = child?.childForFieldName("name");
 				if (child?.type === "function_item" && method)
 					list.push(textIn(file.source, method));

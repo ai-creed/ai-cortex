@@ -11,6 +11,7 @@ import {
 	type Token,
 } from "./lexer.js";
 import type { ModuleGraph, Resolution } from "./modules.js";
+import { nodesOf } from "./nodes.js";
 import { behindMacros } from "./renames.js";
 import { heldBy, structArguments } from "./source.js";
 import { callers, notCalls, originalsIn, rangesIn } from "./sweep.js";
@@ -161,21 +162,19 @@ function wantGuard(
 }
 
 /** The parts of a file that the tracker does not walk, as far as the tree shows them. */
-function unwalked(file: FileDecls): Span[] {
-	const root = file.tree.rootNode;
-	// The query drops the other types when `ERROR` is one of them.
+function unwalked({ tree }: FileDecls): Span[] {
+	const root = tree.rootNode;
 	const nodes = [
-		...root.descendantsOfType(["macro_invocation", "macro_definition"]),
+		...nodesOf(tree, "macro_invocation", "macro_definition"),
 		...(root.hasError ? root.descendantsOfType("ERROR") : []),
 	];
 	// Array lengths and const arguments are values too, inside a type.
-	const inTypes = root
-		.descendantsOfType(["array_type", "type_arguments"])
-		.flatMap((node) =>
-			node?.type === "array_type"
+	const inTypes = nodesOf(tree, "array_type", "type_arguments").flatMap(
+		(node) =>
+			node.type === "array_type"
 				? [node.childForFieldName("length")]
-				: (node?.namedChildren ?? []).filter((c) => c?.type === "block"),
-		);
+				: node.namedChildren.filter((c) => c?.type === "block"),
+	);
 	return [...nodes, ...inTypes].flatMap((node) => {
 		const part = node?.type === "macro_invocation" ? heldBy(node) : node;
 		return part ? [{ from: part.startIndex, to: part.endIndex }] : [];

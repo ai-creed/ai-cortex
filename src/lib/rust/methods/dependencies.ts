@@ -8,6 +8,7 @@ import {
 	type TraitName,
 	traitScope,
 } from "../modules.js";
+import { nodesOf } from "../nodes.js";
 import { STD_CRATES } from "../prelude.js";
 import { dependencyFits, type SelfForm } from "../types.js";
 import { type MethodIndex, scopeAround } from "./method-index.js";
@@ -83,12 +84,13 @@ function outsideTypes(index: MethodIndex): ReadonlySet<string> {
 	found = new Set();
 	const { graph } = index;
 	for (const file of graph.files.values()) {
-		const nodes = file.tree.rootNode.descendantsOfType([
+		const nodes = nodesOf(
+			file.tree,
 			"type_identifier",
 			"scoped_type_identifier",
-		]);
+		);
 		for (const node of nodes) {
-			if (!node || !isTypePosition(node)) continue;
+			if (!isTypePosition(node)) continue;
 			const segments = segmentsIn(node, file.source);
 			if (!segments) continue;
 			if (genericsAround(node, file.source).has(segments[0])) continue;

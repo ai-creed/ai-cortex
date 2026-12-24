@@ -49,6 +49,7 @@ import {
 	segmentsIn,
 	textIn,
 } from "./module-graph.js";
+import { nodesOf } from "./nodes.js";
 import { STD_CRATES } from "./prelude.js";
 import { heldBy, isTooDeep, LISTED_MACROS } from "./source.js";
 import { words } from "./std-table.js";
@@ -855,10 +856,8 @@ export function readGenerated(graph: ModuleGraph): void {
 	const lists: { file: FileDecls; node: Node; defined: Defined }[] = [];
 	for (const file of graph.files.values()) {
 		const here = new Map<number, Defined>();
-		for (const node of file.tree.rootNode.descendantsOfType(
-			"macro_invocation",
-		)) {
-			const list = node && listAround(node);
+		for (const node of nodesOf(file.tree, "macro_invocation")) {
+			const list = listAround(node);
 			if (!list || isValueOf(list, node)) continue;
 			let defined = here.get(list.id);
 			if (!defined) {

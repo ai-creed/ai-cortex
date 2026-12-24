@@ -8,6 +8,7 @@ import { callTokens, lexRust, repoMacroNames, type Token } from "./lexer.js";
 import { listedMacrosMade } from "./macro-calls.js";
 import { buildMethodIndex, type Outcome, traitImplRows } from "./methods.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
+import { dropNodes } from "./nodes.js";
 import { maskRust, parseRust } from "./source.js";
 import { syntaxRefs } from "./refs.js";
 import { sweepCalls } from "./sweep.js";
@@ -159,6 +160,8 @@ export function analyzeRust(
 				syntaxRefs(file, graph),
 			);
 			for (const ref of [values, swept, syntax].flat()) otherRefs.push(ref);
+			// What the other files ask of this one has been asked for all files at once.
+			dropNodes(file.tree);
 			return [calls, rest].flat();
 		});
 		const rows = rowsOf(tracked, definitionNumbers(symbols));
