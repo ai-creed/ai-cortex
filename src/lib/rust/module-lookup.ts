@@ -289,7 +289,18 @@ function lookup(
 
 	const ways: (readonly string[])[] = [];
 	const likelyWays: (readonly string[])[] = [];
-	const result: Lookup = { found: [], gated: true, ways, ...noDoubt() };
+	const beside: Target[] = [];
+	const result: Lookup = {
+		found: [],
+		gated: true,
+		ways,
+		beside,
+		...noDoubt(),
+	};
+	const addUnknown = (way: readonly string[]): void => {
+		result.unresolved = true;
+		beside.push(reachedBy(UNKNOWN, { only: [way] }));
+	};
 	let ofModule = 0; // how much of what is found stands in the module itself
 	let isNamed = false; // by what a macro is seen to define
 	const start: Seen = {
@@ -360,7 +371,7 @@ function lookup(
 			const { onlyType, visibility } = imp.use;
 			if (targets === null) {
 				taken = true;
-				result.unresolved = true;
+				addUnknown([...under, ...imp.conditions]);
 			} else if (mayBringMore(imp, ns)) {
 				others.push({ imp, targets: [UNKNOWN], isMore: true });
 			} else if (!onlyType && targets.some((t) => mayBeOther(t, ns))) {
@@ -393,36 +404,39 @@ function lookup(
 		for (const imp of at.globs) {
 			if (imp === exclude || !visible(from, imp.use.visibility, at)) continue;
 			graph.reading?.add(imp);
-			if (imp.type?.length === 0) result.unresolved = true;
+			if (imp.type?.length === 0) addUnknown([...under, ...imp.conditions]);
 			for (const source of imp.type ?? []) {
 				const conditions = conditionsFor(imp, source);
 				const inDoubt = gated || isConditional(conditions, at);
+				const way = [...under, ...conditions];
 				if (source.kind === "module") {
 					const next: Seen = {
 						at: source.module,
 						from: at,
 						gated: inDoubt,
-						under: [...under, ...conditions],
+						under: way,
 						nearer: unless ?? [],
 						veiled,
 					};
 					const key = `${source.module.id}:${at.id}`;
 					const earlier = seen.get(key) ?? [];
-					if (earlier.some((way) => covers(way, next))) continue;
+					if (earlier.some((other) => covers(other, next))) continue;
 					if (earlier.length >= MOST_WAYS) {
-						result.unresolved = true;
+						addUnknown(way);
 						continue;
 					}
 					seen.set(key, [...earlier, next]);
 					queue.push(next);
 				} else if (source.kind === "outside") {
-					if (outsideBrings(source.path, name, ns))
-						result.outside.push([...source.path, name]);
+					if (!outsideBrings(source.path, name, ns)) continue;
+					const path = [...source.path, name];
+					result.outside.push(path);
+					beside.push({ kind: "outside", path, only: [way] });
 				} else if (source.kind === "decl" && source.decl.kind === "enum") {
 					const variants = variantsOf(graph, source.decl, name);
 					add(variants, conditions, inDoubt);
 				} else {
-					result.unresolved = true;
+					addUnknown(way);
 				}
 			}
 		}
@@ -541,7 +555,7 @@ function variantsInBody(source: string, item: Node, name: string): Target[] {
 }
 
 /** What one place of a scope calls a name. `sure`: it is there whatever `cfg` decides. */
-type Rank = Lookup & { sure: boolean };
+type Rank = Omit<Lookup, "beside"> & { sure: boolean };
 
 /**
  * What a block calls `name`, the innermost rank first: rustc takes the items and named imports of a block, then its
@@ -748,17 +762,13 @@ function cratesNamed(
  */
 function orElsewhere(
 	module: Module,
-	{ found, gated, ways, outside, unresolved }: Lookup,
+	{ found, gated, ways, beside }: Lookup,
 	others: () => readonly Target[] = () => [],
 ): Target[] {
 	const isOutside = (targets: Target[]): boolean =>
 		leavesRepo(targets.filter((t) => !isMadeByAny(t)));
 	if (!gated || !(found.some(isOurs) || isOutside(found))) return found;
-	const more: Target[] = [
-		...others(),
-		...outside.map((path) => ({ kind: "outside" as const, path })),
-		...(unresolved ? [UNKNOWN] : []),
-	];
+	const more: Target[] = [...others(), ...beside];
 	if (more.length === 0 || oneHolds(module.held, ways)) return found;
 	// What is outside the repo is alike here: none of it gives a link.
 	if (isOutside([...found, ...more])) return forAll(found);

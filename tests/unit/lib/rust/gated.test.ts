@@ -351,6 +351,32 @@ mod m { use crate::lib::borrow::Borrow; struct X; impl X { fn go(&self) {} } fn 
 		]);
 	});
 
+	it.each([
+		["a glob that leads nowhere known", `${A} #[cfg(x)] use gone::there::*;`],
+		[
+			"a glob of a module that is not there",
+			`${A} #[cfg(x)] mod gone; #[cfg(x)] use gone::*;`,
+		],
+		[
+			"a glob of what is there or not",
+			`${A} mod b {} #[cfg(x)] mod net; #[cfg(not(x))] use b as net; use net::*;`,
+		],
+		[
+			"a glob behind another one",
+			`${A} mod b { #[cfg(x)] pub use gone::there::*; } use b::*;`,
+		],
+	])("counts only where its cfg holds: %s", async (_n, items) => {
+		for (const [cfg, want] of [
+			["all()", "::go"],
+			["x", "::go"],
+			["y", "a.go"],
+			["not(x)", "a.go"],
+		]) {
+			const source = `${items} #[cfg(y)] use a::*; #[cfg(${cfg})] fn run() { go(); }`;
+			expect([cfg, await callsIn(source)]).toEqual([cfg, [want]]);
+		}
+	});
+
 	const FAST = "mod fast { pub fn go() {} }";
 	const COMMON =
 		"mod common { pub mod fs { pub fn go() {} } pub use self::fs::*; }";

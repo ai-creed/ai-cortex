@@ -168,8 +168,16 @@ export type Doubt = {
 	outside: (readonly string[])[]; // globs from outside the repo
 };
 
-/** `gated`: `cfg` may leave out all that was found. `ways`: under what each part of it is there, if that is certain. */
-export type Lookup = Doubt & { found: Target[]; gated: boolean; ways: Ways };
+/**
+ * `gated`: `cfg` may leave out all that was found. `ways`: under what each part of it is there, if that is certain.
+ * `beside`: what the globs of `unresolved` and `outside` may bring, each under the conditions of its glob.
+ */
+export type Lookup = Doubt & {
+	found: Target[];
+	gated: boolean;
+	ways: Ways;
+	beside: Target[];
+};
 
 export const KEYWORD_SEGMENTS = new Set(["", "crate", "self", "super", "Self"]);
 export const UNKNOWN: Target = { kind: "unknown" };
