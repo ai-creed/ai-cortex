@@ -79,6 +79,54 @@ describe("a type that a macro of the repo is given", () => {
 			expect(await run(items, "K.go();", "go")).toEqual(["::go"]);
 	});
 
+	// Here the rules of the macro name `K` themselves.
+	const CLOSED_BY_RULES = table(`
+		an impl of a trait of std | macro_rules! mk { ($r:ty) => { impl PartialEq<$r> for K { fn eq(&self, _: &$r) -> bool { true } } } } | mk!(u8);
+		a call of another method | macro_rules! mk { ($r:ty) => { impl PartialEq<$r> for J { fn eq(&self, _: &$r) -> bool { <K as Default>::default(); true } } } } | mk!(u8);
+		another method that it is given | macro_rules! mk { ($n:ident) => { impl K { pub fn $n(&self) {} } } } | mk!(other);
+		an argument of a second macro | macro_rules! one { ($t:ty) => { impl $t { pub fn other(&self) {} } } } macro_rules! mk { () => { one!(K); } } | mk!();
+		an unread macro beside it | macro_rules! mk { () => { impl K { pub fn other(&self) {} } } } fn run() { dep::mk!(J); } | mk!();`);
+
+	it.each(CLOSED_BY_RULES)(
+		"gets no method by rules with %s",
+		async (_n, rules, call) => {
+			for (const chk of [call, `fn chk() { ${call} }`])
+				expect(await run(`${K} ${rules} ${chk}`, "K.go();", "go")).toEqual([
+					"src/lib.rs::K.go",
+				]);
+		},
+	);
+
+	const OPEN_BY_RULES = table(`
+		the method itself | macro_rules! mk { () => { impl K { pub fn go(&self) {} } } } | mk!();
+		a name that it is given | macro_rules! mk { ($n:ident) => { impl K { pub fn $n(&self) {} } } } | mk!(go);
+		a name that a second macro gives | macro_rules! mk { ($n:ident) => { impl K { pub fn $n(&self) {} } } } macro_rules! two { () => { mk!(go); } } | two!();
+		a function that it is given | macro_rules! mk { ($($t:tt)*) => { impl K { $($t)* } } } | mk! { pub fn go(&self) {} }
+		a function that it is given as an item | macro_rules! mk { ($i:item) => { impl K { $i } } } | mk! { pub fn go(&self) {} }
+		a macro that writes it | macro_rules! one { ($t:ty) => { impl $t { pub fn go(&self) {} } } } macro_rules! mk { () => { one!(K); } } | mk!();
+		a trait with the method | ${GO} macro_rules! mk { () => { impl Go for K { fn go(self) {} } } } | mk!();
+		a trait with the method as a default | ${DEFAULT} macro_rules! mk { () => { impl Go for K {} } } | mk!();
+		a trait with the method as a default that it is given | ${DEFAULT} macro_rules! mk { ($g:path) => { impl $g for K {} } } | mk!(Go);
+		a trait that another impl needs | ${GO} pub trait Mark {} impl<X: Mark> Go for X { fn go(self) {} } macro_rules! mk { () => { impl Mark for K {} } } | mk!();
+		a macro of another crate | macro_rules! mk { () => { dep::gen!(K); } } | mk!();
+		a macro of another crate in the impl | macro_rules! mk { () => { impl K { dep::gen!(); } } } | mk!();
+		a macro of another crate that it is given | macro_rules! mk { ($($t:tt)*) => { impl K { $($t)* } } } | mk! { dep::gen!(); }
+		a macro of another crate that a second macro gives | macro_rules! mk { ($($t:tt)*) => { impl K { $($t)* } } } macro_rules! two { () => { mk! { dep::gen!(); } } } | two!();
+		a macro of another crate that a second macro hands on | macro_rules! mk { ($($t:tt)*) => { impl K { $($t)* } } } macro_rules! two { ($($t:tt)*) => { mk! { $($t)* } } } | two! { dep::gen!(); }
+		an attribute that it is given | macro_rules! mk { ($(#[$m:meta])*) => { $(#[$m])* impl K {} } } | mk!(#[dep::methods]);
+		an attribute that another name of it is given | macro_rules! mk { ($(#[$m:meta])*) => { $(#[$m])* impl K {} } } use mk as other; | other!(#[dep::methods]);
+		a macro that it defines | macro_rules! def { ($n:ident) => { macro_rules! mk { () => { impl K { pub fn $n(&self) {} } } } } } def!(go); | mk!();`);
+
+	it.each(OPEN_BY_RULES)(
+		"may get a method by rules with %s",
+		async (_n, rules, call) => {
+			for (const chk of [call, `fn chk() { ${call} }`])
+				expect(await run(`${K} ${rules} ${chk}`, "K.go();", "go")).toEqual([
+					"::go",
+				]);
+		},
+	);
+
 	it("may get the methods of what it dereferences to", async () => {
 		const items = `pub struct K; pub struct J; impl J { pub fn go(&self) {} }
 macro_rules! mk { ($t:ty) => { impl std::ops::Deref for $t { type Target = J; fn deref(&self) -> &J { &J } } } }`;

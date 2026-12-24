@@ -788,6 +788,12 @@ export function macrosRun(
 		: macros;
 }
 
+/** Whether a macro of the repo runs no other than those whose rules are read. */
+export function isRead(graph: ModuleGraph, macro: string): boolean {
+	const { definitions, opaque } = macrosOf(graph);
+	return definitions.has(macro) && !opaque.has(macro);
+}
+
 /** Whether the macro call at `node` may write an `impl`. */
 export function mayImplement(
 	graph: ModuleGraph,

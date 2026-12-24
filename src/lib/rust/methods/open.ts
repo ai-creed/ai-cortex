@@ -2,7 +2,7 @@ import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "../attributes.js";
 import { attributesOf, type Decl, type FileDecls } from "../declarations.js";
 import { isIdentifier, lexRust } from "../lexer.js";
-import { macrosRun, mayImplement } from "../macro-calls.js";
+import { isRead, macrosRun, mayImplement } from "../macro-calls.js";
 import { addTo, type ModuleGraph } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { heldBy, isTooDeep } from "../source.js";
@@ -15,17 +15,21 @@ export const PLAIN_MACROS = words(
 	"assert assert_eq assert_ne debug_assert debug_assert_eq debug_assert_ne compile_error concat thread_local include include_str include_bytes env option_env stringify format_args",
 );
 
-/** A macro call. `macros`: those of the repo that it may run. `words`: all that is in its arguments. */
-type Given = { macros: readonly string[]; words: ReadonlySet<string> };
+/**
+ * A macro call. `macros`: those of the repo that it may run. `words`: all that is in its arguments. Or the rules of a
+ * macro, where `macros` is null: any call may give them the name of a method.
+ */
+type Given = { macros: readonly string[] | null; words: ReadonlySet<string> };
 
 /**
  * The types and traits that a macro may add methods or impls to: any at all by key and by name, and by the names in the
- * calls of macros whose rules are read, which show what they add.
+ * calls and the rules of macros whose rules are read, which show what they add.
  */
 type Openness = {
 	keys: Set<string>;
 	names: Set<string>;
 	given: Map<string, Given[]>;
+	rules: Map<string, ReadonlySet<string>[]>; // the words in the rules of each macro
 };
 
 const textIn = (source: string, node: Node): string =>
@@ -61,12 +65,17 @@ function addGiven(
 	ownMacros: ReadonlySet<string>,
 	into: Openness,
 ): void {
-	const addNames = (node: Node): void => {
-		for (const name of namesIn(textIn(file.source, node))) into.names.add(name);
+	const wordsIn = (node: Node | null): Set<string> =>
+		new Set(node ? namesIn(textIn(file.source, node)) : []);
+	const addNames = (names: ReadonlySet<string>): void => {
+		for (const name of names) into.names.add(name);
+	};
+	const addShown = (given: Given): void => {
+		for (const word of given.words) addTo(into.given, word, given);
 	};
 	for (const node of unparsed(file.tree.rootNode)) {
-		const names = namesIn(textIn(file.source, node));
-		if (names.includes("impl") || names.includes("trait")) addNames(node);
+		const names = wordsIn(node);
+		if (names.has("impl") || names.has("trait")) addNames(names);
 	}
 	const nodes = file.tree.rootNode.descendantsOfType([
 		"macro_definition",
@@ -75,7 +84,12 @@ function addGiven(
 	for (const node of nodes) {
 		if (!node) continue;
 		if (node.type === "macro_definition") {
-			addNames(node);
+			const words = wordsIn(node);
+			for (const name of wordsIn(node.childForFieldName("name"))) {
+				addTo(into.rules, name, words);
+				if (isRead(graph, name)) addShown({ macros: null, words });
+				else addNames(words);
+			}
 			continue;
 		}
 		// An `impl` in a body holds everywhere, and nothing else tells of one that is too deep.
@@ -91,20 +105,20 @@ function addGiven(
 		const given = heldBy(node);
 		if (!given) continue;
 		const macros = macrosRun(graph, file, node);
-		if (!macros) {
-			addNames(given);
-			continue;
-		}
-		const words = new Set(namesIn(textIn(file.source, given)));
-		const call = { macros, words };
-		for (const word of words) addTo(into.given, word, call);
+		if (macros) addShown({ macros, words: wordsIn(given) });
+		else addNames(wordsIn(node));
 	}
 }
 
 function read(index: MethodIndex): Openness {
 	const { graph } = index;
-	const open: Openness = { keys: new Set(), names: new Set(), given: new Map() };
-	const { keys, names, given } = open;
+	const open: Openness = {
+		keys: new Set(),
+		names: new Set(),
+		given: new Map(),
+		rules: new Map(),
+	};
+	const { keys, names, given, rules } = open;
 	const files = [...graph.files.values()];
 	const ownMacros = new Set(
 		files.flatMap((f) =>
@@ -135,13 +149,21 @@ function read(index: MethodIndex): Openness {
 	}
 	for (const [key, trait] of index.traits) if (trait.anyMethod) keys.add(key);
 	// A macro may be given another name of what it adds to.
+	const originals = new Map<string, string[]>();
 	for (const file of files)
 		for (const { alias, path } of file.uses) {
 			if (!alias) continue;
 			const name = path.at(-1)!;
-			if (names.has(alias)) names.add(name);
+			addTo(originals, alias, name);
 			for (const call of given.get(alias) ?? []) addTo(given, name, call);
 		}
+	// A macro that is given one whose rules are not read may run it for what stands in its own rules. The set grows while
+	// it is read.
+	for (const name of names) {
+		for (const original of originals.get(name) ?? []) names.add(original);
+		for (const words of rules.get(name) ?? [])
+			for (const word of words) names.add(word);
+	}
 	return open;
 }
 
@@ -193,7 +215,9 @@ export function mayGetMethod(
 	return (
 		calls.some(
 			({ macros, words }) =>
-				words.has(method) || macros.some((name) => writers.has(name)),
+				words.has(method) ||
+				(macros?.some((name) => writers.has(name)) ??
+					isGivenToMacro(index, method)),
 		) ||
 		// The body of a trait that a macro writes, for an impl that leaves the method to it.
 		[...aliases.traits.keys()].some((trait) =>
