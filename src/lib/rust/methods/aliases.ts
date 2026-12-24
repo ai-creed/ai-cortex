@@ -293,10 +293,12 @@ const hasHidden = ({ modules }: ModuleGraph): boolean =>
 			[...items.values()].flat().some((entry) => entry.target === UNKNOWN),
 	);
 
-/** Whether a declaration gives a type another name, which an associated type does only behind the name of its owner. */
+/** Whether a `type` item gives a type another name, which an associated type does only behind the name of its owner. */
+export const isTypeAlias = ({ parent }: Node): boolean =>
+	!/^(?:impl|trait)_item$/u.test(parent?.parent?.type ?? "");
+
 const isAlias = ({ kind, node }: Decl): boolean =>
-	kind === "type" &&
-	!/^(?:impl|trait)_item$/u.test(node.parent?.parent?.type ?? "");
+	kind === "type" && isTypeAlias(node);
 
 export function aliasesOf(graph: ModuleGraph): Aliases {
 	const all = [...graph.files.values()];
@@ -348,7 +350,7 @@ function namesIn(type: Node, source: string): Set<string> {
 }
 
 /** A type without the references and the grouping parentheses around it. */
-function unwrapped(type: Node): Node {
+export function unwrapped(type: Node): Node {
 	const items = type.namedChildren.filter((c) => !c?.type.includes("comment"));
 	const isGroup =
 		type.type === "tuple_type" &&

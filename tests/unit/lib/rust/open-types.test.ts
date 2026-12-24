@@ -127,6 +127,43 @@ describe("a type that a macro of the repo is given", () => {
 		},
 	);
 
+	const GIVES =
+		"macro_rules! mk { ($t:ty) => { impl $t { pub fn go(&self) {} } } }";
+	const NAMES =
+		"macro_rules! mk { ($($n:ident)?) => { impl Q { pub fn go(&self) {} } } }";
+	// Other names of `K`.
+	const ALIASES = table(`
+		a type alias | type Q = K;
+		an alias of an alias | type P = K; type Q = P;
+		an alias of an alias, in the other order | type Q = P; type P = K;
+		an alias of an import | use self::K as P; type Q = P;
+		an alias in parentheses | type Q = (K);
+		an alias of a path | type Q = crate::K;`);
+
+	it.each(ALIASES)("may get a method by %s", async (_n, alias) => {
+		for (const [rules, call] of [
+			[GIVES, "mk!(Q);"],
+			[NAMES, "mk!();"],
+		]) {
+			const inBody = `${GIVES} fn chk() { ${alias.replace("self::", "crate::")} mk!(Q); }`;
+			for (const items of [`${alias} ${rules} ${call}`, inBody])
+				expect(await run(`${K} ${items}`, "K.go();", "go")).toEqual(["::go"]);
+		}
+	});
+
+	it.each(
+		table(`
+		an alias of a type that holds it | type Q = Vec<K>; pub trait Go { fn go(&self); } macro_rules! mk { ($t:ty) => { impl Go for $t { fn go(&self) {} } } } mk!(Q);
+		an associated type | trait Tr { type Q; } impl Tr for J { type Q = K; } pub struct Z; macro_rules! mk { ($t:ty) => { impl Tr for $t { type Q = u8; } impl $t { pub fn go(&self) {} } } } mk!(Z);
+		an import without a name | pub mod m { use super::K as _; } pub struct Z; ${GIVES} mk!(Z); macro_rules! wild { ($e:expr) => { match $e { _ => {} } } } fn any() { wild!(1); }
+		an alias without a macro | type Q = K; pub struct Z; ${GIVES} mk!(Z);
+		an alias for another method | type Q = K; macro_rules! mk { ($t:ty) => { impl $t { pub fn other(&self) {} } } } mk!(Q);`),
+	)("gets no method by %s", async (_n, items) => {
+		expect(await run(`${K} ${items}`, "K.go();", "go")).toEqual([
+			"src/lib.rs::K.go",
+		]);
+	});
+
 	it("may get the methods of what it dereferences to", async () => {
 		const items = `pub struct K; pub struct J; impl J { pub fn go(&self) {} }
 macro_rules! mk { ($t:ty) => { impl std::ops::Deref for $t { type Target = J; fn deref(&self) -> &J { &J } } } }`;

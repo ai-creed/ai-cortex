@@ -3,11 +3,11 @@ import { attributesIn, runsMacro } from "../attributes.js";
 import { attributesOf, type Decl, type FileDecls } from "../declarations.js";
 import { isIdentifier, lexRust } from "../lexer.js";
 import { isRead, macrosRun, mayImplement } from "../macro-calls.js";
-import { addTo, type ModuleGraph } from "../module-graph.js";
+import { addTo, type ModuleGraph, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
-import { isDeclaredByMacro } from "./aliases.js";
+import { isDeclaredByMacro, isTypeAlias, unwrapped } from "./aliases.js";
 import type { MethodIndex } from "./method-index.js";
 
 // Macros of std that add no `impl` whatever they are given.
@@ -149,14 +149,17 @@ function read(index: MethodIndex): Openness {
 	}
 	for (const [key, trait] of index.traits) if (trait.anyMethod) keys.add(key);
 	// A macro may be given another name of what it adds to.
-	const originals = new Map<string, string[]>();
-	for (const file of files)
-		for (const { alias, path } of file.uses) {
-			if (!alias) continue;
-			const name = path.at(-1)!;
-			addTo(originals, alias, name);
-			for (const call of given.get(alias) ?? []) addTo(given, name, call);
-		}
+	const originals = originalsIn(files);
+	const shown = [...given];
+	for (const [word, calls] of shown) {
+		const all = new Set(originals.get(word));
+		// The set grows while it is read.
+		for (const name of all)
+			for (const next of originals.get(name) ?? []) all.add(next);
+		all.delete(word);
+		for (const name of all)
+			given.set(name, [...(given.get(name) ?? []), ...calls]);
+	}
 	// A macro that is given one whose rules are not read may run it for what stands in its own rules. The set grows while
 	// it is read.
 	for (const name of names) {
@@ -165,6 +168,23 @@ function read(index: MethodIndex): Openness {
 			for (const word of words) names.add(word);
 	}
 	return open;
+}
+
+/** The names that the aliases of the repo stand for. An alias of `Vec<K>` is none of `K`. */
+function originalsIn(files: readonly FileDecls[]): Map<string, string[]> {
+	const found = new Map<string, string[]>();
+	for (const { tree, source, uses, localUses } of files) {
+		for (const { alias, path } of [...uses, ...localUses])
+			if (alias && alias !== "_") addTo(found, alias, path.at(-1)!);
+		for (const node of tree.rootNode.descendantsOfType("type_item")) {
+			const type = node?.childForFieldName("type");
+			if (!node || !type || !isTypeAlias(node)) continue;
+			const [alias] = namesIn(textIn(source, node.childForFieldName("name")!));
+			const name = segmentsIn(unwrapped(type), source)?.at(-1);
+			if (alias && name) addTo(found, alias, name);
+		}
+	}
+	return found;
 }
 
 function opennessOf(index: MethodIndex): Openness {
