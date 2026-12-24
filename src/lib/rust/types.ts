@@ -1,17 +1,15 @@
 import type { Node } from "web-tree-sitter";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
 import { entriesOf, genericsIn, rangesOf, subjectOf } from "./lists.js";
-import { type ModuleGraph, modulesAt, scopeAt } from "./module-graph.js";
+import {
+	locksTo,
+	type ModuleGraph,
+	modulesAt,
+	scopeAt,
+} from "./module-graph.js";
 import { resolvePath, type Scope } from "./modules.js";
 import { PRIMITIVES, STD_CRATES } from "./prelude.js";
-import {
-	aliased,
-	behind,
-	DEP_ALIASES,
-	STD_TYPES,
-	versionFits,
-	words,
-} from "./std-table.js";
+import { aliased, behind, DEP_ALIASES, STD_TYPES, words } from "./std-table.js";
 
 export type Ty =
 	| { k: "repo"; decl: Decl; args: Ty[] }
@@ -323,16 +321,7 @@ export function dependencyFits(
 ): boolean {
 	const { graph, scope } = context;
 	const modules = modulesAt(graph, scope.file, scope.modPath);
-	return (
-		modules.length > 0 &&
-		modules.every((module) =>
-			[...(module.crate.crate?.outside.values() ?? [])].some(
-				(dep) =>
-					dep.package.replaceAll("-", "_") === crate &&
-					versionFits(version, dep.versions),
-			),
-		)
-	);
+	return modules.length > 0 && modules.every((m) => locksTo(m, crate, version));
 }
 
 function fromOutside(

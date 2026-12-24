@@ -5,6 +5,7 @@ import { coversAll, eitherOf, type Ways } from "./cfg.js";
 import type { CrateConditions, Held, Verdict } from "./conditions.js";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
 import type { Entry as ListEntry } from "./lists.js";
+import { versionFits } from "./std-table.js";
 
 export type Resolution =
 	| { kind: "decls"; decls: Decl[] } // more than one key = ambiguous
@@ -163,6 +164,18 @@ export type Module = {
 	generated: Generated | null; // by the macros whose rules are read
 	testsOfStd: ReadonlySet<string>; // which of `test` and `bench` are certainly the attributes of std here
 };
+
+/** Whether the crate of a module locks the package `name` to versions that the one read stands for. */
+export const locksTo = (
+	{ crate }: Module,
+	name: string,
+	read: string,
+): boolean =>
+	[...(crate.crate?.outside.values() ?? [])].some(
+		(dep) =>
+			dep.package.replaceAll("-", "_") === name &&
+			versionFits(read, dep.versions),
+	);
 
 /** One crate, or a file that no crate reaches. */
 export type CrateContext = {

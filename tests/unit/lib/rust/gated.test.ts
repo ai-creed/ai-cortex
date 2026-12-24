@@ -21,12 +21,19 @@ const callsIn = async (
 	).map((to) => to.replace("src/lib.rs::", ""));
 
 /** What `go` runs in `body` where the `cfg` of the caller says nothing, with `y` and with `not(y)`. */
-async function callsUnder(items: string, body: string): Promise<string[]> {
+async function callsUnder(
+	items: string,
+	body: string,
+	cargo: Record<string, string> = {},
+): Promise<string[]> {
 	const callers = ["all()", "y", "not(y)"].map(
 		(cfg, i) => `#[cfg(${cfg})] fn run${i}() { ${body} }`,
 	);
-	const source = `${items} ${callers.join(" ")}`;
-	const a = await analyze({ "Cargo.toml": MANIFEST, "src/lib.rs": source });
+	const a = await analyze({
+		"Cargo.toml": MANIFEST,
+		...cargo,
+		"src/lib.rs": `${items} ${callers.join(" ")}`,
+	});
 	return callers.flatMap((_, i) =>
 		targets(a, `src/lib.rs::run${i}`, "go").map((to) =>
 			to.replace(/^src\/lib\.rs::|#\d+$/gu, ""),
@@ -831,6 +838,57 @@ describe("a name that may hide a trait of a glob", () => {
 			expect(await under(`${named("Write")} ${items} ${lines}`)).toEqual(want);
 		},
 	);
+
+	const locked = (name: string, version: string): Record<string, string> => ({
+		"Cargo.toml": `${MANIFEST}${name} = "${version}"\n`,
+		"Cargo.lock": `[[package]]\nname = "${name}"\nversion = "${version}"\n`,
+	});
+	const ANYHOW = locked("anyhow", "1.0.105");
+	it.each([
+		["a glob of it", "", "use anyhow::*; use a::*;", OPEN],
+		["a glob of it behind", "", "use a::*; use anyhow::*;", OPEN],
+		[
+			"a glob of it under a cfg",
+			"",
+			"#[cfg(y)] use anyhow::*; use a::*;",
+			["::go", "::go", "a.K.go"],
+		],
+		["a glob on the way", "mod m { pub use anyhow::*; }", REEXPORT, OPEN],
+		["a re-export", "mod m { pub use anyhow::Context; }", REEXPORT, OPEN],
+		[
+			"a rename to another name on the way",
+			"mod m { pub use anyhow::Context as V; }",
+			REEXPORT,
+			LINKED,
+		],
+		["a use line beside them", "", "use anyhow::*; use a::Context;", LINKED],
+	])(
+		"counts beside a trait of a dependency with its name: %s",
+		async (_n, items, lines, want) => {
+			const source = `${named("Context")} ${items}`;
+			const found = await callsUnder(`${source} ${lines}`, "K.go();", ANYHOW);
+			expect(found).toEqual(want);
+		},
+	);
+
+	it.each([
+		["another name than its traits have", "Mine", ANYHOW, LINKED],
+		["a trait of another dependency", "Serialize", ANYHOW, LINKED],
+		["another version", "Context", locked("anyhow", "0.9.0"), OPEN],
+		["no lock file", "Context", { "Cargo.lock": "" }, OPEN],
+	])(
+		"counts beside a glob of a dependency: %s",
+		async (_n, name, cargo, want) => {
+			const source = `${named(name)} use anyhow::*; use a::*;`;
+			expect(await callsUnder(source, "K.go();", cargo)).toEqual(want);
+		},
+	);
+
+	it("counts in a body beside a trait of a dependency outside", async () => {
+		const source = `${named("Context")} use anyhow::*;`;
+		const found = await callsUnder(source, "use a::*; K.go();", ANYHOW);
+		expect(found).toEqual(LINKED);
+	});
 
 	it("counts beside a trait of the prelude only where a glob brings that", async () => {
 		const source = `${named("Clone")} use a::*;`;

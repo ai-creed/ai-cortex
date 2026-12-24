@@ -6,12 +6,14 @@ import {
 	whether,
 } from "./conditions.js";
 import type { Decl } from "./declarations.js";
+import { DEP_TRAITS } from "./dep-traits.js";
 import {
 	addTo,
 	type BodyBlock,
 	conditionsIn,
 	type Import,
 	type LocalBlock,
+	locksTo,
 	mayGenerate,
 	type Module,
 	type ModuleGraph,
@@ -87,12 +89,27 @@ function keyInStd(path: readonly string[]): string | undefined {
 	return isTrait ? key : undefined;
 }
 
+/** The same for a trait of a dependency whose source was read. */
+function keyInDependency(
+	module: Module,
+	path: readonly string[],
+): string | undefined {
+	const [crate] = path;
+	const name = path.at(-1)!;
+	const table = DEP_TRAITS.get(crate);
+	return table?.traits.has(name) && locksTo(module, crate, table.version)
+		? `${crate}::${name}`
+		: undefined;
+}
+
 /** Of several traits that globs bring to one place under one name, rustc takes one, and it is open which. */
-function doubtRivals(found: readonly Brought[]): void {
+function doubtRivals(found: readonly Brought[], module: Module): void {
 	const traits = new Map<string, Set<string>>();
+	const keyOf = (path: readonly string[]): string | undefined =>
+		keyInStd(path) ?? keyInDependency(module, path);
 	for (const brought of found) {
 		if (!brought.name || "unresolved" in brought) continue;
-		const key = "decl" in brought ? brought.decl.key : keyInStd(brought.path);
+		const key = "decl" in brought ? brought.decl.key : keyOf(brought.path);
 		if (!key) continue;
 		const keys = traits.get(brought.name);
 		if (keys) keys.add(key);
@@ -101,7 +118,7 @@ function doubtRivals(found: readonly Brought[]): void {
 	for (const brought of found)
 		if ("shadowed" in brought)
 			for (const [name, keys] of traits) {
-				const key = keyInStd([...brought.path, name]);
+				const key = keyOf([...brought.path, name]);
 				if (key && isHidden(brought.shadowed, name) !== "yes") keys.add(key);
 			}
 	for (const brought of found)
@@ -273,11 +290,11 @@ function broughtInto(
 				hide(own, name, type.some((t) => !t.gated) ? "yes" : "maybe");
 		follow(imports, own, scope, scope, new Map(), false);
 		seen = new Map();
-		doubtRivals(found.slice(start));
+		doubtRivals(found.slice(start), scope);
 		start = found.length;
 	}
 	walk(scope, scope, new Map(), false);
-	doubtRivals(found.slice(start));
+	doubtRivals(found.slice(start), scope);
 	return found;
 }
 
