@@ -421,6 +421,111 @@ it("shows the first line of a struct literal that has one of its name inside", a
 	]);
 });
 
+const GATED =
+	"pub mod a { pub fn f() {} }\npub mod b { #[cfg(y)] pub fn f() {} #[cfg(not(y))] pub type f = u8; }\nuse a::*;\nuse b::f;\n";
+const TWO_WAYS =
+	"pub trait U { fn go(&self); }\npub struct J;\nimpl U for J { fn go(&self) {} }\npub struct K;\nimpl std::ops::Deref for K { type Target = J; fn deref(&self) -> &J { &J } }\n";
+const RIVAL = `${TWO_WAYS}pub mod a { pub trait Context { fn go(&self); } impl Context for crate::K { fn go(&self) {} } }\nuse a::*;\npub fn run() { K.go(); }\n`;
+const ALIAS =
+	"pub struct K;\npub trait T { fn go(&self); }\nimpl T for K { fn go(&self) {} }\nmacro_rules! al { ($q:ident, $k:ident) => { type $q = $k; } }\nmacro_rules! gen { () => { pub fn go(&self) {} } }\nmacro_rules! own { () => { pub fn other(&self) {} } }\nmacro_rules! imp { ($q:ident) => { impl $q { pub fn go(&self) {} } } }\nmacro_rules! items { ($($i:item)*) => { $($i)* } }\npub fn run() { K.go(); }\n";
+const MAKES =
+	"macro_rules! mk { ($m:ident) => { macro_rules! $m { () => { fn helper() {} } } } }\npub fn helper() {}\n";
+const LOCK = {
+	"Cargo.toml": `${MANIFEST}[dependencies]\nanyhow = "1"\n`,
+	"Cargo.lock": '[[package]]\nname = "anyhow"\nversion = "1.0.105"\n',
+};
+const PROVED = [1, 0, "full"];
+const UNPROVED = [0, 1, "partial"];
+// The type has the key of the function, and the uses of a type are not all listed.
+const NO_CALLER = [0, 0, "partial"];
+
+it.each<[string, Record<string, string>, string, (number | string)[]]>([
+	[
+		"a function that an import hides under some cfg",
+		{ [LIB]: `${GATED}pub fn run() { f(); }\n` },
+		"a.f",
+		UNPROVED,
+	],
+	[
+		"a function that an import does not hide where the call stands",
+		{ [LIB]: `${GATED}#[cfg(not(y))]\npub fn run() { f(); }\n` },
+		"a.f",
+		PROVED,
+	],
+	[
+		"a function that is a type where the call stands",
+		{ [LIB]: `${GATED}#[cfg(not(y))]\npub fn run() { f(); }\n` },
+		"b.f",
+		NO_CALLER,
+	],
+	[
+		"a trait beside one of a dependency",
+		{ ...LOCK, [LIB]: `use anyhow::*;\n${RIVAL}` },
+		"a.K.go",
+		UNPROVED,
+	],
+	["a trait of one glob", { ...LOCK, [LIB]: RIVAL }, "a.K.go", PROVED],
+	[
+		"a method beside an impl for the alias of a macro",
+		{ [LIB]: `${ALIAS}al!(Q, K);\nimpl Q { gen!(); }\n` },
+		"K.go",
+		UNPROVED,
+	],
+	[
+		"a method beside an impl for an alias with parameters",
+		{ [LIB]: `${ALIAS}type Id<X> = X;\nimpl Id<K> { gen!(); }\n` },
+		"K.go",
+		UNPROVED,
+	],
+	[
+		"a method beside an impl of a macro for an alias that is a type elsewhere",
+		{ [LIB]: `${ALIAS}mod z { pub struct Q; }\nal!(Q, K);\nimp!(Q);\n` },
+		"K.go",
+		UNPROVED,
+	],
+	[
+		"a method beside an impl in the arguments of a macro",
+		{
+			[LIB]: `${ALIAS}al!(Q, K);\nitems! { impl Q { pub fn go(&self) {} } }\n`,
+		},
+		"K.go",
+		UNPROVED,
+	],
+	[
+		"a method beside a macro that writes another one",
+		{ [LIB]: `${ALIAS}fn c() { impl K { own!(); } }\n` },
+		"K.go",
+		PROVED,
+	],
+	[
+		"a function beside a macro that another one writes",
+		{
+			[LIB]: `${MAKES}pub fn run() { mk!(made); made!(); helper(); }\nmod unrelated { macro_rules! made { () => {} } }\n`,
+		},
+		"helper",
+		UNPROVED,
+	],
+	[
+		"a function beside a macro with the name of one of std",
+		{ [LIB]: `${MAKES}pub fn run() { mk!(println); println!(); helper(); }\n` },
+		"helper",
+		UNPROVED,
+	],
+	[
+		"a function beside macros that write nothing",
+		{ [LIB]: `${MAKES}mk!(made);\npub fn run() { println!(); helper(); }\n` },
+		"helper",
+		PROVED,
+	],
+])("counts the callers of %s", async (_, files, target, want) => {
+	const { blast, inMemory } = await indexed(files);
+	for (const { totalAffected, unprovedCallers, confidence } of [
+		blast(target),
+		inMemory(target),
+	])
+		expect([totalAffected, unprovedCallers!.total, confidence]).toEqual(want);
+});
+
 // The grammar knows no type arguments in front of the braces of a pattern, so the source around does not parse.
 it.each([
 	["let", "k: K<1>", "let K::<{ go() }> { a } = k;", 1],

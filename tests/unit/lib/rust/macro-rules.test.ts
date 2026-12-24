@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { listedMacrosMade } from "../../../../src/lib/rust/macro-calls.js";
+import { cpuTimer } from "../../../helpers/cpu-time.js";
 import { analyze, targets } from "../../../helpers/rust-analyze.js";
 
 const ITEMS = `
@@ -177,6 +179,138 @@ macro_rules! call { ($m:ident) => { $m!(); } }`;
 		const macros = "macro_rules! own { () => { use std::mem::size_of; } }";
 		const rows = await probe(macros, "own!(); z.zap();", "zap");
 		expect(rows).toEqual([at("Z.zap#1")]);
+	});
+});
+
+describe("a macro that another one defines under a name it is given", () => {
+	const writes = (item: string): string =>
+		`macro_rules! mk { ($m:ident) => { macro_rules! $m { () => { ${item} } } } }`;
+	const MAKES = writes("fn helper() { println!(); }");
+	const MADE = "mod unrelated { macro_rules! made { () => {} } }";
+
+	it.each([
+		["one that no other has", MAKES, "mk!(made); made!();"],
+		["one of the repo", `${MAKES} ${MADE}`, "mk!(made); made!();"],
+		["one of std", MAKES, "mk!(println); println!();"],
+		["one of std that defines", MAKES, "mk!(thread_local); thread_local!();"],
+		["one that logs", MAKES, "mk!(info); info!();"],
+		["one that asserts", MAKES, "mk!(assert); assert!();"],
+		["one given in a module", `${MAKES} ${MADE} mk!(made);`, "made!();"],
+		[
+			"one given in another file scope",
+			`${MAKES} mod m { mk!(made); pub(crate) use made; } ${MADE}`,
+			"m::made!();",
+		],
+		[
+			"one that a second macro hands on",
+			`${MAKES} ${MADE} macro_rules! second { ($m:ident) => { mk!($m); } }`,
+			"second!(made); made!();",
+		],
+		[
+			"one that a third macro hands on",
+			`${MAKES} ${MADE} macro_rules! second { ($m:ident) => { mk!($m); } } macro_rules! third { ($m:ident) => { second!($m); } }`,
+			"third!(made); made!();",
+		],
+		[
+			"one in the rules of a second macro",
+			`${MAKES} ${MADE} macro_rules! second { () => { mk!(made); } }`,
+			"second!(); made!();",
+		],
+		[
+			"one for a macro that is handed on",
+			`${MAKES} ${MADE} macro_rules! each { ($c:ident) => { $c!(made); } }`,
+			"each!(mk); made!();",
+		],
+		[
+			"one that is handed on with the macro",
+			`${MAKES} ${MADE} macro_rules! each { ($c:ident, $m:ident) => { $c!($m); } }`,
+			"each!(mk, made); made!();",
+		],
+		[
+			"one in the arguments of another macro",
+			`${MAKES} ${MADE} macro_rules! tokens { ($($t:tt)*) => { $($t)* } }`,
+			"tokens! { mk!(made); } made!();",
+		],
+		[
+			"one in the arguments of an outside macro",
+			`${MAKES} ${MADE} dep::items! { mk!(made); }`,
+			"made!();",
+		],
+		[
+			"one for a renamed macro",
+			`${MAKES} ${MADE} use mk as make;`,
+			"make!(made); made!();",
+		],
+		[
+			"one that a macro runs",
+			`${MAKES} ${MADE} macro_rules! run { ($m:ident) => { $m!(); } }`,
+			"mk!(made); run!(made);",
+		],
+		[
+			"one that no other has and a macro runs",
+			`${MAKES} macro_rules! run { ($m:ident) => { $m!(); } }`,
+			"mk!(made); run!(made);",
+		],
+		[
+			"one of a macro that another one defines",
+			`macro_rules! top { ($t:ident) => { macro_rules! $t { ($m:ident) => { macro_rules! $m { () => { fn helper() {} } } } } } } ${MADE}`,
+			"top!(mk); mk!(made); made!();",
+		],
+		[
+			"one that is renamed",
+			`${MAKES} ${MADE} mk!(made); use made as other;`,
+			"other!();",
+		],
+	])("may define an item of a body: %s", async (_n, macros, body) => {
+		expect(await probe(macros, `${body} helper();`, "helper")).toEqual([
+			"::helper",
+		]);
+	});
+
+	it.each([
+		["one of std that it is not given", MAKES, "mk!(made); println!();"],
+		[
+			"one of the repo that it is not given",
+			`${MAKES} macro_rules! free { () => {} }`,
+			"mk!(made); free!();",
+		],
+		["one that writes nothing", writes(""), "mk!(println); println!();"],
+		[
+			"one that writes another item",
+			writes("fn g() {}"),
+			"mk!(info); info!();",
+		],
+		[
+			"one beside such a name in other arguments",
+			`${MAKES} macro_rules! show { ($m:ident) => {} }`,
+			"mk!(made); show!(info); info!();",
+		],
+	])("defines nothing: %s", async (_n, macros, body) => {
+		expect(await probe(macros, `${body} helper();`, "helper")).toEqual([
+			at("helper"),
+		]);
+	});
+
+	const MANY = 1500;
+	const each = (text: (i: number) => string): string =>
+		Array.from({ length: MANY }, (_, i) => text(i)).join("");
+	it.each([
+		[
+			"macros that hand a name on",
+			`${MAKES} macro_rules! m0 { ($m:ident) => { mk!($m); } } ${each((i) => `macro_rules! m${i + 1} { ($m:ident) => { m${i}!($m); } }\n`)} m${MANY}!(made);`,
+		],
+		[
+			"calls in one another",
+			`${MAKES} dep::items! { ${"mk! { made ".repeat(MANY)} ${"}".repeat(MANY)} }`,
+		],
+		[
+			"macros in one another",
+			`${each((i) => `macro_rules! m${i} { ($m:ident) => { `)} macro_rules! $m { () => { fn helper() {} } } ${"} }".repeat(MANY)} m${MANY - 1}!(made);`,
+		],
+	])("finds the names in many %s", (_n, source) => {
+		const spent = cpuTimer();
+		listedMacrosMade([{ file: "src/lib.rs", source }]);
+		expect(spent()).toBeLessThan(1000);
 	});
 });
 

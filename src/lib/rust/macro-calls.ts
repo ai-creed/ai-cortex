@@ -4,6 +4,7 @@ import { attributesIn, runsMacro } from "./attributes.js";
 import type { FileDecls } from "./declarations.js";
 import { plain } from "./macro-bindings.js";
 import { type Budget, expand, type Rule, ruleOf } from "./macro-expansion.js";
+import { namesOfMacros } from "./macro-makers.js";
 import {
 	addCall,
 	addUnread,
@@ -40,8 +41,10 @@ import {
 	textIn,
 } from "./module-graph.js";
 import { STD_CRATES } from "./prelude.js";
-import { heldBy, isTooDeep } from "./source.js";
+import { heldBy, isTooDeep, LISTED_MACROS } from "./source.js";
 import { words } from "./std-table.js";
+
+type Source = Pick<FileDecls, "file" | "source">;
 
 /** One `macro_rules!`. */
 type Definition = {
@@ -207,10 +210,7 @@ function rulesOf(definition: Definition): readonly Rule[] | null {
 }
 
 /** Every `macro_rules!` of a file, those in bodies and in other macros too. */
-function* definitionsIn({
-	file,
-	source,
-}: FileDecls): Generator<Definition, void> {
+function* definitionsIn({ file, source }: Source): Generator<Definition, void> {
 	if (!source.includes("macro_rules")) return;
 	const tokens = Tokens.of(source);
 	let nestedUntil = 0;
@@ -232,9 +232,28 @@ function* definitionsIn({
 	}
 }
 
+function definitionsOf(files: readonly Source[]): Map<string, Definition[]> {
+	const found = new Map<string, Definition[]>();
+	for (const file of files)
+		for (const definition of definitionsIn(file))
+			addTo(found, definition.name, definition);
+	return found;
+}
+
+/** The macros of std whose arguments are read as code, but under whose name one of the repo may define another. */
+export function listedMacrosMade(files: readonly Source[]): string[] {
+	if (!files.some(({ source }) => /\bmacro_rules\s*!\s*\$/u.test(source)))
+		return [];
+	const isMade = namesOfMacros(definitionsOf(files), files, new Map());
+	return [...LISTED_MACROS].filter(isMade);
+}
+
 /** The macros of the repo that arguments name. */
-const macrosIn = ({ own }: Known, { names, inPaths }: Words): string[] =>
-	[...names, ...inPaths].filter((name) => own.has(name));
+function macrosIn({ own, isMade }: Known, given: Words): string[] {
+	const names = [...given.names, ...given.inPaths];
+	const found = names.filter((name) => own.has(name));
+	return names.some(isMade) ? [...found, UNNAMED] : found;
+}
 
 /** Counts what a macro that arguments name may do when it is not of the repo. Tells whether that changed `into`. */
 function addGiven(into: Outcome, { own }: Known, given: Words): boolean {
@@ -561,15 +580,13 @@ function macrosOf(graph: ModuleGraph): Macros {
 		if (alias && original && alias !== original)
 			aliases.set(alias, (aliases.get(alias) ?? new Set()).add(original));
 	}
-	const definitions = new Map<string, Definition[]>();
-	for (const file of files)
-		for (const found of definitionsIn(file))
-			addTo(definitions, found.name, found);
+	const definitions = definitionsOf(files);
 	const roots = rootsOf(graph);
 	const taken = new Set(files.flatMap((file) => [...takenIn(file, roots)]));
 	const own = new Set(definitions.keys());
 	const mayBeTaken = (name: string): boolean => taken.has(name);
-	const known = { own, aliases, roots, taken, mayBeTaken };
+	const isMade = namesOfMacros(definitions, files, aliases);
+	const known = { own, aliases, isMade, roots, taken, mayBeTaken };
 	const texts = new Map(
 		[...definitions].map(([name, list]) => [
 			name,

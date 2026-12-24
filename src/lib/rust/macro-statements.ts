@@ -180,7 +180,7 @@ export function addCall(
 /** What the text of a macro does on its own, and the macros of the repo that it calls. */
 export type Statements = Outcome & { calls: Call[] };
 
-type Names = ReadonlyMap<string, ReadonlySet<string>>;
+export type Names = ReadonlyMap<string, ReadonlySet<string>>;
 
 /** The first names of paths: of what the repo has, and of the crates from outside. */
 export type Roots = Record<"inside" | "outside", ReadonlySet<string>>;
@@ -189,6 +189,7 @@ export type Roots = Record<"inside" | "outside", ReadonlySet<string>>;
 export type Known = {
 	own: ReadonlySet<string>;
 	aliases: Names;
+	isMade: (name: string) => boolean; // whether another macro may define one of this name
 	roots: Roots;
 	taken: ReadonlySet<string>; // the names that `use` lines of the repo take from another crate
 	mayBeTaken: (name: string) => boolean; // whether one may bring this name to where the code stands
@@ -198,7 +199,7 @@ export type Known = {
 export const UNNAMED = "$";
 
 /** The names that a macro may have been defined by: `name`, and what it is an alias of. */
-function namesBehind({ aliases }: Known, name: string): Set<string> {
+export function namesBehind(aliases: Names, name: string): Set<string> {
 	const found = new Set([name]);
 	// The set grows while it is read.
 	for (const at of found)
@@ -284,9 +285,12 @@ export function meaningsOf(known: Known, path: readonly string[]): Meanings {
 		!OWN_ROOTS.has(root) &&
 		!known.roots.inside.has(root) &&
 		!known.aliases.has(root);
-	const behind = isElsewhere ? new Set([name]) : namesBehind(known, name);
+	const behind = isElsewhere
+		? new Set([name])
+		: namesBehind(known.aliases, name);
 	const own = isElsewhere ? [] : [...behind].filter((n) => known.own.has(n));
-	if (own.length === 0 && behind.size === 1) {
+	const isMade = !isElsewhere && [...behind].some(known.isMade);
+	if (own.length === 0 && behind.size === 1 && !isMade) {
 		const isOfStd = !isForeign || (!isAlone && STD_CRATES.has(root));
 		const isReading =
 			LISTED_MACROS.has(name) ||
@@ -300,7 +304,8 @@ export function meaningsOf(known: Known, path: readonly string[]): Meanings {
 		isForeign ||
 		own.length === 0 ||
 		[...behind].some((n) => !known.own.has(n) && !known.aliases.has(n));
-	if (own.length === 0 && isAlone && known.own.has(UNNAMED)) own.push(UNNAMED);
+	if (isMade || (own.length === 0 && isAlone && known.own.has(UNNAMED)))
+		own.push(UNNAMED);
 	return { own, isUnread, isThreadLocal: false };
 }
 
