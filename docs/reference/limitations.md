@@ -96,6 +96,7 @@ In Rust:
 - A call through a rename that stands inside a macro, such as `custom! { use a::parse as p; }`, is listed as unproved under `parse`. It is missing there when the macro makes the rename from its arguments, as in `rename!(a::parse, p)`, or pastes the name together, as `paste!` does. When such lines give one name to more than 64 functions, the calls are under the written name only.
 - A call through a rename whose path the index cannot follow may be missing. So may a call where `cfg` or a macro arranges names in unusual ways.
 - When the `macro_rules!` of a repo hand more than about a million names (2^20) to one another, each of them counts as one that may define any name. More calls are unproved then. Of 49 repos that were measured, the one with the most uses 2 percent of that.
+- A `macro_rules!` that calls itself once for each entry of a list, and hands on the whole list each time, is not followed to the end of a long list. Names that a glob brings to the module of such a call are unproved when the macro may define them.
 - A type that is declared twice, once for each side of a `cfg`, is not followed. Method calls on it are unproved.
 - A type of more than 256 parts, such as a tuple of 300 fields, is not followed. Method calls on it are unproved.
 - Code that stands in more than 128 blocks or lists of type arguments is not read. Calls in it are unproved, and what it declares is not in the index.

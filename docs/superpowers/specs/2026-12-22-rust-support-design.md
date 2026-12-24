@@ -275,10 +275,12 @@ gives `module_calls.to_key = '::parse'`, a `refs` row with `to_key` NULL, and no
 `calls` row.
 
 A macro may also give a name another meaning. A `macro_rules!` of the repo is read
-as tokens. Its rules are tried against the arguments in their order, and the first
-one that certainly fits tells which names the call may define or bind. Where an
-earlier rule may fit and that cannot be told, each name in the arguments counts,
-and so does each name that one of the rules may write. For the rule that is taken:
+as the tokens that rustc gives to it, so a doc comment in the arguments is the
+attribute `#[doc = "..."]`. Its rules are tried against the arguments in their
+order, and the first one that certainly fits tells which names the call may define
+or bind. Where an earlier rule may fit and that cannot be told, each name in the
+arguments counts, and so does each name that one of the rules may write. For the
+rule that is taken:
 
 - An item, such as a `fn`, `mod`, `struct`, `const` or `use`, holds in the whole
   block or module of the call, also before the call. Each name that the rule may
@@ -300,6 +302,12 @@ changes. There is one budget for that, 2^20 names for the whole repo. When it is
 used up, every macro of the repo may define any name, so that the result does not
 depend on the order of the files. Of 49 real repos, the one that needs most uses
 2 percent of it.
+
+A single call has a limit as well, which grows with its size, so that the time
+stays near linear. It covers the calls that the call leads to. A macro that calls
+itself once for each entry of a list, and hands on the whole list each time, can
+pass it with a long list, as `libc_enum!` does in `nix`. Then all names of the call
+count, as where the rule cannot be told.
 
 The rules of macros from outside the repo are not read, only what the call gives
 them:
