@@ -259,13 +259,30 @@ that an unproved call through an alias can have several, as described below:
   For a macro of the repo the rules and the arguments tell whether it may write an
   `impl` and which methods it may write, those of a trait that it may implement
   included. Only a call of such a method is unproved. A macro of another crate may
-  add any method to what it is given and to the `impl` that it stands in.
+  add any method to what it is given and to an `impl` without a trait that it stands
+  in.
+- A trait object is a type of its own there: `mk!(dyn D)` may add methods to it, also
+  as `dyn D + Send` or under an alias. It does not count behind a reference or in a
+  pointer of `std`, as in `mk!(Tr for Box<dyn D>)`, since the `impl` is then for the
+  pointer and not for the object. A macro that is given only `D` and writes `dyn D`
+  itself is not seen.
+- In the `impl` of a trait a macro can write only what the trait has, because rustc
+  takes nothing else there. So it leaves the methods that the type has by itself
+  alone, and for a trait of the repo it puts in doubt only those that the `impl` does
+  not write out. A trait that is not read may have any method. For a type from
+  outside the repo that matters only where the repo has a function of the name. An
+  attribute macro on the `impl` may still add any method, and so may a macro of
+  another crate in an `impl` that stands in a function body.
+- What a function in the arguments of a macro in an `impl` calls, as `get` in
+  `cfg_x! { fn a(&self) { ctx.get(); } }`, is no method that the macro writes, unless
+  the rules hold `fn $name`.
 - In a function body most macros of other crates are given values or code. A type
   counts there only where its name stands alone between two separators of the call,
   as in `mk!(K)` and `mk!(a::K, u8)`, where it stands behind `for` as in the header
-  of an `impl` (`mk!(Tr for K)`), or where the call holds an `impl`. Type arguments
-  behind the name, and `pub` or an attribute in front of it, change nothing. In
-  `mk!(Vec<K>)`, `mk!(x: K)` and `mk!(K::A)` the type does not count.
+  of an `impl` (`mk!(Tr for K)`), also by reference (`mk!(Tr for &'a mut K)`), or
+  where the call holds an `impl`. Type arguments behind the name, and `pub` or an
+  attribute in front of it, change nothing. In `mk!(Vec<K>)`, `mk!(x: K)`,
+  `mk!(K::A)`, `mk!(Tr for Box<K>)` and `mk!(dyn D)` the type does not count.
 - An alias that a macro of the repo writes is not followed. Where a macro may write a
   `type` or `use` line, each name in its call may stand for each type in it.
 - A `cfg` on a method, on its `impl` or trait, and on the modules around them
@@ -309,14 +326,15 @@ families, `format`, the `print` and `write` families, `panic`, `todo`,
 `unimplemented`, `unreachable`, `dbg`, `vec`, `anyhow`, `bail`, `ensure`, and
 the first argument of `matches`, which ends at the first comma that is neither in
 brackets nor between the parameters of a closure. The `!` may stand apart from the
-name. A repo macro with one of these names is treated as an unknown macro. In
-every other macro call, and in `macro_rules!` bodies, each `name(` whose name is a
-repo function or method becomes an unproved call, with kind `method` when it
-follows a `.` **(my call)**. Its range runs from the name to the closing
-parenthesis. Inside a symbol it gets rows in `calls` and `refs`. At module scope it
-gets rows in `module_calls` and `refs`: `custom!(parse())` with a repo `parse`
-gives `module_calls.to_key = '::parse'`, a `refs` row with `to_key` NULL, and no
-`calls` row.
+name. A repo macro with one of these names is treated as an unknown macro, also
+when a `use` line or another macro gives it the name. In every other macro call, and
+in `macro_rules!` bodies, each `name(` whose name is a repo function or method
+becomes an unproved call, with kind `method` when it follows a `.` **(my call)**.
+Its range runs from the name to the closing parenthesis. Inside a symbol it gets
+rows in `calls` and `refs`. At module scope it gets rows in `module_calls` and
+`refs`: `custom!(parse())` with a repo `parse` gives
+`module_calls.to_key = '::parse'`, a `refs` row with `to_key` NULL, and no `calls`
+row.
 
 A macro may also give a name another meaning. A `macro_rules!` of the repo is read
 as the tokens that rustc gives to it, so a doc comment in the arguments is the
@@ -327,8 +345,12 @@ arguments counts, and so does each name that one of the rules may write. When
 several macros of the repo have the name, each of them that takes the call counts.
 A macro may also define another one under a name that it is given, with
 `macro_rules! $name` in its rules. What such a definition may write counts for each
-name that the macro may be given, beside other macros of that name and also where
-the name is one of `std`, such as `println`. For the rule that is taken:
+name that a call may give to `$name`, beside other macros of that name and also
+where the name is one of `std`, such as `println`. When the call cannot be matched
+to a rule, each name in it counts, except that of a macro which is called there, as
+`println` in `def!(show, { println!("x") })`. A `use` line that gives a macro of the
+repo another name counts too, also for the macro that defines another one. For the
+rule that is taken:
 
 - An item, such as a `fn`, `mod`, `struct`, `const` or `use`, holds in the whole
   block or module of the call, also before the call. Each name that the rule may
