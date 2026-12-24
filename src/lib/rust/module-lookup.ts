@@ -246,9 +246,7 @@ export function conditionsFor(
 	{ conditions, type, use }: Import,
 	source: Target,
 ): readonly string[] {
-	const others = (type ?? []).filter(
-		(target) => !isSameModule(target, source) && !isMadeByAny(target),
-	);
+	const others = (type ?? []).filter((t) => !isSameModule(t, source));
 	if (others.length === 0) return conditions;
 	const { only, unless } = source;
 	if (unless) return [...conditions, opposite(eitherOf(unless))];

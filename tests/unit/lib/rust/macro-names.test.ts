@@ -288,7 +288,10 @@ fn t() { a::go(); }`;
 	const PATHS = table(`
 		a macro of the repo | a::sub::go(); | macro_rules! mk { ($n:ident) => { pub mod $n { pub fn go() {} } } } | mk!
 		one of another crate | a::sub::go(); | mod none {} | dep::mk!
-		one of another crate, through an import | use a::sub; sub::go(); | mod none {} | dep::mk!`);
+		one of another crate, through an import | use a::sub; sub::go(); | mod none {} | dep::mk!
+		a macro of the repo, through a glob | use a::sub::*; go(); | macro_rules! mk { ($n:ident) => { pub mod $n { pub fn go() {} } } } | mk!
+		one of another crate, through a glob | use a::sub::*; go(); | mod none {} | dep::mk!
+		one of another crate, through the glob of a module | b::go(); | mod b { pub use crate::a::sub::*; } | dep::mk!`);
 
 	it.each(PATHS)(
 		"counts for a path through the module: %s",
@@ -309,6 +312,26 @@ fn t() { a::go(); }`;
 			expect(await at("other", line)).toEqual(["src/lib.rs::n.sub.go"]);
 		},
 	);
+
+	it("counts for what a glob of a module behind it brings", async () => {
+		const at = (call: string, items: string): Promise<string[]> =>
+			goIn(
+				`pub struct K; pub struct J; impl J { pub fn go(&self) {} }
+impl std::ops::Deref for K { type Target = J; fn deref(&self) -> &J { &J } }
+mod n { pub mod sub { pub struct D; impl D { pub fn go() {} }
+pub trait T { fn go(&self); } impl T for crate::K { fn go(&self) {} } } }
+mod a { ${items} } use a::sub::*; fn t() { ${call} }`,
+				DEP,
+			);
+		const glob = "pub use crate::n::*;";
+		for (const [call, to] of [
+			["D::go();", "n.sub.D.go"],
+			["K.go();", "n.sub.K.go"],
+		]) {
+			expect(await at(call, `${glob} dep::mk!();`)).toEqual(["::go"]);
+			expect(await at(call, glob)).toEqual([`src/lib.rs::${to}`]);
+		}
+	});
 
 	const BEHIND_GLOB = table(`
 		a module | pub mod c { pub fn go() {} } | c::go(); | c.go
