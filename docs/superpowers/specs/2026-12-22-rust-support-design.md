@@ -146,7 +146,11 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   ways are told apart, and so are up to 16 ways by which a trait comes into scope.
   Past them, what comes that way is a doubt.
 - Where globs bring several traits of one name to a module or block, rustc keeps one
-  of them in scope and gives no error. Each of them is a doubt.
+  of them in scope and gives no error. Each of them is a doubt, also where one is a
+  trait of `std`, as with `use std::fmt::*;` beside a repo trait `Write`. A glob that
+  the asking module may not see is not compared: with
+  `mod m { use a::*; pub use b::*; }`, a trait of `b` counts as certain behind
+  `use m::*;`, also where `a` has one of its name.
 - A condition belongs to whoever decides it. `unix`, `windows`, `target_*`,
   `panic` and `miri` come from the target and mean the same in every crate.
   `test`, `doc`, `doctest` and `proc_macro` belong to the crate. `feature`,
@@ -233,13 +237,23 @@ that an unproved call through an alias can have several, as described below:
 - An `impl` counts for each trait that its path may name, under the `cfg` of that
   meaning. So the methods of `impl Default for X` are known also where a feature
   picks between `std::default::Default` and `core::default::Default`. The paths of
-  one item through `std`, `core` and `alloc` are one trait. Where a trait is
-  written by a macro, the macro tells which methods may have a default body.
+  one item through `std`, `core` and `alloc` are one trait. A trait that is not
+  known, such as one of a dependency that is not read, may be the one of `std` with
+  its name. What rests on such an `impl` is a doubt, as is what lies behind the type
+  with `impl dep::Deref for K`. Where a trait is written by a macro, the macro tells
+  which methods may have a default body.
 - A macro may add methods to a type or trait that it is given, also under an alias,
-  or that its own rules name. For a macro of the repo the rules tell whether it may
+  or that its own rules name, and to the type of an `impl` that it stands in, also
+  of one in a function body. For a macro of the repo the rules tell whether it may
   write an `impl` and which methods that may have, those of a trait that it may
   implement included. Only a call of such a method is unproved. A macro of another
   crate may add any method to what it is given.
+- In a function body most macros of other crates are given values or code. A type
+  counts there only where its name stands alone between two separators of the call,
+  as in `mk!(K)` and `mk!(a::K, u8)`, or where the call holds an `impl`. In
+  `mk!(Vec<K>)`, `mk!(x: K)` and `mk!(K::A)` it does not.
+- An alias that a macro of the repo writes is not followed. Where a macro may write a
+  `type` or `use` line, each name in its call may stand for each type in it.
 - A `cfg` on a method, on its `impl` or trait, and on the modules around them
   counts as in section 2. That includes the default method of a trait that an
   `impl` inherits.
@@ -333,14 +347,23 @@ The rules of macros from outside the repo are not read, only what the call gives
 them:
 
 - In a function body the place of a name in the arguments decides: behind `let` or
-  `fn`, in the parameters of a closure, or alone between two separators. A name
-  that such a macro defines without being given it is not seen.
+  `fn`, in the parameters of a closure, or alone between two separators. A function
+  or a variable counts from the call on. A type, a module or a trait counts only
+  where it stands alone, but in the whole block, unless a `use` line of the block
+  names it. A call without braces that is the value of its block defines nothing,
+  since rustc takes no items there. A name that such a macro defines without being
+  given it is not seen, and neither is a function that only the rules of a repo
+  macro hand to it.
 - At module scope, beside such a macro, a name is unknown that only a glob brings
   or that is there only under a `cfg`. An import and an item without a `cfg` are
   certain, since rustc rejects a second one of the same name.
 - One case is an exception, to keep noise low: beside an import under a `cfg` that
   brings a type from outside the repo, such a macro counts only when the call gives
   it the name of the type.
+- Another exception is a crate of the repo that has the name of one of its own
+  items. Where the library `app` has a function `app` and such a macro adds a
+  `pub mod app` beside it, `app::go()` behind `use app::app;` counts as a call into
+  the library.
 - What an attribute macro or a derive defines is not seen.
 
 ### 4. Index contract 3.3
