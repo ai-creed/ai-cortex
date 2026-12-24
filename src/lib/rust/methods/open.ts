@@ -26,7 +26,12 @@ import { addTo, type ModuleGraph, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
-import { isDeclaredByMacro, isTypeAlias, unwrapped } from "./aliases.js";
+import {
+	GIVEN_FUNCTION,
+	isDeclaredByMacro,
+	isTypeAlias,
+	unwrapped,
+} from "./aliases.js";
 import {
 	type ImplsOfTrait,
 	listImpl,
@@ -161,8 +166,9 @@ function fillsOf(
 		if (!macros || !given) return null;
 		const tokens = lexRust(textIn(file.source, given));
 		// One that writes `fn $name` may take the name from anywhere.
-		const mayName = macros.some((m) => aliases.writersOf("$").has(m));
-		const words = namesOf(mayName ? tokens : withoutCalled(tokens));
+		const naming = aliases.writersOf(GIVEN_FUNCTION);
+		const isNaming = macros.some((macro) => naming.has(macro));
+		const words = namesOf(isNaming ? tokens : withoutCalled(tokens));
 		fills.push({ macros, words: new Set(words) });
 	}
 	return fills;

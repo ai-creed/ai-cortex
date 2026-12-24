@@ -591,11 +591,32 @@ macro_rules! own_more { () => { fn go(&self) {} fn more(&self) {} } }`;
 		},
 	);
 
-	it("may bring a method with the name of what a function there calls", async () => {
-		const items = `${ITEMS} macro_rules! named { (fn $n:ident() { $m:ident() }) => { fn $m(&self) {} } }
-impl T for u8 { named!(fn go() { D::more() }); }`;
-		expect(await run(items, "1u8.more();", "more")).toEqual(["::more"]);
-	});
+	it.each([
+		[
+			"that hands on items",
+			"($i:item) => { inner!($i); }",
+			"src/lib.rs::T.more",
+		],
+		[
+			"that names one from there",
+			"(fn $n:ident() { D::$m:ident() }) => { fn $m(&self) {} }",
+			"::more",
+		],
+		[
+			"that has another one name it",
+			"(fn $n:ident() { D::$m:ident() }) => { inner!($m); }",
+			"::more",
+		],
+	])(
+		"may bring a method with the name of what a function there calls by one %s",
+		async (_n, rule, to) => {
+			const inner = to.startsWith("::")
+				? "macro_rules! inner { ($m:ident) => { fn $m(&self) {} } }"
+				: "macro_rules! inner { ($i:item) => { #[cfg(test)] $i } }";
+			const items = `${ITEMS} ${inner} macro_rules! mk { ${rule} } impl T for u8 { mk!(fn go() { D::more() }); }`;
+			expect(await run(items, "1u8.more();", "more")).toEqual([to]);
+		},
+	);
 
 	it("may bring the target of a Deref", async () => {
 		const items = `${ITEMS} pub struct K; impl std::ops::Deref for K { dep::gen!(); }`;

@@ -38,6 +38,9 @@ const OWN_KINDS = new Set<SymbolKind>(["struct", "enum", "interface"]);
 const DEFINING = words("enum struct trait union");
 const PATH_STARTS = words(":: { crate self super");
 
+/** Among the functions that macros write: one whose name the macro is given, not only what it hands to another macro. */
+export const GIVEN_FUNCTION = "fn $";
+
 /** What the text of a macro, or of a call of one, names. "$" is a name that the macro is given. */
 type Named = {
 	all: ReadonlySet<string>;
@@ -127,7 +130,9 @@ function namedIn(text: string, traits: Map<string, Body>): Named {
 		const word = tokens.text(i);
 		const name = nameAt(tokens, i);
 		if (name) all.add(name);
-		if (name && (i < calledTo || mayBeFunction(tokens, i))) functions.add(name);
+		const isFunction = name !== undefined && mayBeFunction(tokens, i);
+		if (name && (i < calledTo || isFunction)) functions.add(name);
+		if (name === "$" && isFunction) functions.add(GIVEN_FUNCTION);
 		if (word === ";") isImport = false;
 		const behind = tokens.isVariable(i) ? i + 2 : i + 1;
 		const callEnd = tokens.closers.get(behind + 1);
