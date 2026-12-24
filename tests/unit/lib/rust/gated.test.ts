@@ -756,6 +756,53 @@ describe("something of a body that cfg may leave out", () => {
 		}
 	});
 
+	const BOTH = ["::go", "::stay"];
+
+	it.each<[string, string, string[]]>([
+		["a glob", "{ #[cfg(z)] use a::*; go(); }", BOTH],
+		[
+			"a glob beside one of a dependency",
+			"{ #[cfg(z)] use a::*; #[cfg(not(z))] use util::*; go(); }",
+			BOTH,
+		],
+		[
+			"an import beside a glob of a dependency",
+			"{ #[cfg(z)] use a::go; #[cfg(w)] use util::*; go(); }",
+			BOTH,
+		],
+		[
+			"a glob in the block between",
+			"{ #[cfg(z)] use a::*; { use util::*; go(); } }",
+			BOTH,
+		],
+		["nothing", "{ go(); }", ["src/lib.rs::b.stay"]],
+		[
+			"a glob of another module",
+			"{ #[cfg(z)] use c::*; go(); }",
+			["src/lib.rs::b.stay"],
+		],
+		[
+			"a glob behind the call",
+			"{ #[cfg(z)] use a::*; } go();",
+			["src/lib.rs::b.stay"],
+		],
+		[
+			"a glob in the same block",
+			"#[cfg(z)] use util::*; use a::*; go();",
+			["src/lib.rs::b.stay"],
+		],
+	])(
+		"is what a call means beside a rename further out: %s",
+		async (_n, body, want) => {
+			const modules = `${A} ${B} mod c { pub fn other() {} } fn go() {}`;
+			const { calls } = await analyze({
+				"Cargo.toml": MANIFEST,
+				"src/lib.rs": `${modules} fn run() { use b::stay as go; ${body} }`,
+			});
+			expect(calls.map(({ to }) => to).sort()).toEqual(want);
+		},
+	);
+
 	it.each([
 		[
 			"an import of the repo or from outside",

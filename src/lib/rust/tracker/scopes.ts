@@ -408,7 +408,7 @@ function seenNames(
 
 /**
  * The paths that the `use` lines around give the name `name`, from the inside out. `isSure`: one of a body is there
- * whatever `cfg` decides, and hides those further out.
+ * whatever `cfg` decides, and hides those further out, while no line of a block inside of it may bring the name.
  */
 function aliasesOf(
 	walk: Walk,
@@ -420,10 +420,14 @@ function aliasesOf(
 	const isAliasLine = (use: UseDecl): boolean =>
 		use.alias === name && !(isCall && use.onlyType);
 	const paths: (readonly string[])[] = [];
+	let isAlone = true;
 	for (const { uses } of frame.locals) {
 		const lines = uses.filter(({ use }) => isAliasLine(use));
 		for (const { use } of lines) paths.push(use.path);
-		if (lines.some(({ gated }) => !gated)) return { paths, isSure: true };
+		if (lines.some(({ gated }) => !gated)) return { paths, isSure: isAlone };
+		isAlone &&= !uses.some(
+			({ use }) => use.glob || (!use.alias && use.path.at(-1) === name),
+		);
 	}
 	const here = context.modPath.join(".");
 	for (const use of walk.file.uses)
