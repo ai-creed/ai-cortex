@@ -140,6 +140,8 @@ export function coversAll(
 	held: Iterable<string>,
 	certain: ReadonlySet<string> = new Set(),
 ): boolean {
+	const texts = new Set(held);
+	if (ways.some((way) => way.every((text) => texts.has(text)))) return true;
 	const parsed = ways.map((way) => way.map(parse));
 	if (parsed.flat().includes(null)) return false;
 	const all = parsed as Predicate[][];
@@ -148,7 +150,7 @@ export function coversAll(
 	);
 	const says = (atom: string): boolean =>
 		atoms.some((other) => atom === other || exclude(atom, other));
-	const given = Array.from(held).flatMap((text) => {
+	const given = [...texts].flatMap((text) => {
 		const predicate = parse(text);
 		return predicate && atomsIn(predicate).some(says) ? [predicate] : [];
 	});

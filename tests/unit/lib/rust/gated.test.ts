@@ -529,6 +529,13 @@ describe("an import of what is something else under another cfg", () => {
 	const B =
 		"mod b { #[cfg(y)] pub fn go() {} #[cfg(not(y))] pub type go = u8; }";
 
+	it("brings a struct with its constructor under a cfg of many names", async () => {
+		const p = `#[cfg(any(${[..."abcdefghij"]}))] mod p { pub struct K(u8); impl K { pub fn go(&self) {} } }`;
+		const q = "util::flags! {} use crate::p::K; fn run(k: K) { K::go(&k); }";
+		const found = await callsIn(`${p} #[cfg(a)] mod q { ${q} }`, "go", "q.run");
+		expect(found).toEqual(["p.K.go"]);
+	});
+
 	it.each([
 		["beside a glob", "use a::*; use b::go;", "", "go();"],
 		[

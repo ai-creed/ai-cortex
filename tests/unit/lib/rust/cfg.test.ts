@@ -122,6 +122,13 @@ it("knows which texts say nothing about one another", () => {
 	expect(topicsOf("cfg(not(unix)")).toEqual(["cfg(not(unix)"]);
 });
 
+it("knows of too many names only what stands there word for word", () => {
+	const way = ["cfg(z)", `cfg(any(${[..."abcdefghij"]}))`];
+	expect(coversAll([["cfg(q)"], way], [...way, "cfg(x)"])).toBe(true);
+	expect(coversAll([[...way, "cfg(q)"]], way)).toBe(false);
+	expect(coversAll([way], way.slice(1))).toBe(false);
+});
+
 it("tries every system where each has a branch of its own", () => {
 	const all = [...OS, "windows", "freebsd", "dragonfly"].map(isOs);
 	const rest = `cfg(not(any(${all})))`;
