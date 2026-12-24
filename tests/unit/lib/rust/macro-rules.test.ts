@@ -291,6 +291,111 @@ describe("a macro that another one defines under a name it is given", () => {
 		]);
 	});
 
+	const DROPS = "macro_rules! $n { ($x:expr) => {} }";
+	const DEF = `macro_rules! def { ($n:ident) => { ${DROPS} } }`;
+	const WITH_BODY =
+		"macro_rules! def { ($n:ident, $b:block) => { macro_rules! $n { () => { $b } } } }";
+	const WITH_NAME = `macro_rules! def { ($n:ident, $f:ident) => { fn $f() {} ${DROPS} } }`;
+	const TOP =
+		"macro_rules! top { ($t:ident $d:tt) => { macro_rules! $t { ($d n:ident, $d b:block) => { macro_rules! $d n { ($d x:expr) => {} } } } } }";
+
+	it.each([
+		["alone", `${DEF} def!(ensure);`],
+		[
+			"behind a block",
+			`macro_rules! def { ($b:block $n:ident) => { ${DROPS} } } def!({ let a = 1; } ensure);`,
+		],
+		[
+			"in a list",
+			"macro_rules! def { ($d:tt $($n:ident = $v:expr),*) => { $(macro_rules! $n { ($d x:expr) => { $v } })* } } def!($ show = 1, ensure = 2);",
+		],
+		[
+			"as a token",
+			`macro_rules! def { ($n:tt $($r:tt)*) => { ${DROPS} } } def!(ensure a b);`,
+		],
+		[
+			"in front of a `!`",
+			`macro_rules! def { ($n:ident ! $b:tt) => { ${DROPS} } } def!(ensure ! ());`,
+		],
+		[
+			"by a rule that calls itself",
+			`macro_rules! def { () => {}; ($n:ident $($r:tt)*) => { ${DROPS} def!($($r)*); } } def!(show ensure);`,
+		],
+		[
+			"by one of two macros of the name",
+			`mod a { macro_rules! def { ($n:ident) => {} } } ${DEF} def!(ensure);`,
+		],
+		[
+			"with code that calls one of the name",
+			`${WITH_BODY} def!(ensure, { ensure!(1); });`,
+		],
+		[
+			"in tokens through a second macro",
+			`${DEF} macro_rules! two { ($($t:tt)*) => { def!($($t)*); } } two!(ensure);`,
+		],
+		[
+			"in front of a `!` through a second macro",
+			`${DEF} macro_rules! two { ($n:ident ! ()) => { def!($n); } } two!(ensure!());`,
+		],
+		[
+			"beside a macro that is handed on",
+			`${DEF} macro_rules! each { ($c:ident, $m:ident) => { $c!($m); } } each!(def, ensure);`,
+		],
+		[
+			"in the rules of a macro where a variable picks the rule",
+			`macro_rules! def { ($a:tt $n:ident) => { ${DROPS} }; ($a:tt $b:tt $n:ident) => {} } macro_rules! two { ($b:tt) => { def!($b ensure); } } two!(a);`,
+		],
+		["by a made macro", `${TOP} top!(mk $); mk!(ensure, { 1 });`],
+		[
+			"by a made macro of the name of another",
+			`mod a { macro_rules! mk { ($n:ident, $b:block) => {} } } ${TOP} top!(mk $); mk!(ensure, { 1 });`,
+		],
+	])(
+		"may drop the arguments of one that it is given %s",
+		async (_n, macros) => {
+			expect(await probe(macros, "ensure!(helper());", "helper")).toEqual([
+				"::helper",
+			]);
+		},
+	);
+
+	it.each([
+		["a macro in a block", `${WITH_BODY} def!(show, { println!("x"); });`],
+		[
+			"a macro in tokens",
+			'macro_rules! def { ($n:ident, $($b:tt)*) => { macro_rules! $n { () => { $($b)* } } } } def!(show, println!("x"););',
+		],
+		["a variable in a block", `${WITH_BODY} def!(show, { let println = 1; });`],
+		["another name", `${WITH_NAME} def!(show, println);`],
+		[
+			"another name in front of a second macro",
+			`${DEF} macro_rules! two { ($n:ident, $f:ident) => { fn $f() {} def!($n); } } two!(show, println);`,
+		],
+		[
+			"a macro in a block through a second macro",
+			`${WITH_BODY} macro_rules! two { ($n:ident, $b:block) => { def!($n, $b); } } two!(show, { println!("x"); });`,
+		],
+		[
+			"a macro in the rules of a second one",
+			`${WITH_BODY} macro_rules! two { ($n:ident) => { def!($n, { println!("x"); }); } } two!(show);`,
+		],
+		[
+			"a macro in the rules of one that is given it",
+			`${DEF} macro_rules! each { ($c:ident, $m:ident) => { fn v() { println!("x"); } $c!($m); } } each!(def, show);`,
+		],
+		[
+			"a name for a rule that defines none",
+			`macro_rules! def { (none $n:ident) => {}; ($n:ident) => { ${DROPS} } } def!(none println); def!(show);`,
+		],
+		[
+			"a macro in a block of a made macro",
+			`${TOP} top!(mk $); mk!(show, { println!("x"); });`,
+		],
+	])("leaves the macros of std that it is given as %s", async (_n, macros) => {
+		const rows = await probe(macros, 'println!("{}", helper());', "helper");
+		expect(rows).toEqual([at("helper")]);
+	});
+
 	const MANY = 1500;
 	const each = (text: (i: number) => string): string =>
 		Array.from({ length: MANY }, (_, i) => text(i)).join("");
@@ -306,6 +411,14 @@ describe("a macro that another one defines under a name it is given", () => {
 		[
 			"macros in one another",
 			`${each((i) => `macro_rules! m${i} { ($m:ident) => { `)} macro_rules! $m { () => { fn helper() {} } } ${"} }".repeat(MANY)} m${MANY - 1}!(made);`,
+		],
+		[
+			"calls in one another that take it with more",
+			`macro_rules! mk { ($m:ident $($t:tt)*) => { macro_rules! $m { () => { $($t)* } } } } dep::items! { ${"mk! { made ".repeat(MANY)} ${"}".repeat(MANY)} }`,
+		],
+		[
+			"macros of one name",
+			`${each(() => "mod a { macro_rules! mk { ($m:ident $($t:tt)*) => { macro_rules! $m { () => {} } } } }\n")} ${each((i) => `mk!(made${i} a b c d);\n`)}`,
 		],
 	])("finds the names in many %s", (_n, source) => {
 		const spent = cpuTimer();

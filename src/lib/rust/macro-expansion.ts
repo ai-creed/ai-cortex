@@ -12,11 +12,43 @@ export type Rule = {
 	repeated: ReadonlyMap<number, ReadonlySet<string>>; // the metavariables in each repetition of the body
 };
 
+/** The text of a rule: its matcher with the brackets around it, and where its body stands. */
+export type RuleText = {
+	matcher: Tokens;
+	body: readonly [from: number, to: number];
+};
+
+/** The rules of the macro whose bracket opens at `open`; null when they cannot be read. */
+export function textsOf(tokens: Tokens, open: number): RuleText[] | null {
+	const end = tokens.closers.get(open);
+	if (end === undefined) return null;
+	const found: RuleText[] = [];
+	for (let i = open + 1; i < end; i++) {
+		if (tokens.text(i) === ";") continue;
+		const arrow = (tokens.closers.get(i) ?? end) + 1;
+		const to = tokens.closers.get(arrow + 1);
+		if (to === undefined || tokens.text(arrow) !== "=>") return null;
+		const matcher = tokens.withoutComments(i, arrow);
+		found.push({ matcher, body: [arrow + 2, to] });
+		i = to;
+	}
+	return found;
+}
+
 /** What is left to spend on the calls that one call leads to. */
 export type Budget = { left: number };
 
+// What one call may cost beside its own size, which is enough for the rules of real macros.
+const LEAST_BUDGET = 8192;
+const BUDGET_PER_TOKEN = 16;
+
+export const budgetFor = (size: number): Budget => ({
+	left: LEAST_BUDGET + BUDGET_PER_TOKEN * size,
+});
+
 /** What a metavariable stands for: a part of the arguments, or one for each time that the repetition around it ran. */
-type Bound = { from: number; to: number; kind: string } | Bound[];
+type Part = { from: number; to: number; kind: string };
+type Bound = Part | Bound[];
 type Bindings = Map<string, Bound>;
 
 /** The place behind the arguments that were read, "no" where rustc would try the next rule, or "maybe". */
@@ -419,9 +451,31 @@ class Transcriber {
 }
 
 /**
- * What a call with the arguments from `from` to `to` becomes; "no" where it takes none of the rules, and null where the
- * tokens do not tell which one. The first one that fits counts, and one that may fit leaves it open.
+ * The rule that a call with the arguments from `from` to `to` takes; "no" where it takes none, and null where the tokens
+ * do not tell which one. The first one that fits counts, and one that may fit leaves it open.
  */
+export function ruleTaken<R extends { matcher: Tokens }>(
+	rules: readonly R[],
+	args: Tokens,
+	from: number,
+	to: number,
+	budget: Budget,
+): { rule: R; bound: Bindings } | "no" | null {
+	for (const rule of rules) {
+		const bound = new Matcher(rule.matcher, args, to, budget).fit(from);
+		if (bound === "maybe") return null;
+		if (bound !== "no") return { rule, bound };
+	}
+	return "no";
+}
+
+/** Every part of the arguments that a metavariable stands for. */
+export function* partsOf(bound: Bound | undefined): Generator<Part, void> {
+	if (Array.isArray(bound)) for (const each of bound) yield* partsOf(each);
+	else if (bound) yield bound;
+}
+
+/** What a call with the arguments from `from` to `to` becomes; "no" and null as in `ruleTaken`. */
 export function expand(
 	rules: readonly Rule[],
 	args: Tokens,
@@ -429,14 +483,10 @@ export function expand(
 	to: number,
 	budget: Budget,
 ): Tokens | "no" | null {
-	for (const rule of rules) {
-		const found = new Matcher(rule.matcher, args, to, budget).fit(from);
-		if (found === "maybe") return null;
-		if (found === "no") continue;
-		const text = new Transcriber(rule, args, budget);
-		return text.write(0, rule.body.list.length, found)
-			? new Tokens(text.list, text.opaque)
-			: null;
-	}
-	return "no";
+	const taken = ruleTaken(rules, args, from, to, budget);
+	if (!taken || taken === "no") return taken;
+	const text = new Transcriber(taken.rule, args, budget);
+	return text.write(0, taken.rule.body.list.length, taken.bound)
+		? new Tokens(text.list, text.opaque)
+		: null;
 }

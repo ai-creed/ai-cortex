@@ -3,7 +3,14 @@ import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "./attributes.js";
 import type { FileDecls } from "./declarations.js";
 import { plain } from "./macro-bindings.js";
-import { type Budget, expand, type Rule, ruleOf } from "./macro-expansion.js";
+import {
+	type Budget,
+	budgetFor,
+	expand,
+	type Rule,
+	ruleOf,
+	textsOf,
+} from "./macro-expansion.js";
 import { namesOfMacros } from "./macro-makers.js";
 import {
 	addCall,
@@ -147,30 +154,10 @@ function isFirst(tokens: Tokens, i: number): boolean {
 	return NO_WORDS_END.has(tokens.text(close + 1)) && isFirst(tokens, i - 2);
 }
 
-/** One rule: its matcher with the brackets around it, and where its body stands. */
-type RuleText = { matcher: Tokens; body: readonly [from: number, to: number] };
-
-/** The rules of a macro; null when they cannot be read. */
-function textsOf({ tokens, open }: Definition): RuleText[] | null {
-	const end = tokens.closers.get(open);
-	if (end === undefined) return null;
-	const found: RuleText[] = [];
-	for (let i = open + 1; i < end; i++) {
-		if (tokens.text(i) === ";") continue;
-		const arrow = (tokens.closers.get(i) ?? end) + 1;
-		const to = tokens.closers.get(arrow + 1);
-		if (to === undefined || tokens.text(arrow) !== "=>") return null;
-		const matcher = tokens.withoutComments(i, arrow);
-		found.push({ matcher, body: [arrow + 2, to] });
-		i = to;
-	}
-	return found;
-}
-
 /** What each rule of a macro does. */
 function statementsOf(definition: Definition, known: Known): Statements[] {
-	const { tokens, isNested } = definition;
-	const rules = textsOf(definition);
+	const { tokens, open, isNested } = definition;
+	const rules = textsOf(tokens, open);
 	if (!rules)
 		return [
 			{
@@ -200,7 +187,7 @@ function rulesOf(definition: Definition): readonly Rule[] | null {
 	if (definition.rules === undefined) {
 		const rules = definition.isNested
 			? [null]
-			: (textsOf(definition) ?? [null]).map(
+			: (textsOf(definition.tokens, definition.open) ?? [null]).map(
 					(text) => text && ruleOf(text.matcher, definition.tokens, text.body),
 				);
 		const read = rules.filter((rule) => rule !== null);
@@ -687,10 +674,6 @@ type Defined = {
 
 type Arguments = { macro: string; tokens: Tokens; from: number; to: number };
 
-// What one call may cost beside its own size, which is enough for the rules of real macros.
-const LEAST_BUDGET = 8192;
-const BUDGET_PER_TOKEN = 16;
-
 /** Reads what one macro call defines. */
 class CallReader {
 	private readonly budget: Budget;
@@ -702,7 +685,7 @@ class CallReader {
 		private readonly handedOn: HandedOn,
 		size: number,
 	) {
-		this.budget = { left: LEAST_BUDGET + BUDGET_PER_TOKEN * size };
+		this.budget = budgetFor(size);
 	}
 
 	/** Adds what a macro of the repo writes for these arguments, and what the macros write that it calls. */
