@@ -949,14 +949,14 @@ function beyondModule(
 	const prelude = PRELUDE[ns].get(name);
 	// Many modules have an item macro, and hardly any defines `Vec`, so here it must hold the name to count.
 	if (prelude && !doubt.macros?.has(name)) doubt.macros = null;
+	const { outside } = doubt;
 	if (isOpen(doubt)) {
-		const isNamed = doubt.macros?.has(name);
-		return doubt.unresolved || doubt.hidden || isNamed
-			? [UNKNOWN]
-			: [{ kind: "unknown", made: "any" }];
+		const isOnlyMacro = !doubt.unresolved && !doubt.hidden && !outside.length;
+		return isOnlyMacro && !doubt.macros?.has(name)
+			? [{ kind: "unknown", made: "any" }]
+			: [UNKNOWN];
 	}
 
-	const { outside } = doubt;
 	// Any other crate name is external.
 	if (
 		mayBeCrate &&

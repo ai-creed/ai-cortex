@@ -95,6 +95,18 @@ describe("what cfg may leave out, beside a glob", () => {
 			`${A} mod b {} fn run() { #[cfg(windows)] use a::go; use b::there::*; go(); }`,
 		],
 		[
+			"a use line in a body, beside a macro too",
+			`${A} use util::*; util::m!(z); fn run() { #[cfg(windows)] use a::go; go(); }`,
+		],
+		[
+			"a glob in a body, beside a macro too",
+			`${A} use util::*; util::m!(z); fn run() { #[cfg(windows)] use a::*; go(); }`,
+		],
+		[
+			"a module in a body, beside a macro too",
+			`${A} use util::*; util::m!(z); fn run() { #[cfg(windows)] use crate::a as net; net::go(); }`,
+		],
+		[
 			"a module, beside a glob in a body that leads nowhere known",
 			`${A} mod b {} fn run() { #[cfg(windows)] use a as net; use b::there::*; net::go(); }`,
 		],
