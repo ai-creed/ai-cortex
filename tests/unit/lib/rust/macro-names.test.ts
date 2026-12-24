@@ -234,6 +234,16 @@ describe("an item macro beside a glob", () => {
 		expect(await besideGlob(items)).toEqual(["src/lib.rs::m.go"]);
 	});
 
+	it("reads a macro that writes many calls, and leaves more of them open", async () => {
+		const items = (calls: number) => {
+			const each = rep(calls, () => "$m!($t, (|x| x + 1), [a b c d]); ");
+			return `macro_rules! one { ($t:ty, $e:expr, [$($n:ident)*]) => { impl Tr for $t { $(fn $n() { $e; })* } } }
+macro_rules! mk { ($m:ident, $t:ident) => { ${each} } } mk!(one, W);`;
+		};
+		expect(await besideGlob(items(60))).toEqual(["src/lib.rs::m.go"]);
+		expect(await besideGlob(items(400))).toEqual(["::go"]);
+	});
+
 	const TAKEN = table(`
 		a macro that is given it | macro_rules! mk { ($n:ident) => { fn $n() {} } } mk!(go);
 		a macro that writes it | macro_rules! mk { () => { fn go() {} } } mk!();

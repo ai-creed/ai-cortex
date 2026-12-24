@@ -561,7 +561,7 @@ type Defined = {
 type Arguments = { macro: string; tokens: Tokens; from: number; to: number };
 
 // What one call may cost beside its own size, which is enough for the rules of real macros.
-const LEAST_BUDGET = 1024;
+const LEAST_BUDGET = 8192;
 const BUDGET_PER_TOKEN = 16;
 
 /** Reads what one macro call defines. */
