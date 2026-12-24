@@ -1,5 +1,6 @@
 import { eitherOf, opposite } from "./cfg.js";
 import { lexRust, matchingBrackets, stringValue, type Token } from "./lexer.js";
+import { words } from "./std-table.js";
 
 /** An attribute without the `cfg_attr` around it. No text of it has comments, spaces or `r#`. */
 export type Attribute = {
@@ -94,6 +95,27 @@ export function attributesIn(text: string): Attribute[] {
 	};
 	read(0, tokens.length, [], 0);
 	return found;
+}
+
+const BUILT_IN_ATTRIBUTES = words(
+	"cfg derive doc path allow warn deny forbid expect deprecated must_use non_exhaustive repr no_mangle export_name link link_name link_section inline cold track_caller target_feature used macro_use macro_export test should_panic ignore automatically_derived unsafe feature global_allocator panic_handler proc_macro proc_macro_derive proc_macro_attribute",
+);
+const TOOLS = words("rustfmt clippy diagnostic");
+const BUILT_IN_DERIVES = words(
+	"Clone Copy Debug Default PartialEq Eq PartialOrd Ord Hash",
+);
+
+/** Whether an attribute may run a macro that is not built in. */
+export function runsMacro({ name, given }: Attribute): boolean {
+	if (name === "derive")
+		return given.some((path) => {
+			const segments = path.split("::");
+			const isStd =
+				segments.length === 1 || ["std", "core", ""].includes(segments[0]);
+			return !isStd || !BUILT_IN_DERIVES.has(segments.at(-1)!);
+		});
+	const [head] = name.split("::");
+	return !BUILT_IN_ATTRIBUTES.has(head) && !TOOLS.has(head);
 }
 
 /** The attributes of std that leave their function out where `test` is off. */

@@ -1,0 +1,113 @@
+import { describe, expect, it } from "vitest";
+import { callsOf } from "../../../helpers/rust-analyze.js";
+
+const table = (text: string): string[][] =>
+	text
+		.trim()
+		.split("\n")
+		.map((line) => line.trim().split(" | "));
+
+const MANIFEST =
+	'[package]\nname = "x"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\ndep = "1"\n';
+
+/** What `call` in `fn t` runs, where `items` stand beside it. */
+const run = (items: string, call: string, name: string): Promise<string[]> =>
+	callsOf(
+		{ "Cargo.toml": MANIFEST, "src/lib.rs": `${items}\nfn t() { ${call} }` },
+		"src/lib.rs::t",
+		name,
+	);
+
+const K = `pub struct K;
+pub struct J; impl J { pub fn go(&self) {} }
+pub trait T { fn go(&self); } impl T for K { fn go(&self) {} }`;
+
+describe("a type that a macro of the repo is given", () => {
+	// What `mk!` writes never has a function `go`.
+	const CLOSED = table(`
+		an impl of a trait without functions | mod s { pub trait Sealed {} } macro_rules! mk { ($($t:ty),*) => { $(impl s::Sealed for $t {})* } } | mk!(K, J);
+		an unsafe impl | macro_rules! mk { ($($t:ty),*) => { $(unsafe impl Send for $t {})* } } | mk!(K);
+		an impl of a trait of the macro | macro_rules! mk { ($t:ty) => { const _: () = { trait Need {} impl Need for $t {} }; } } | mk!(K);
+		a blanket impl | macro_rules! mk { ($t:ty) => { const _: () = { trait A<X> { fn some() {} } impl<X: ?Sized> A<()> for X {} fn f() { let _ = <$t as A<_>>::some; } }; } } | mk!(K);
+		an impl of a trait of std | macro_rules! mk { ($l:ty, $r:ty) => { impl PartialEq<$r> for $l { fn eq(&self, _: &$r) -> bool { true } } } } | mk!(K, u8);
+		another method | macro_rules! mk { ($t:ty) => { impl $t { pub fn other(&self) {} } } } | mk!(K);
+		another method that it is given | macro_rules! mk { ($t:ty, $n:ident) => { impl $t { pub fn $n(&self) {} } } } | mk!(K, other);
+		a method with macros of std in it | macro_rules! mk { ($t:ty) => { impl std::fmt::Display for $t { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { if !(1 > 0) { panic!("x") } write!(f, "{}", stringify!($t)) } } } } | mk!(K);
+		a method with attributes of rustc | macro_rules! mk { ($(#[$m:meta])* $t:ty) => { $(#[$m])* impl $t { #[inline] #[cfg_attr(windows, cold)] pub fn other(&self) {} } } } | mk!(#[allow(unused)] K);
+		a method through a second macro | macro_rules! one { ($t:ty, $n:ident) => { impl $t { pub fn $n(&self) {} } } } macro_rules! mk { ($($t:ty),*) => { $(one!($t, other);)* } } | mk!(K, J);
+		a type that holds it | macro_rules! mk { ($n:ident, $t:ty) => { #[derive(Default)] pub struct $n(Option<$t>); } } | mk!(Z, K);`);
+
+	it.each(CLOSED)("gets no method by %s", async (_n, rules, call) => {
+		for (const items of [
+			`${K} ${rules} ${call}`,
+			`${K} ${rules} fn chk() { ${call} }`,
+		]) {
+			expect(await run(items, "K.go();", "go")).toEqual(["src/lib.rs::K.go"]);
+			expect(await run(items, "K::go(&K);", "go")).toEqual([
+				"src/lib.rs::K.go",
+			]);
+			expect(await run(items, "J.go();", "go")).toEqual(["src/lib.rs::J.go"]);
+		}
+	});
+
+	const GO = "pub trait Go { fn go(self); }";
+	const DEFAULT = "pub trait Go { fn go(self) where Self: Sized {} }";
+	// Here `K.go()` runs what a macro writes: rustc takes a method on the value itself first.
+	const OPEN = table(`
+		an impl with the method | ${GO} macro_rules! mk { ($t:ty) => { impl Go for $t { fn go(self) {} } } } | mk!(K);
+		the method itself | macro_rules! mk { ($t:ty) => { impl $t { pub fn go(&self) {} } } } | mk!(K);
+		the method through a second macro | macro_rules! one { ($t:ty, $n:ident) => { impl $t { pub fn $n(&self) {} } } } macro_rules! mk { ($t:ty) => { one!($t, go); } } | mk!(K);
+		the method through a third macro | macro_rules! one { ($t:ty, $n:ident) => { impl $t { pub fn $n(&self) {} } } } macro_rules! two { ($n:ident, $t:ty) => { one!($t, $n); } } macro_rules! mk { ($t:ty) => { two!(go, $t); } } | mk!(K);
+		the method in tokens | macro_rules! mk { ($($t:tt)*) => { $($t)* } } | mk! { impl K { pub fn go(&self) {} } }
+		the method in tokens for a macro in the arguments | macro_rules! all { ($($t:tt)*) => { $($t)* } } macro_rules! mk { ($t:ty) => { impl $t { pub fn go(&self) {} } } } | all! { mk!(K); }
+		a name that it is given | macro_rules! mk { ($t:ty, $n:ident) => { impl $t { pub fn $n(&self) {} } } } | mk!(K, go);
+		a keyword that it is given | macro_rules! mk { ($k:tt $t:ty) => { impl $t { pub $k go(&self) {} } } } | mk!(fn K);
+		keywords that it is given | macro_rules! mk { ($t:ty, $($k:tt)*) => { impl $t { $($k)* go(&self) {} } } } | mk!(K, pub fn);
+		another name of the type | use self::K as Q; macro_rules! mk { ($t:ty) => { impl $t { pub fn go(&self) {} } } } | mk!(Q);
+		a trait with the method as a default | ${DEFAULT} macro_rules! mk { ($t:ty) => { impl Go for $t {} } } | mk!(K);
+		a trait with the method as a default that it is given | ${DEFAULT} macro_rules! mk { ($g:path, $t:ty) => { impl $g for $t {} } } | mk!(Go, K);
+		a trait of another macro | macro_rules! def { ($n:ident) => { pub trait $n { fn go(self) where Self: Sized {} } } } def!(Go); macro_rules! mk { ($g:path, $t:ty) => { impl $g for $t {} } } | mk!(Go, K);
+		a trait that another impl needs | ${GO} pub trait Mark {} impl<X: Mark> Go for X { fn go(self) {} } macro_rules! mk { ($t:ty) => { impl Mark for $t {} } } | mk!(K);
+		a macro that it is given | macro_rules! one { ($t:ty) => { impl $t { pub fn go(&self) {} } } } macro_rules! mk { ($m:ident, $t:ty) => { $m!($t); } } | mk!(one, K);
+		a macro that it defines | macro_rules! def { ($n:ident) => { macro_rules! mk { ($t:ty) => { impl $t { pub fn $n(&self) {} } } } } } def!(go); | mk!(K);`);
+
+	it.each(OPEN)("may get a method by %s", async (_n, rules, call) => {
+		for (const items of [
+			`${K} ${rules} ${call}`,
+			`${K} ${rules} fn chk() { ${call} }`,
+		])
+			expect(await run(items, "K.go();", "go")).toEqual(["::go"]);
+	});
+
+	it("may get the methods of what it dereferences to", async () => {
+		const items = `pub struct K; pub struct J; impl J { pub fn go(&self) {} }
+macro_rules! mk { ($t:ty) => { impl std::ops::Deref for $t { type Target = J; fn deref(&self) -> &J { &J } } } }`;
+		expect(await run(`${items} mk!(K);`, "K.go();", "go")).toEqual(["::go"]);
+	});
+
+	it("may get a trait of std", async () => {
+		const items = `pub struct K; pub trait Make { fn default() -> K; } impl Make for K { fn default() -> K { K } }
+macro_rules! mk { ($t:ty) => { impl Default for $t { fn default() -> $t { K } } } }`;
+		const call = "K::default();";
+		expect(await run(`${items} mk!(K);`, call, "default")).toEqual([
+			"::default",
+		]);
+	});
+});
+
+describe("a type that a macro is given whose rules are not read", () => {
+	const OPEN = table(`
+		one of another crate | mod none {} | dep::mk!(K);
+		one that is imported | use dep::mk; | mk!(K);
+		a macro that hands on to one | macro_rules! mk { ($t:ty) => { dep::mk!($t); } } | mk!(K);
+		one in an impl | macro_rules! mk { ($t:ty) => { impl $t { dep::gen!(); } } } | mk!(K);
+		one in the arguments | macro_rules! mk { ($($t:tt)*) => { $($t)* } } | mk! { dep::gen!(K); }
+		an attribute of a macro | macro_rules! mk { ($t:ty) => { #[dep::methods] impl $t {} } } | mk!(K);
+		an attribute that it is given | macro_rules! mk { ($(#[$m:meta])* $t:ty) => { $(#[$m])* impl $t {} } } | mk!(#[dep::methods] K);
+		an attribute that it is given by its name | macro_rules! mk { ($m:path, $t:ty) => { #[$m] impl $t {} } } | mk!(dep::methods, K);`);
+
+	it.each(OPEN)("may get any method: %s", async (_n, rules, call) => {
+		const items = `${K} ${rules} ${call}`;
+		expect(await run(items, "K.go();", "go")).toEqual(["::go"]);
+	});
+});

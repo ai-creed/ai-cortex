@@ -38,7 +38,7 @@ import {
 	type TraitImpl,
 	UNKNOWN,
 } from "./method-index.js";
-import { isOpen } from "./open.js";
+import { isOpen, mayGetTrait } from "./open.js";
 import {
 	isStdMethodTrait,
 	refOfPath,
@@ -640,9 +640,11 @@ function isRuledOut(env: Env, type: Ty, trait: TraitRef): boolean {
 	const { index } = env;
 	const base = core(type);
 	if (base.k === "unknown") return false;
-	const isOpenType = base.k === "repo" && isOpen(index, base.decl);
+	if (trait.k !== "repo" && trait.k !== "std") return false;
+	const name = trait.k === "repo" ? trait.decl.name : trait.name;
+	const isOpenType =
+		base.k === "repo" && mayGetTrait(index, base.decl, name);
 	if (trait.k === "repo") return !isOpen(index, trait.decl) && !isOpenType;
-	if (trait.k !== "std") return false;
 	if (trait.name === "Copy" || trait.name === "Default")
 		return (type.k === "repo" || deepBase(type)?.k === "repo") && !isOpenType;
 	if (!isStdMethodTrait(trait)) return false;

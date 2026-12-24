@@ -1,5 +1,6 @@
 // What the macro calls of the repo do to the names around them.
 import type { Node } from "web-tree-sitter";
+import { attributesIn, runsMacro } from "./attributes.js";
 import type { FileDecls } from "./declarations.js";
 import { plain } from "./macro-bindings.js";
 import { type Budget, expand, type Rule, ruleOf } from "./macro-expansion.js";
@@ -15,7 +16,9 @@ import {
 	meaningsOf,
 	NO_WORDS,
 	newOutcome,
+	OPENERS,
 	type Outcome,
+	pathTo,
 	REPEATS,
 	type Roots,
 	readStatements,
@@ -55,6 +58,7 @@ type Macros = Known & {
 	definitions: ReadonlyMap<string, readonly Definition[]>;
 	outcomes: ReadonlyMap<string, Outcome>;
 	implementing: ReadonlySet<string>; // those that may write an `impl`
+	opaque: ReadonlySet<string>; // those that may run a macro whose rules are not read
 };
 
 // What these match does not start with `::`.
@@ -320,15 +324,68 @@ function isImpl(tokens: Tokens, i: number): boolean {
 	return at === i + 1 || ["for", "{"].includes(tokens.text(at));
 }
 
-/** The macros with an `impl` in their text, and those that name or write one of them. */
-function implementing(
+/**
+ * Whether the attribute whose `#` stands at `i` may run a macro. `given`: the metavariables that stand for an attribute
+ * of the arguments, which is read there.
+ */
+function mayRunMacro(tokens: Tokens, i: number, given: Set<string>): boolean {
+	const open = tokens.text(i + 1) === "!" ? i + 2 : i + 1;
+	const close = tokens.closers.get(open);
+	if (tokens.text(open) !== "[" || close === undefined) return false;
+	if (tokens.text(open + 1) !== "$") {
+		const parts = tokens.list.slice(open + 1, close);
+		const text = parts.map((token) => token.text.replace(/^"/u, "")).join(" ");
+		// What is on the item is not a type of the source, and a derive adds to nothing else.
+		return attributesIn(text).some((a) => a.name !== "derive" && runsMacro(a));
+	}
+	for (let at = open + 1; at < close; at++) {
+		if (!tokens.isVariable(at)) continue;
+		const name = plain(tokens.text(at + 1));
+		if (tokens.text(at + 2) === ":") given.add(name);
+		else if (!given.has(name)) return true;
+	}
+	return false;
+}
+
+/** Whether a macro may run at `i` whose rules are not read. */
+function mayRunUnread(
+	known: Known,
+	tokens: Tokens,
+	i: number,
+	given: Set<string>,
+): boolean {
+	if (tokens.text(i) === "#") return mayRunMacro(tokens, i, given);
+	if (tokens.text(i) !== "!" || !OPENERS.has(tokens.text(i + 1))) return false;
+	// `$m!(...)`
+	if (tokens.isVariable(i - 2)) return true;
+	// `$($part)::+!(...)`
+	if (REPEATS.has(tokens.text(i - 1)))
+		return [i - 2, i - 3].some((at) => tokens.repetitionTo(at) !== undefined);
+	return (
+		tokens.name(i - 1) !== undefined &&
+		meaningsOf(known, pathTo(tokens, i - 1).path).isUnread
+	);
+}
+
+/**
+ * The macros with an `impl` in their text, and those that may run one whose rules are not read. Each with those that name
+ * or write one of them.
+ */
+function textsRead(
+	known: Known,
 	definitions: ReadonlyMap<string, readonly Definition[]>,
-): Set<string> {
-	const found = new Set<string>();
+): Pick<Macros, "implementing" | "opaque"> {
+	const implementing = new Set<string>();
+	const opaque = new Set<string>();
 	const naming = new Map<string, string[]>();
 	const byFile = new Map<Tokens, Definition[]>();
-	for (const list of definitions.values())
+	const attributes = new Map<string, Set<string>>();
+	for (const [name, list] of definitions) {
+		attributes.set(name, new Set());
 		for (const definition of list) addTo(byFile, definition.tokens, definition);
+		// What another macro writes into its rules does not show.
+		if (list.some((d) => d.isNested)) opaque.add(name);
+	}
 	for (const [tokens, list] of byFile) {
 		const starts = new Map(list.map((d) => [d.open, d.name]));
 		const around: { name: string; end: number }[] = [];
@@ -337,7 +394,8 @@ function implementing(
 			const by = around.at(-1)?.name;
 			const name = starts.get(i);
 			if (by !== undefined) {
-				if (isImpl(tokens, i)) found.add(by);
+				if (isImpl(tokens, i)) implementing.add(by);
+				if (mayRunUnread(known, tokens, i, attributes.get(by)!)) opaque.add(by);
 				const named = name ?? tokens.name(i);
 				if (named !== undefined && definitions.has(named))
 					addTo(naming, named, by);
@@ -349,10 +407,11 @@ function implementing(
 				});
 		}
 	}
-	// The set grows while it is read.
-	for (const name of found)
-		for (const by of naming.get(name) ?? []) found.add(by);
-	return found;
+	// The sets grow while they are read.
+	for (const macros of [implementing, opaque])
+		for (const name of macros)
+			for (const by of naming.get(name) ?? []) macros.add(by);
+	return { implementing, opaque };
 }
 
 function rootsOf(graph: ModuleGraph): Roots {
@@ -414,7 +473,7 @@ function macrosOf(graph: ModuleGraph): Macros {
 		...known,
 		definitions,
 		outcomes,
-		implementing: implementing(definitions),
+		...textsRead(known, definitions),
 	};
 	macros.set(graph, found);
 	return found;
@@ -705,6 +764,29 @@ export function readGenerated(graph: ModuleGraph): void {
 /** What macros may define in the block that starts at an offset; null for nothing. */
 export const generatedAt = (file: FileDecls, start: number): Generated | null =>
 	generated.get(file)?.get(start) ?? null;
+
+/** The macros of the repo that the macro call at `node` may run; null where one may run whose rules are not read. */
+export function macrosRun(
+	graph: ModuleGraph,
+	file: FileDecls,
+	node: Node,
+): readonly string[] | null {
+	const tree = isTooDeep(node) ? null : heldBy(node);
+	const path = segmentsIn(node.childForFieldName("macro"), file.source);
+	if (!tree || !path) return null;
+	const all = macrosOf(graph);
+	const known = knownAt(all, file, node.startIndex);
+	const { own, isUnread } = meaningsOf(known, path);
+	if (isUnread) return null;
+	const tokens = Tokens.of(textIn(file.source, tree));
+	const given = macrosIn(known, wordsAt(tokens, 1, tokens.list.length));
+	const macros = [...own, ...given];
+	if (macros.some((name) => all.opaque.has(name))) return null;
+	const attributes = new Set<string>();
+	return tokens.list.some((_, i) => mayRunUnread(known, tokens, i, attributes))
+		? null
+		: macros;
+}
 
 /** Whether the macro call at `node` may write an `impl`. */
 export function mayImplement(

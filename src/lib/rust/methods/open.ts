@@ -1,28 +1,32 @@
 import type { Node } from "web-tree-sitter";
-import { type Attribute, attributesIn } from "../attributes.js";
+import { attributesIn, runsMacro } from "../attributes.js";
 import { attributesOf, type Decl, type FileDecls } from "../declarations.js";
 import { isIdentifier, lexRust } from "../lexer.js";
-import { mayImplement } from "../macro-calls.js";
-import type { ModuleGraph } from "../module-graph.js";
+import { macrosRun, mayImplement } from "../macro-calls.js";
+import { addTo, type ModuleGraph } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
+import { isDeclaredByMacro } from "./aliases.js";
 import type { MethodIndex } from "./method-index.js";
 
-const BUILT_IN_ATTRIBUTES = words(
-	"cfg derive doc path allow warn deny forbid expect deprecated must_use non_exhaustive repr no_mangle export_name link link_name link_section inline cold track_caller target_feature used macro_use macro_export test should_panic ignore automatically_derived unsafe feature global_allocator panic_handler proc_macro proc_macro_derive proc_macro_attribute",
-);
-const TOOLS = words("rustfmt clippy diagnostic");
-const BUILT_IN_DERIVES = words(
-	"Clone Copy Debug Default PartialEq Eq PartialOrd Ord Hash",
-);
 // Macros of std that add no `impl` whatever they are given.
 export const PLAIN_MACROS = words(
 	"assert assert_eq assert_ne debug_assert debug_assert_eq debug_assert_ne compile_error concat thread_local include include_str include_bytes env option_env stringify format_args",
 );
 
-/** The types and traits that a macro may add methods or impls to: by key, and by a name that a macro is given. */
-type Openness = { keys: Set<string>; names: Set<string> };
+/** A macro call. `macros`: those of the repo that it may run. `words`: all that is in its arguments. */
+type Given = { macros: readonly string[]; words: ReadonlySet<string> };
+
+/**
+ * The types and traits that a macro may add methods or impls to: any at all by key and by name, and by the names in the
+ * calls of macros whose rules are read, which show what they add.
+ */
+type Openness = {
+	keys: Set<string>;
+	names: Set<string>;
+	given: Map<string, Given[]>;
+};
 
 const textIn = (source: string, node: Node): string =>
 	source.slice(node.startIndex, node.endIndex);
@@ -31,19 +35,6 @@ const namesIn = (text: string): string[] =>
 	lexRust(text)
 		.filter(isIdentifier)
 		.map((token) => token.text.replace(/^r#/u, ""));
-
-/** Whether an attribute may run a macro that is not built in. */
-function runsMacro({ name, given }: Attribute): boolean {
-	if (name === "derive")
-		return given.some((path) => {
-			const segments = path.split("::");
-			const isStd =
-				segments.length === 1 || ["std", "core", ""].includes(segments[0]);
-			return !isStd || !BUILT_IN_DERIVES.has(segments.at(-1)!);
-		});
-	const [head] = name.split("::");
-	return !BUILT_IN_ATTRIBUTES.has(head) && !TOOLS.has(head);
-}
 
 const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>
 	attributesOf(node).some((a) =>
@@ -63,16 +54,19 @@ function unparsed(node: Node): Node[] {
 	return node.children.flatMap((child) => (child ? unparsed(child) : []));
 }
 
-/** The names that macros and unparsed regions of a file are given. */
-function namesGiven(
+/** Adds the names that macros and unparsed regions of a file are given. */
+function addGiven(
 	graph: ModuleGraph,
 	file: FileDecls,
 	ownMacros: ReadonlySet<string>,
-): string[] {
-	const found: string[] = [];
+	into: Openness,
+): void {
+	const addNames = (node: Node): void => {
+		for (const name of namesIn(textIn(file.source, node))) into.names.add(name);
+	};
 	for (const node of unparsed(file.tree.rootNode)) {
 		const names = namesIn(textIn(file.source, node));
-		if (names.includes("impl") || names.includes("trait")) found.push(...names);
+		if (names.includes("impl") || names.includes("trait")) addNames(node);
 	}
 	const nodes = file.tree.rootNode.descendantsOfType([
 		"macro_definition",
@@ -81,7 +75,7 @@ function namesGiven(
 	for (const node of nodes) {
 		if (!node) continue;
 		if (node.type === "macro_definition") {
-			found.push(...namesIn(textIn(file.source, node)));
+			addNames(node);
 			continue;
 		}
 		// An `impl` in a body holds everywhere, and nothing else tells of one that is too deep.
@@ -95,15 +89,22 @@ function namesGiven(
 		const name = called ? namesIn(textIn(file.source, called)).at(-1) : "";
 		if (name && PLAIN_MACROS.has(name) && !ownMacros.has(name)) continue;
 		const given = heldBy(node);
-		if (given) found.push(...namesIn(textIn(file.source, given)));
+		if (!given) continue;
+		const macros = macrosRun(graph, file, node);
+		if (!macros) {
+			addNames(given);
+			continue;
+		}
+		const words = new Set(namesIn(textIn(file.source, given)));
+		const call = { macros, words };
+		for (const word of words) addTo(into.given, word, call);
 	}
-	return found;
 }
 
 function read(index: MethodIndex): Openness {
 	const { graph } = index;
-	const keys = new Set<string>();
-	const names = new Set<string>();
+	const open: Openness = { keys: new Set(), names: new Set(), given: new Map() };
+	const { keys, names, given } = open;
 	const files = [...graph.files.values()];
 	const ownMacros = new Set(
 		files.flatMap((f) =>
@@ -111,7 +112,7 @@ function read(index: MethodIndex): Openness {
 		),
 	);
 	for (const file of files) {
-		for (const name of namesGiven(graph, file, ownMacros)) names.add(name);
+		addGiven(graph, file, ownMacros, open);
 		for (const decl of file.decls)
 			if (
 				(decl.kind === "struct" || decl.kind === "enum") &&
@@ -134,11 +135,14 @@ function read(index: MethodIndex): Openness {
 	}
 	for (const [key, trait] of index.traits) if (trait.anyMethod) keys.add(key);
 	// A macro may be given another name of what it adds to.
-	for (const file of files) {
-		for (const use of file.uses)
-			if (use.alias && names.has(use.alias)) names.add(use.path.at(-1)!);
-	}
-	return { keys, names };
+	for (const file of files)
+		for (const { alias, path } of file.uses) {
+			if (!alias) continue;
+			const name = path.at(-1)!;
+			if (names.has(alias)) names.add(name);
+			for (const call of given.get(alias) ?? []) addTo(given, name, call);
+		}
+	return open;
 }
 
 function opennessOf(index: MethodIndex): Openness {
@@ -150,12 +154,50 @@ function opennessOf(index: MethodIndex): Openness {
 	return open;
 }
 
-/** Whether a macro may add methods or impls to a type or trait of the repo. */
-export function isOpen(index: MethodIndex, decl: Decl): boolean {
-	const { keys, names } = opennessOf(index);
-	return keys.has(decl.key) || names.has(decl.name);
+/** Whether a macro holds the name or is given it, and so may define what is called so. */
+export function isGivenToMacro(index: MethodIndex, name: string): boolean {
+	const { names, given } = opennessOf(index);
+	return names.has(name) || given.has(name);
 }
 
-/** Whether a macro holds the name or is given it, and so may define what is called so. */
-export const isGivenToMacro = (index: MethodIndex, name: string): boolean =>
-	opennessOf(index).names.has(name);
+/** Whether a macro may add something of any name to a type or trait of the repo. */
+function isOpenToAll(index: MethodIndex, { key, name }: Decl): boolean {
+	const { keys, names } = opennessOf(index);
+	return keys.has(key) || names.has(name);
+}
+
+/** Whether a macro may add a method to a trait of the repo, or write an impl of it. */
+export const isOpen = (index: MethodIndex, trait: Decl): boolean =>
+	isOpenToAll(index, trait) || isGivenToMacro(index, trait.name);
+
+/** Whether a macro may write an impl of a trait of the name for a type of the repo. */
+export const mayGetTrait = (
+	index: MethodIndex,
+	type: Decl,
+	trait: string,
+): boolean =>
+	isOpenToAll(index, type) ||
+	(opennessOf(index).given.has(type.name) && isGivenToMacro(index, trait));
+
+/** Whether a macro may add a method of the name to a type of the repo, and the source does not show it. */
+export function mayGetMethod(
+	index: MethodIndex,
+	type: Decl,
+	method: string,
+): boolean {
+	if (isOpenToAll(index, type)) return true;
+	const calls = opennessOf(index).given.get(type.name) ?? [];
+	if (calls.length === 0) return false;
+	const { aliases } = index;
+	const writers = aliases.writersOf(method);
+	return (
+		calls.some(
+			({ macros, words }) =>
+				words.has(method) || macros.some((name) => writers.has(name)),
+		) ||
+		// The body of a trait that a macro writes, for an impl that leaves the method to it.
+		[...aliases.traits.keys()].some((trait) =>
+			isDeclaredByMacro(aliases, trait, method),
+		)
+	);
+}

@@ -153,7 +153,7 @@ function namesBehind({ aliases }: Known, name: string): Set<string> {
 	return found;
 }
 
-const OPENERS = words("( [ {");
+export const OPENERS = words("( [ {");
 export const REPEATS = words("* + ?");
 
 // What these stand for is no name that something else can bind, and no `let`.
@@ -192,6 +192,23 @@ export function mayLeave(
 ): boolean {
 	const root = rootOf(path);
 	return !OWN_ROOTS.has(root) && (!inside.has(root) || outside.has(root));
+}
+
+/** The path of the macro whose name stands at `at`, and where it starts. */
+export function pathTo(
+	tokens: Tokens,
+	at: number,
+): { path: string[]; start: number } {
+	const path = [plain(tokens.text(at))];
+	let start = at;
+	while (tokens.text(start - 1) === "::") {
+		start--;
+		if (!tokens.isWord(start - 1)) break;
+		start--;
+		path.unshift(tokens.text(start));
+		if (tokens.text(start - 1) === "$") start--;
+	}
+	return { path, start };
 }
 
 /** What a macro may be. More than one of these can be there. */
@@ -429,15 +446,7 @@ class StatementReader {
 		const { tokens } = part;
 		const end = tokens.closers.get(at + 2) ?? Infinity;
 		if (end > part.to) return this.giveUp();
-		const path = [plain(tokens.text(at))];
-		let start = at;
-		while (tokens.text(start - 1) === "::") {
-			start--;
-			if (!tokens.isWord(start - 1)) break;
-			start--;
-			path.unshift(tokens.text(start));
-			if (tokens.text(start - 1) === "$") start--;
-		}
+		const { path, start } = pathTo(tokens, at);
 		if (BEFORE_EXPRESSION.has(tokens.text(start - 1))) return end;
 		const { own, isUnread, isThreadLocal } = meaningsOf(known, path);
 		if (isThreadLocal) {

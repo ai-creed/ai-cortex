@@ -1,7 +1,7 @@
 import { NOTHING_HELD } from "../conditions.js";
 import { common, type Ty } from "../types.js";
 import { type MethodIndex, UNKNOWN } from "./method-index.js";
-import { isOpen } from "./open.js";
+import { mayGetTrait } from "./open.js";
 import { stdRef } from "./trait-refs.js";
 import {
 	closureOf,
@@ -39,7 +39,7 @@ function derefTarget(env: Env, type: Ty & { k: "repo" }): Ty | null {
 	const loose = (index.looseTraits.get("Deref") ?? []).some((impl) =>
 		mayBeLoose(impl, type),
 	);
-	return loose || isOpen(index, type.decl) ? UNKNOWN : null;
+	return loose || mayGetTrait(index, type.decl, "Deref") ? UNKNOWN : null;
 }
 
 const DEREF_TARGETS: Record<string, string> = {

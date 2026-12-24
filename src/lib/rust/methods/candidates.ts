@@ -31,7 +31,7 @@ import {
 	type TraitImpl,
 	UNKNOWN,
 } from "./method-index.js";
-import { isGivenToMacro, isOpen } from "./open.js";
+import { isGivenToMacro, mayGetMethod } from "./open.js";
 import {
 	lastName,
 	repoTrait,
@@ -735,7 +735,7 @@ function hasOwn({ env, name }: Query, type: Ty & { k: "repo" }): boolean {
 /** Whether a macro may give the type an inherent method that the source does not show. */
 export const mayBeMacro = (query: Query, type: Ty): boolean =>
 	type.k === "repo" &&
-	isOpen(query.env.index, type.decl) &&
+	mayGetMethod(query.env.index, type.decl, query.name) &&
 	!hasOwn(query, type);
 
 /** Whether the name may be that of a trait which a macro writes, with a body for the method, in the scope of the call. */

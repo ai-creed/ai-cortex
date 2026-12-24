@@ -51,6 +51,16 @@ type Named = {
 const nameAt = (tokens: Tokens, i: number): string | undefined =>
 	tokens.text(i) === "$" ? "$" : tokens.name(i);
 
+/** Whether the name at `i` stands behind `fn`, or behind something that a macro is given, which may be the `fn`. */
+function mayBeFunction(tokens: Tokens, i: number): boolean {
+	if (tokens.text(i - 1) === "fn") return true;
+	if (!/^[(<]$/u.test(tokens.text(i + 1))) return false;
+	const isRepeated = [i - 1, i - 2].some(
+		(at) => tokens.repetitionTo(at) !== undefined,
+	);
+	return isRepeated || tokens.isVariable(i - 2);
+}
+
 /** The `{` of the trait whose `trait` stands at `at`, or a place without one. */
 function bodyOf(tokens: Tokens, at: number): number {
 	let i = at + 1;
@@ -117,8 +127,7 @@ function namedIn(text: string, traits: Map<string, Body>): Named {
 		const word = tokens.text(i);
 		const name = nameAt(tokens, i);
 		if (name) all.add(name);
-		if (name && (i < calledTo || tokens.text(i - 1) === "fn"))
-			functions.add(name);
+		if (name && (i < calledTo || mayBeFunction(tokens, i))) functions.add(name);
 		if (word === ";") isImport = false;
 		const behind = tokens.isVariable(i) ? i + 2 : i + 1;
 		const callEnd = tokens.closers.get(behind + 1);
