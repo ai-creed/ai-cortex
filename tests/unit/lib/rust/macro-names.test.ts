@@ -284,10 +284,45 @@ fn t() { a::go(); }`;
 					DEP,
 				);
 			const glob = "pub use crate::n::*;";
-			expect(await at("other", glob)).toEqual(["src/lib.rs::n.sub.go"]);
+			// A macro of another crate may define a name that it is not given.
+			const besideGlob = macro === "mk!" ? "src/lib.rs::n.sub.go" : "::go";
+			expect(await at("other", glob)).toEqual([besideGlob]);
 			expect(await at("sub", glob)).toEqual(["::go"]);
 			const own = "#[cfg(x)] pub mod sub { pub fn go() {} }";
 			expect(await at("sub", own)).toEqual(["::go"]);
+			const line = "pub use crate::n::sub;";
+			expect(await at("other", line)).toEqual(["src/lib.rs::n.sub.go"]);
+		},
+	);
+
+	const BEHIND_GLOB = table(`
+		a module | pub mod c { pub fn go() {} } | c::go(); | c.go
+		a type | pub struct C; impl C { pub fn go() {} } | C::go(); | C.go
+		a trait | pub trait C { fn go() {} } impl C for u8 {} | <u8 as C>::go(); | C.go`);
+
+	it.each(BEHIND_GLOB)(
+		"counts for the first name of a path: %s",
+		async (_n, items, call, to) => {
+			const inModule = (use: string, macro: string): Promise<string[]> =>
+				callsOf(
+					{
+						...DEP,
+						"src/lib.rs": `${items} mod m { ${use} ${macro} fn t() { ${call} } }`,
+					},
+					"src/lib.rs::m.t",
+					"go",
+				);
+			const name = /\bc\b/u.test(items) ? "c" : "C";
+			const own = "macro_rules! mk { ($n:ident) => {} } mk!(other);";
+			expect(await inModule("use super::*;", "dep::mk!(other);")).toEqual([
+				"::go",
+			]);
+			for (const [use, macro] of [
+				["use super::*;", own],
+				["use super::*;", "thread_local! { static X: u8 = 1; }"],
+				[`use super::${name};`, "dep::mk!(other);"],
+			])
+				expect(await inModule(use, macro)).toEqual([`src/lib.rs::${to}`]);
 		},
 	);
 

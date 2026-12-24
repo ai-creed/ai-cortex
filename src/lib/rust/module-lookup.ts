@@ -1148,8 +1148,10 @@ export function resolveSegments(
 			targets = [{ ...only, path: only.path.concat(segments.slice(i)) }];
 			break;
 		}
-		// Limit: a module or a type that a macro may define without a word of it is not counted.
-		const known = targets.filter((t) => !isMadeByAny(t));
+		// What a macro may define without a word of it counts beside what the repo has.
+		const known = targets.some(isOurs)
+			? targets
+			: targets.filter((t) => !isMadeByAny(t));
 		const next = (known.length > 0 ? known : targets).flatMap((target) =>
 			step(graph, target, segments[i], nsAt(i), module).map((t) =>
 				reachedBy(t, target),
