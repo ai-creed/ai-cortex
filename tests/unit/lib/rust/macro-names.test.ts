@@ -76,7 +76,9 @@ describe("a name in the arguments of a macro", () => {
 		another macro, as a type | ($n:ident, $t:ty) => { typed!($n, $t); } | mk!(W, go);
 		another macro that cannot see into it | ($e:expr) => { split!($e); } | mk!(x + go);
 		a macro that calls itself | (@one $n:ident) => { fn $n() {} }; ($n:ident $($t:ident)*) => { mk!(@one $n); } | mk!(x go);
-		an impl for it | ($t:ident) => { impl Clone for $t { fn clone(&self) -> Self { $t } } } | mk!(go);`);
+		an impl for it | ($t:ident) => { impl Clone for $t { fn clone(&self) -> Self { $t } } } | mk!(go);
+		a parameter in an extern block | ($n:ident, $p:ident) => { extern "C" { fn $n($p: u8); } } | mk!(free, go);
+		a function in the body of an extern function | ($n:ident, $m:ident) => { extern "C" fn $n() { fn $m() {} } } | mk!(free, go);`);
 
 	it.each(VALUES)("is not defined as %s", async (_n, rules, call) => {
 		expect(await inBody(rules, call)).toEqual([OWN]);
@@ -107,6 +109,13 @@ describe("a name in the arguments of a macro", () => {
 		an item that it is given | ($($i:item)*) => { $($i)* } | mk!(struct W; fn go() {});
 		a word that is put in front | ($k:ident $n:ident) => { $k $n() {} } | mk!(fn go);
 		a name that is put together | ($n:ident) => { fn [<$n>]() {} } | mk!(go);
+		a function of an extern block | ($n:ident) => { extern "C" { fn free(); fn $n(); } } | mk!(go);
+		a static of an extern block | ($n:ident) => { unsafe extern "C" { static $n: u8; } } | mk!(go);
+		a function of an extern block without a text | ($n:ident) => { extern { fn $n(); } } | mk!(go);
+		a function of an extern block with a text that it is given | ($a:literal $n:ident) => { extern $a { fn $n(); } } | mk!("C" go);
+		a function of an extern block with a text that may be there | ($($a:literal)? $n:ident) => { extern $($a)? { fn $n(); } } | mk!(r"C" go);
+		what another macro defines in an extern block | ($n:ident) => { extern "C" { func!($n); } } | mk!(go);
+		what a macro defines in a written extern block | ($n:ident) => { fn $n(); } | extern "C" { mk!(go); }
 		both of two macros of one name | ($n:ident) => {} } mod other { macro_rules! mk { ($n:ident) => { fn $n() {} } } | mk!(go);`);
 
 	it.each(DEFINED)("is defined as %s", async (_n, rules, call) => {
@@ -200,7 +209,10 @@ describe("an item macro beside a glob", () => {
 		a macro of another module | #[macro_use] mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } } mk!(other);
 		a macro by its path | mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } pub(crate) use mk; } mac::mk!(other); crate::mac::mk!(x);
 		a macro of the file beside a glob of another crate | macro_rules! mk { ($n:ident) => { fn $n() {} } } mod n { use dep::*; mk!(other); }
-		a macro that is imported | mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } pub(crate) use mk; } use mac::mk; mk!(other);`);
+		a macro that is imported | mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } pub(crate) use mk; } use mac::mk; mk!(other);
+		a macro with an extern block | macro_rules! mk { ($n:ident) => { extern "C" { fn $n(); } } } mk!(other);
+		a macro in an extern block | macro_rules! mk { ($n:ident) => { fn $n(); } } extern "C" { mk!(other); }
+		a macro in the extern block of another module | macro_rules! mk { ($n:ident) => { fn $n(); } } mod n { extern "C" { mk!(go); } }`);
 
 	it.each(LEFT)("leaves the name to the glob: %s", async (_n, items) => {
 		expect(await besideGlob(items)).toEqual(["src/lib.rs::m.go"]);
@@ -225,7 +237,11 @@ describe("an item macro beside a glob", () => {
 		a macro that calls one of another crate | macro_rules! mk { () => { dep::gen!(); } } mk!();
 		a macro that includes a file | macro_rules! mk { () => { include!("x.in"); } } mk!();
 		a macro that calls one that it is given | macro_rules! mk { ($m:ident) => { $m!(); } } mk!(gen);
-		a macro that hands on to one of another crate | macro_rules! mk { ($($t:tt)*) => { dep::gen! { $($t)* } } } mk!(x);`);
+		a macro that hands on to one of another crate | macro_rules! mk { ($($t:tt)*) => { dep::gen! { $($t)* } } } mk!(x);
+		a macro with an extern block | macro_rules! mk { ($n:ident) => { extern "C" { fn $n(); } } } mk!(go);
+		a macro that is given an extern block | macro_rules! mk { ($($t:tt)*) => { $($t)* } } mk!(extern "C" { fn go(); });
+		a macro in an extern block | macro_rules! mk { ($n:ident) => { fn $n(); } } extern "C" { mk!(go); }
+		one of another crate in an extern block | extern "C" { dep::mk!(other); }`);
 
 	it.each(TAKEN)("may define the name: %s", async (_n, items) => {
 		expect(await besideGlob(items)).toEqual(["::go"]);

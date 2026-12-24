@@ -88,7 +88,8 @@ export function ruleOf(
 		const isKept =
 			i < openUntil ||
 			BEFORE_NAMES.has(tokens.text(i - 1)) ||
-			tokens.text(i - 2) === "!";
+			tokens.text(i - 2) === "!" ||
+			tokens.opensExtern(i);
 		if (text === "{" && !isKept) skippedUntil = close;
 	}
 	return { matcher, body: new Tokens(list), repeated };

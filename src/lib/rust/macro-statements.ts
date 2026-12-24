@@ -319,7 +319,8 @@ class StatementReader {
 			if (OPENERS.has(text)) {
 				const end = tokens.closers.get(i) ?? this.giveUp();
 				// A repetition writes what it holds as statements.
-				if (tokens.text(i - 1) !== "$" && i >= this.openUntil) i = end;
+				const isRead = i < this.openUntil || tokens.text(i - 1) === "$";
+				if (!isRead && !tokens.opensExtern(i)) i = end;
 			} else if (text === "$") {
 				if (tokens.text(i + 2) === "!" && OPENERS.has(tokens.text(i + 3)))
 					i = this.givenMacro(i);

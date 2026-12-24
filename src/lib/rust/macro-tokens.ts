@@ -120,6 +120,18 @@ export class Tokens {
 		return open !== undefined && this.text(open - 1) === "$" ? open : undefined;
 	}
 
+	/** Whether the bracket at `i` opens an `extern` block. What is in there is an item of the module around it. */
+	opensExtern(i: number): boolean {
+		if (this.text(i) !== "{") return false;
+		// `extern "C" {`, `extern $abi {` and `extern $($abi)? {`
+		let at = i - 1;
+		const open = this.repetitionTo(at - 1);
+		if (open !== undefined) at = open - 2;
+		else if (this.isVariable(at - 1)) at -= 2;
+		else if (this.isLiteral(at)) at--;
+		return this.text(at) === "extern";
+	}
+
 	/** The operator at `i` as rustc reads it; "" for what is none. */
 	operatorAt(i: number): string {
 		let text = "";

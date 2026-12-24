@@ -628,6 +628,8 @@ function addDefined(
 function listAround(node: Node): Node | null {
 	const { parent } = node;
 	const list = parent?.type === "expression_statement" ? parent.parent : parent;
+	// What is in an `extern` block is an item of what is around it.
+	if (list?.parent?.type === "foreign_mod_item") return listAround(list.parent);
 	return list && LISTS.has(list.type) ? list : null;
 }
 
