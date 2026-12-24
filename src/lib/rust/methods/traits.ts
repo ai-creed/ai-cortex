@@ -3,6 +3,7 @@ import {
 	type Held,
 	heldIn,
 	heldWith,
+	oneHolds,
 	type Verdict,
 	waysOf,
 	whether,
@@ -119,7 +120,8 @@ export function certainOf<T extends { ways: Ways }>(
 	const alone = list.filter(({ ways }) => under(env, ways) === "yes");
 	if (alone.length > 0 || list.length < 2) return new Set(alone);
 	const all = list.flatMap(({ ways }) => ways);
-	return new Set(under(env, all) === "yes" ? list : []);
+	const isCertain = env.held.every((held) => oneHolds(held, all));
+	return new Set(isCertain ? list : []);
 }
 
 const RANK: Record<Known, number> = { no: 0, unread: 1, maybe: 2, yes: 3 };
@@ -642,8 +644,7 @@ function isRuledOut(env: Env, type: Ty, trait: TraitRef): boolean {
 	if (base.k === "unknown") return false;
 	if (trait.k !== "repo" && trait.k !== "std") return false;
 	const name = trait.k === "repo" ? trait.decl.name : trait.name;
-	const isOpenType =
-		base.k === "repo" && mayGetTrait(index, base.decl, name);
+	const isOpenType = base.k === "repo" && mayGetTrait(index, base.decl, name);
 	if (trait.k === "repo") return !isOpen(index, trait.decl) && !isOpenType;
 	if (trait.name === "Copy" || trait.name === "Default")
 		return (type.k === "repo" || deepBase(type)?.k === "repo") && !isOpenType;
