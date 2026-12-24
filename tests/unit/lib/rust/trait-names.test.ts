@@ -71,6 +71,34 @@ describe("an impl of a trait without one name", () => {
 			expect(await callsIn(`${names} ${IMPL}`, body, "hit")).toEqual(["::hit"]);
 	});
 
+	it("is not proved where only one of its two traits is in scope", async () => {
+		const traits = `${TWO} pub struct X; ${DEREF} mod i { ${pair("crate::a::Go as G", "crate::b::Go as G")} impl G for crate::X { fn hit(&self) {} } }`;
+		const one = `${traits} use a::Go;`;
+		const both = `${one} use b::Go as _;`;
+		const nothingBehind = both.replace(DEREF, "");
+		expect(await callsIn(one, "X.hit();", "hit")).toEqual(["::hit"]);
+		expect(await callsIn(nothingBehind, "X.hit();", "hit")).toEqual([
+			"src/lib.rs::i.X.hit",
+		]);
+	});
+
+	it.each([
+		["std's in scope", "use std::io::Read; impl dep::Read for X", "read"],
+		["std's in the prelude", "impl dep::Iterator for X", "next"],
+		[
+			"a glob",
+			"mod d { use dep::*; impl IntoIterator for crate::X",
+			"into_iter",
+		],
+	])(
+		"is not proved for a trait of a dependency with the name of %s",
+		async (_n, impl, name) => {
+			const end = impl.startsWith("mod") ? "}" : "";
+			const items = `${DEREF.replace("hit", name)} pub struct X; ${impl} { fn ${name}(&self) {} } ${end}`;
+			expect(await callsIn(items, `X.${name}();`, name)).toEqual([`::${name}`]);
+		},
+	);
+
 	it("covers every type through a parameter", async () => {
 		const items = `${MACRO} pub struct X; impl<T> Go for T { fn hit(&self) {} }`;
 		expect(await callsIn(items, "X.hit();", "hit")).toEqual([
@@ -270,6 +298,92 @@ describe("an impl in a body for a trait under another name", () => {
 		const body =
 			"use std::ops::Deref as D; impl D for X { type Target = B; fn deref(&self) -> &B { &B } } X.hit();";
 		expect(await callsIn(items, body, "hit")).toEqual(["::hit"]);
+	});
+});
+
+describe("an impl of a trait that may be one of std by its name", () => {
+	const TYPES =
+		"pub struct A; impl A { pub fn hit(&self) {} } pub struct X; pub struct Y;";
+	const TARGET = "{ type Target = A; fn deref(&self) -> &A { &A } }";
+	// Where the cfg is not there, only what `X` dereferences to has the method.
+	const GATED = [
+		[
+			"mod w { pub trait T { fn hit(&self); } impl T for crate::X { fn hit(&self) {} } } #[cfg(a)] use w::T;",
+			"src/lib.rs::w.X.hit",
+		],
+		["#[cfg(a)] impl X { pub fn hit(&self) {} }", "src/lib.rs::X.hit"],
+	];
+	const WAYS = `mod o { pub fn z() {} } mod m { ${Array.from({ length: 17 }, (_, i) => `#[cfg(b${i})] pub use crate::o::*;`).join(" ")} }`;
+	const MAKES =
+		"macro_rules! mk { ($n:ident) => { pub mod $n { pub fn z() {} } } }";
+
+	const MAY_BE: [string, string][] = [
+		["a path into a dependency", "impl dep::Deref"],
+		["an import from one", "use dep::Deref; impl Deref"],
+		["an import under another name", "use dep::Deref as D; impl D"],
+		["a glob of one", "use dep::*; impl Deref"],
+		["a glob of one through the repo", "use crate::pre::*; impl Deref"],
+		[
+			"std beside a glob of what a macro makes",
+			"mk!(q); use self::q::*; impl std::ops::Deref",
+		],
+		[
+			"std beside a glob of what an outside macro makes",
+			"dep::mk!(); use self::q::*; impl std::ops::Deref",
+		],
+		[
+			"std beside more ways than are followed",
+			"use crate::m::*; impl std::ops::Deref",
+		],
+	];
+	const around = (header: string, type: string): string =>
+		`${TYPES} ${WAYS} mod pre { pub use dep::*; } ${MAKES} mod d { use crate::{A, X, Y}; ${header} for ${type} ${TARGET} }`;
+
+	it.each(MAY_BE)(
+		"may be the Deref that a step takes: %s",
+		async (_n, impl) => {
+			for (const [gated] of GATED) {
+				const items = `${around(impl, "X")} ${gated}`;
+				expect(await callsIn(items, "X.hit();", "hit")).toEqual(["::hit"]);
+			}
+		},
+	);
+
+	it.each([
+		...MAY_BE.map(([name, impl]) => [`${name}, for another type`, impl, "Y"]),
+		["another trait of a dependency", "impl dep::Other", "X"],
+		[
+			"a trait of the repo with the name",
+			"pub trait Deref { type Target; fn deref(&self) -> &A; } impl Deref",
+			"X",
+		],
+		["DerefMut of a dependency", "impl dep::DerefMut", "Y"],
+	])("leaves a step alone: %s", async (_n, impl, type) => {
+		for (const [gated, to] of GATED) {
+			const items = `${around(impl, type)} ${gated}`;
+			expect(await callsIn(items, "X.hit();", "hit")).toEqual([to]);
+		}
+	});
+
+	it("may be the bound of an impl for every type", async () => {
+		const items = (impl: string): string =>
+			`${TYPES} ${impl} for X {} impl std::ops::Deref for X ${TARGET} pub trait U { fn hit(&self) {} } impl<T: std::fmt::Debug> U for T {}`;
+		const callIn = (impl: string): Promise<string[]> =>
+			callsIn(items(impl), "X.hit();", "hit");
+		expect(await callIn("impl dep::Debug")).toEqual(["::hit"]);
+		expect(await callIn("impl dep::Other")).toEqual(["src/lib.rs::A.hit"]);
+	});
+
+	it("may be the trait that a path names", async () => {
+		const from = "for X { fn from(_: Y) -> X { X } }";
+		for (const impl of ["impl dep::From<Y>", "use dep::*; impl From<Y>"])
+			expect(
+				await callsIn(
+					`${TYPES} ${impl} ${from}`,
+					"let _: X = std::convert::From::from(Y);",
+					"from",
+				),
+			).toEqual(["::from"]);
 	});
 });
 

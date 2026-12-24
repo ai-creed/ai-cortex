@@ -1,7 +1,7 @@
 import { eitherOf, opposite, type Ways } from "../cfg.js";
 import { ALWAYS } from "../conditions.js";
 import type { Decl } from "../declarations.js";
-import { isLikelyAbsent } from "../module-lookup.js";
+import { bothOf, isLikelyAbsent } from "../module-lookup.js";
 import {
 	canSee,
 	meaningsOf,
@@ -573,11 +573,15 @@ function runsOf(
 	const asked = methods.filter(
 		({ form }) => shape === null || formFits(form, shape) === "yes",
 	);
+	const written = asked.flatMap(({ ways }) => ways);
+	// The method may be there where the path of the `impl` names another trait.
+	const ways =
+		impl.ways === impl.writtenWays ? written : bothOf(written, impl.ways);
 	const own: Run = {
 		target: methods.map((m) => m.decl),
 		isDefault: false,
-		isSure: asked.length > 0,
-		ways: asked.flatMap(({ ways }) => ways),
+		isSure: asked.length > 0 && ways !== undefined,
+		ways: ways ?? [],
 	};
 	const isWhole = methods.some(({ ways }) => ways === impl.writtenWays);
 	if (isWhole || (methods.length > 0 && !hasDefault(env.index, trait, name)))

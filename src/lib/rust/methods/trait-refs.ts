@@ -77,6 +77,19 @@ export function lastName(trait: TraitRef): string {
 	return trait.k === "dep" ? trait.path.at(-1)! : trait.name;
 }
 
+/** The traits of std that a trait may be by its name, where nothing shows that it is another one. */
+export function namesakesInStd(trait: TraitRef): TraitRef[] {
+	if (trait.k === "repo" || trait.k === "std") return [];
+	const name = lastName(trait);
+	// Another crate may export a trait of std as its own.
+	const isKnown =
+		trait.k === "dep" && DEP_TRAITS.get(trait.path[0])?.traits.has(name);
+	const names = name === "Write" ? ["fmt::Write", "io::Write"] : [name];
+	return isKnown
+		? []
+		: names.filter((n) => STD_TRAIT_MODULES.has(n)).map(stdRef);
+}
+
 /** The trait that a written path names, seen from `scope`. */
 export function traitAt(
 	graph: ModuleGraph,

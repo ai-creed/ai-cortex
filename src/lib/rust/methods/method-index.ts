@@ -33,6 +33,7 @@ import {
 	type BoundRef,
 	lastName,
 	type Meaning,
+	namesakesInStd,
 	readBounds,
 	type TraitRef,
 	traitsAt,
@@ -454,6 +455,10 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 			writtenWays: header.ways,
 			derefTarget: targets.length === 0 ? null : targets.reduce(common),
 		};
+		// A condition that no `cfg` around a call implies.
+		const unknown = (i: number): Ways => [
+			[`cfg(?${impl.type.startIndex}.${i})`],
+		];
 		for (const [i, { trait, ways }] of traits.entries()) {
 			const isOnly = traits.length === 1;
 			addTraitImpl(index, {
@@ -461,13 +466,14 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 				trait,
 				ways: isOnly
 					? header.ways
-					: ((ways && bothOf(header.ways, ways)) ?? [
-							// A condition that no `cfg` around a call implies.
-							[`cfg(?${impl.type.startIndex}.${i})`],
-						]),
+					: ((ways && bothOf(header.ways, ways)) ?? unknown(i)),
 			});
 			for (const name of byName.keys()) nameTrait(index, name, trait);
 		}
+		const names = new Set(traits.map(({ trait }) => trait.id));
+		for (const trait of traits.flatMap((t) => namesakesInStd(t.trait)))
+			if (!names.has(trait.id))
+				addTraitImpl(index, { ...own, trait, ways: unknown(traits.length) });
 	}
 	addRest(index, file, known, aliases);
 }
