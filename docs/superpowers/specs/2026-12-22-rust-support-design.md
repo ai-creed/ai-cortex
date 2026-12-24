@@ -138,7 +138,13 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   when it certainly names nothing for this code: the module that the path leads to
   has no item of the name, or the `cfg` of the meaning and that of the code exclude
   each other. A module that is not found, an import that cannot be followed and a
-  macro that may define the name are doubts.
+  macro that may define the name are doubts. There is one exception. Where
+  `cfg_attr(.., path = "..")` gives a `mod` line several files and at least one of
+  them is found, a build whose file is not in the repo counts as not there, since
+  rustc rejects it.
+- Globs can lead to one module in several ways, each under another `cfg`. Up to 16
+  ways are told apart, and so are up to 16 ways by which a trait comes into scope.
+  Past them, what comes that way is a doubt.
 - A condition belongs to whoever decides it. `unix`, `windows`, `target_*`,
   `panic` and `miri` come from the target and mean the same in every crate.
   `test`, `doc`, `doctest` and `proc_macro` belong to the crate. `feature`,
@@ -214,7 +220,9 @@ that an unproved call through an alias can have several, as described below:
   type such as `String` or `u8` when two type parameters of the `impl` stand
   nowhere else, since rustc wants both in the type. Two `impl` blocks of one trait
   never overlap in Rust, so beside one that fits for certain, another one that
-  may fit does not count, unless the trait takes type arguments.
+  may fit does not count, unless the trait takes type arguments. A type with more
+  than 256 parts is not read. An `impl` for such a type never proves a call, not
+  even where no other method of the name is there.
 - Two types count as one only when nothing in them differs. Each closure has a type
   of its own, and so has each parameter of the type `impl Trait`, each range of
   `std::ops` and a raw borrow (`&raw const x`), which is a pointer. Where a `cfg`
@@ -225,6 +233,11 @@ that an unproved call through an alias can have several, as described below:
   picks between `std::default::Default` and `core::default::Default`. The paths of
   one item through `std`, `core` and `alloc` are one trait. Where a trait is
   written by a macro, the macro tells which methods may have a default body.
+- A macro may add methods to a type or trait that it is given, also under an alias,
+  or that its own rules name. For a macro of the repo the rules tell whether it may
+  write an `impl` and which methods that may have, those of a trait that it may
+  implement included. Only a call of such a method is unproved. A macro of another
+  crate may add any method to what it is given.
 - A `cfg` on a method, on its `impl` or trait, and on the modules around them
   counts as in section 2. That includes the default method of a trait that an
   `impl` inherits.
@@ -248,7 +261,8 @@ that an unproved call through an alias can have several, as described below:
   goes to `module_calls` (section 4). This rule comes before every other rule in
   this section, including the one for unknown macros.
 - An unproved call made through an alias (`use a::parse as p; p()`) stores the
-  original name, `::parse`. Where `cfg` picks between renames of functions with
+  original name, `::parse`. So does `Self(..)`, with the name of the type that the
+  `impl` is for. Where `cfg` picks between renames of functions with
   different names (`use a::one as p` or `use a::two as p`), the site has one row
   in `calls` or `module_calls` for each distinct original name, so that it is
   listed under each function it may call. It keeps one `refs` row, with the
@@ -279,8 +293,9 @@ as the tokens that rustc gives to it, so a doc comment in the arguments is the
 attribute `#[doc = "..."]`. Its rules are tried against the arguments in their
 order, and the first one that certainly fits tells which names the call may define
 or bind. Where an earlier rule may fit and that cannot be told, each name in the
-arguments counts, and so does each name that one of the rules may write. For the
-rule that is taken:
+arguments counts, and so does each name that one of the rules may write. When
+several macros of the repo have the name, each of them that takes the call counts.
+For the rule that is taken:
 
 - An item, such as a `fn`, `mod`, `struct`, `const` or `use`, holds in the whole
   block or module of the call, also before the call. Each name that the rule may
@@ -293,9 +308,12 @@ rule that is taken:
   `let bind!(run) = f;`, for each name in the arguments of that macro.
 - A metavariable behind another one that may be a keyword, as in `$k $i`, may
   define or bind. So may a macro that the rules call and that is not known.
-- What a rule only hands to an expression or a type defines nothing. Neither do the
-  macros of `std` and the logging macros of `log` and `tracing`, except
-  `thread_local!`, which defines the names behind `static`.
+- What a rule only hands to an expression or a type defines no item. A `let` is read
+  less closely: where the rule binds a name that the call gives, each name in the
+  arguments counts as bound, as `go` does in `bind!(a, go)` with the body
+  `let $n = $e;`.
+- The macros of `std` and the logging macros of `log` and `tracing` define nothing,
+  except `thread_local!`, which defines the names behind `static`.
 
 Macros that hand names to one another are followed through the repo until nothing
 changes. There is one budget for that, 2^20 names for the whole repo. When it is

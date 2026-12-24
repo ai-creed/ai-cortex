@@ -88,7 +88,11 @@ In Rust:
 - Uses of macros, constants, statics, enums, traits, types, fields and modules are not recorded as calls, so such a target answers `partial`.
 - A function that only `#[serde(with = "..")]` uses, the `serialize` or `deserialize` of the named module, can show no callers and `full`.
 - A call that a macro builds from a bare name is not seen, such as `make!(a, save)` where the macro body writes `value.$name()`.
-- A name that an attribute macro, a derive or a macro of another crate defines without being given it is not seen. A call of it can be listed for another function of the same name. The same goes for methods: a trait or an `impl` that such a macro writes without a word of it in the arguments is not seen.
+- A name that an attribute macro, a derive or a macro of another crate defines without being given it is not seen. A call of it can be listed for another function of the same name. The same goes for methods: a trait or an `impl` that such a macro writes without a word of it in the arguments is not seen. It goes for modules as well: where the library `app` has a function `app` at its root, and such a macro adds a `pub mod app` beside it, `app::go()` behind `use app::app;` can be listed for the `go` of the library instead of that of the module.
+- An `impl<T> Trait for T` that a macro of the repo writes for a trait of its own is not seen. A call of its method can be listed for another method of the same name.
+- `*const T` and `*mut T` count as one type. Where each has a method of the same name, a call of one is listed for both.
+- A function in an `extern` block is a target of its own. Calls of it are listed for that declaration, and not for the function of the repo that has the same symbol name, as with `#[no_mangle]`. The answer about that function can be `full`.
+- Where `cfg_attr(.., path = "..")` gives a `mod` line several files, a build whose file is not in the repo is taken for one that does not compile. When a build script writes the missing file, calls in that build are listed for a function in one of the other files.
 - Attribute macros such as `#[tokio::test]` are not read. A function under one of them does not count as code under `cfg(test)`, so some of its calls are unproved where `#[test]` would settle them.
 - A macro of another crate that has the name of one from `std`, such as `pretty_assertions::assert_eq!`, is read like that one. The same goes for `derive`: `derive(dep::Clone)` counts as the derive of `std`.
 - A name in CamelCase that a dependency gives counts as a type, unless the repo has a type of that name in reach. A function with such a name is taken for a constructor from outside.
@@ -98,7 +102,8 @@ In Rust:
 - When the `macro_rules!` of a repo hand more than about a million names (2^20) to one another, each of them counts as one that may define any name. More calls are unproved then. Of 49 repos that were measured, the one with the most uses 2 percent of that.
 - A `macro_rules!` that calls itself once for each entry of a list, and hands on the whole list each time, is not followed to the end of a long list. Names that a glob brings to the module of such a call are unproved when the macro may define them.
 - A type that is declared twice, once for each side of a `cfg`, is not followed. Method calls on it are unproved.
-- A type of more than 256 parts, such as a tuple of 300 fields, is not followed. Method calls on it are unproved.
+- Globs can lead to one module in several ways, each under another `cfg`. Up to 16 of them are told apart. Calls that depend on one more, or on a trait that it brings, are unproved.
+- A type of more than 256 parts, such as a tuple of 300 fields, is not followed. Method calls on it are unproved, and so are calls that only an `impl` for such a type can answer.
 - A struct pattern with type arguments, such as `let K::<2> { a } = k;`, does not parse. All calls of the function around it are unproved.
 - Code that stands in more than 128 blocks or lists of type arguments is not read. Calls in it are unproved, and what it declares is not in the index.
 - A file that one crate includes as more than 64 modules, through `#[path]`, is not followed out of the file through its parent module. Calls by such a path are unproved.
