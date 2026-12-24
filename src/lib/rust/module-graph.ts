@@ -165,17 +165,32 @@ export type Module = {
 	testsOfStd: ReadonlySet<string>; // which of `test` and `bench` are certainly the attributes of std here
 };
 
+const locks = new WeakMap<Crate, Map<string, boolean>>();
+
 /** Whether the crate of a module locks the package `name` to versions that the one read stands for. */
-export const locksTo = (
-	{ crate }: Module,
+export function locksTo(
+	{ crate: { crate } }: Module,
 	name: string,
 	read: string,
-): boolean =>
-	[...(crate.crate?.outside.values() ?? [])].some(
-		(dep) =>
-			dep.package.replaceAll("-", "_") === name &&
-			versionFits(read, dep.versions),
-	);
+): boolean {
+	if (!crate) return false;
+	let answers = locks.get(crate);
+	if (!answers) {
+		answers = new Map();
+		locks.set(crate, answers);
+	}
+	const key = `${name} ${read}`;
+	let answer = answers.get(key);
+	if (answer === undefined) {
+		answer = [...crate.outside.values()].some(
+			(dep) =>
+				dep.package.replaceAll("-", "_") === name &&
+				versionFits(read, dep.versions),
+		);
+		answers.set(key, answer);
+	}
+	return answer;
+}
 
 /** One crate, or a file that no crate reaches. */
 export type CrateContext = {

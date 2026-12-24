@@ -405,22 +405,42 @@ export function traitScope(
 	return answers.size === 1 ? answer : "unknown";
 }
 
-/** The imports in effect in a scope that lead out of the repo; null for one that does not resolve. */
+/** An import that leads out of the repo; null for one that does not resolve. */
+type OutsideImport = { path: readonly string[]; glob: boolean } | null;
+
+const outsideOf = new WeakMap<
+	readonly Brought[],
+	ReadonlyMap<string, OutsideImport>
+>();
+
+/** The different ones among some imports. Each method call asks for those of its scope. */
+function outsideIn(
+	all: readonly Brought[],
+): ReadonlyMap<string, OutsideImport> {
+	const known = outsideOf.get(all);
+	if (known) return known;
+	const found = new Map<string, OutsideImport>();
+	for (const brought of all) {
+		if ("decl" in brought) continue;
+		const entry =
+			"path" in brought ? { path: brought.path, glob: brought.glob } : null;
+		found.set(JSON.stringify(entry), entry);
+	}
+	outsideOf.set(all, found);
+	return found;
+}
+
+/** The imports in effect in a scope that lead out of the repo. */
 export function outsideImports(
 	graph: ModuleGraph,
 	scope: Scope,
-): Array<{ path: readonly string[]; glob: boolean } | null> {
-	const found = new Map<
-		string,
-		{ path: readonly string[]; glob: boolean } | null
-	>();
-	for (const module of modulesAt(graph, scope.file, scope.modPath)) {
-		for (const brought of broughtTo(graph, module, scope)) {
-			if ("decl" in brought) continue;
-			const entry =
-				"path" in brought ? { path: brought.path, glob: brought.glob } : null;
-			found.set(JSON.stringify(entry), entry);
-		}
-	}
-	return [...found.values()];
+): OutsideImport[] {
+	const [first, ...others] = modulesAt(graph, scope.file, scope.modPath).map(
+		(module) => outsideIn(broughtTo(graph, module, scope)),
+	);
+	if (!first) return [];
+	if (others.length === 0) return [...first.values()];
+	return [
+		...new Map([first, ...others].flatMap((found) => [...found])).values(),
+	];
 }
