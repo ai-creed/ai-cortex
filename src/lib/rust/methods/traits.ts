@@ -19,7 +19,14 @@ import {
 } from "../std-names.js";
 import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { mayBeAlias, POINTERS, words } from "../std-table.js";
-import { limited, type OwnTraits, type Ty, tyKey, typeOf } from "../types.js";
+import {
+	isTooLarge,
+	limited,
+	type OwnTraits,
+	type Ty,
+	tyKey,
+	typeOf,
+} from "../types.js";
 import {
 	type ImplHeader,
 	type ImplsOfTrait,
@@ -41,7 +48,8 @@ import {
 	type TraitRef,
 } from "./trait-refs.js";
 
-export type Known = Verdict;
+/** "unread": it rests on a type that is too large to read, so that even a single candidate is no proof. */
+export type Known = Verdict | "unread";
 
 /** What a question about a type and a trait depends on, besides the two. */
 export type Env = {
@@ -114,7 +122,7 @@ export function certainOf<T extends { ways: Ways }>(
 	return new Set(under(env, all) === "yes" ? list : []);
 }
 
-const RANK: Record<Known, number> = { no: 0, maybe: 1, yes: 2 };
+const RANK: Record<Known, number> = { no: 0, unread: 1, maybe: 2, yes: 3 };
 
 export const least = (a: Known, b: Known): Known =>
 	RANK[a] <= RANK[b] ? a : b;
@@ -266,6 +274,7 @@ type Outside = Ty & { k: "outside" };
 type Bound = Ty & { k: "bound" };
 
 const NOT_READ = "?";
+const TOO_LARGE = "??";
 
 /** What in a type only the repo, or the function around a call, has a name for. */
 function ownParts(t: Ty, into = new Set<string>()): ReadonlySet<string> {
@@ -290,7 +299,7 @@ function ownParts(t: Ty, into = new Set<string>()): ReadonlySet<string> {
 			for (const trait of t.traits) into.add(trait.key);
 			break;
 		case "unknown":
-			into.add(NOT_READ);
+			into.add(isTooLarge(t) ? TOO_LARGE : NOT_READ);
 	}
 	return into;
 }
@@ -303,12 +312,21 @@ function mayStandFor(outside: Outside, other: Ty): Known {
 	if (other.k !== "outside" && !mayBeAlias(outside.name.split("::")))
 		return "no";
 	const given = ownParts(outside);
-	if (given.has(NOT_READ)) return "maybe";
-	const isGiven = [...ownParts(other)].every(
-		(part) => part === NOT_READ || given.has(part),
+	const asked = ownParts(other);
+	const known =
+		given.has(TOO_LARGE) || asked.has(TOO_LARGE) ? "unread" : "maybe";
+	if (given.has(NOT_READ) || given.has(TOO_LARGE)) return known;
+	const isGiven = [...asked].every(
+		(part) => part === NOT_READ || part === TOO_LARGE || given.has(part),
 	);
-	return isGiven ? "maybe" : "no";
+	return isGiven ? known : "no";
 }
+
+/** What is known of a comparison of these types, of which one is not known. */
+const unlessTooLarge = (...types: Ty[]): Known =>
+	types.some((t) => isTooLarge(t.k === "maybeRef" ? t.to : t))
+		? "unread"
+		: "maybe";
 
 // What std puts where a type leaves out the hasher or the allocator.
 const LEFT_OUT = words("RandomState Global");
@@ -319,7 +337,7 @@ const mayBeLeftOut = (t: Ty): Known =>
 	t.k === "maybeRef" ||
 	t.k === "outside" ||
 	(t.k === "std" && LEFT_OUT.has(t.name))
-		? "maybe"
+		? unlessTooLarge(t)
 		: "no";
 
 /** Whether the arguments of two types of one name are the same. */
@@ -338,7 +356,10 @@ function allOf(
 			const [written, rest] = a[i] ? [a[i], b] : [b[i], a];
 			// rustc infers the hasher of `HashMap::default()`, which names no argument at all.
 			const isInferred = rest.some((t) => t.k === "unknown");
-			known = least(known, isInferred ? "maybe" : mayBeLeftOut(written));
+			known = least(
+				known,
+				isInferred ? unlessTooLarge(written) : mayBeLeftOut(written),
+			);
 		}
 	}
 	return known;
@@ -373,8 +394,8 @@ const NOT_WHOLE = words("array pointer Iterator Future");
 
 /** Whether two types that stand in one program are the same, as far as `Ty` tells. */
 function isSame(a: Ty, b: Ty): Known {
-	if (a.k === "unknown" || b.k === "unknown") return "maybe";
-	if (a.k === "maybeRef" || b.k === "maybeRef") return "maybe";
+	if (a.k === "unknown" || b.k === "unknown") return unlessTooLarge(a, b);
+	if (a.k === "maybeRef" || b.k === "maybeRef") return unlessTooLarge(a, b);
 	if (a.k === "outside" && b.k === "outside" && areAlike(a, b, isSame))
 		return "yes";
 	if (a.k === "outside") return mayStandFor(a, b);
@@ -413,8 +434,10 @@ export function match(pattern: Ty, actual: Ty, into: Bindings): Known {
 		into.set(name, actual);
 		return actual.k === "maybeRef" ? "maybe" : "yes";
 	}
-	if (pattern.k === "unknown" || actual.k === "unknown") return "maybe";
-	if (actual.k === "maybeRef" || pattern.k === "maybeRef") return "maybe";
+	if (pattern.k === "unknown" || actual.k === "unknown")
+		return unlessTooLarge(pattern, actual);
+	if (actual.k === "maybeRef" || pattern.k === "maybeRef")
+		return unlessTooLarge(pattern, actual);
 	if (pattern.k === "outside" && actual.k === "outside") {
 		const found = new Map(into);
 		if (areAlike(pattern, actual, (a, b) => match(a, b, found))) {
@@ -491,7 +514,7 @@ export function covers(env: Env, impl: ImplHeader, type: Ty): Known {
 	if (impl.generic && isPlain(type)) return "no";
 	let known = match(impl.target, type, bound);
 	if (known === "no") return known;
-	if (impl.fixed) known = "maybe";
+	if (impl.fixed) known = least(known, "maybe");
 	for (const [name, param] of impl.params) {
 		const stands = bound.get(name);
 		if (!stands) {
@@ -515,7 +538,9 @@ export function covers(env: Env, impl: ImplHeader, type: Ty): Known {
 		for (const needed of bounds) {
 			known = least(
 				known,
-				stands.k === "unknown" ? "maybe" : holds(env, stands, needed),
+				stands.k === "unknown"
+					? unlessTooLarge(stands)
+					: holds(env, stands, needed),
 			);
 			if (known === "no") return known;
 		}
@@ -715,7 +740,7 @@ export function hasTraitRef(
 		if (asking.low >= at) asking.known.set(key, known);
 		asking.low = Math.min(outer, asking.low < at ? asking.low : Infinity);
 	}
-	return args && known !== "no" ? "maybe" : known;
+	return args ? least(known, "maybe") : known;
 }
 
 const UNSIZED_GIVEN = words("Borrow BorrowMut Any ToString");
@@ -837,7 +862,7 @@ function mayHaveDeep(
 }
 
 function evaluate(env: Env, type: Ty, trait: TraitRef, aside: boolean): Known {
-	if (type.k === "unknown") return "maybe";
+	if (type.k === "unknown") return unlessTooLarge(type);
 	if (trait.k === "std" && trait.name === "Sized") {
 		const none = unsized(env, type);
 		return none === "yes" ? "no" : none === "maybe" ? "maybe" : "yes";

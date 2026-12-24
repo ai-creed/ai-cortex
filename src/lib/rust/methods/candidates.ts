@@ -64,7 +64,7 @@ import {
 
 export type Candidate = {
 	target: Decl[] | "outside" | "unknown";
-	known: "yes" | "maybe";
+	known: Exclude<Known, "no">;
 	inherent: boolean;
 	trait: string | null; // the id of the trait, for a trait method
 	std: boolean; // std is the source of it
@@ -202,10 +202,12 @@ function formFits(form: Form, shape: string): Known {
 const tableFits = (form: SelfForm | undefined, shape: string): Known =>
 	form ? formFits(SELF_SHAPES[form], shape) : "no";
 
-const knownOf = (sure: boolean): "yes" | "maybe" => (sure ? "yes" : "maybe");
+const knownOf = (sure: boolean, fit?: Known): Candidate["known"] =>
+	sure ? "yes" : fit === "unread" ? fit : "maybe";
 
 type Found = Pick<Candidate, "target" | "inherent" | "unseen"> & {
 	sure?: boolean;
+	fit?: Known; // of the type to what gives the method
 	dispatch?: boolean;
 	std?: boolean;
 	shown?: boolean;
@@ -216,6 +218,7 @@ const candidate = (
 	receiver: Ty,
 	{
 		sure = false,
+		fit,
 		dispatch = false,
 		std = false,
 		shown = true,
@@ -224,7 +227,7 @@ const candidate = (
 	}: Found,
 ): Candidate => ({
 	...found,
-	known: knownOf(sure),
+	known: knownOf(sure, fit),
 	dispatch,
 	std,
 	shown,
@@ -273,9 +276,9 @@ export function implMethods(
 		env,
 		whole.map(({ method }) => method),
 	);
-	return found.map(({ method }) => ({
+	return found.map(({ method, known }) => ({
 		method,
-		known: knownOf(sure.has(method)),
+		known: knownOf(sure.has(method), known),
 	}));
 }
 
@@ -288,6 +291,7 @@ export const inherentOf = (
 		candidate(type, {
 			target: [method.decl],
 			sure: known === "yes",
+			fit: known,
 			inherent: true,
 		}),
 	);
@@ -641,6 +645,7 @@ export function traitCandidates(
 		.flatMap(({ impl, fit }) =>
 			runsOf(query, trait, impl, shape).map((run) => ({
 				...run,
+				fit,
 				isSure:
 					run.isSure &&
 					where === "in" &&
@@ -657,6 +662,7 @@ export function traitCandidates(
 		candidate(type, {
 			target: run.target,
 			sure: certain.has(run),
+			fit: run.fit,
 			inherent: false,
 			trait: trait.id,
 			std: std && run.isDefault,
@@ -681,6 +687,7 @@ export function traitCandidates(
 				has === "yes" &&
 				bestForm(declared!, shape) === "yes" &&
 				isThere,
+			fit: has,
 			inherent: false,
 			trait: trait.id,
 			std,

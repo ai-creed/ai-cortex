@@ -3,7 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import { queryBlastRadiusDb } from "../../src/lib/blast-radius.js";
+import {
+	queryBlastRadius,
+	queryBlastRadiusDb,
+} from "../../src/lib/blast-radius.js";
 import { getCacheDbFilePath } from "../../src/lib/cache-store.js";
 import { indexRepo } from "../../src/lib/indexer.js";
 import type { RepoCache } from "../../src/lib/models.js";
@@ -22,6 +25,24 @@ export async function indexFixture(
 	const cache = await indexRepo(dir);
 	const dbPath = getCacheDbFilePath(cache.repoKey, cache.worktreeKey);
 	return { dir, dbPath, cache };
+}
+
+/** A repo of `files` in `dir`, indexed, with the blast radius of a function from the store and from memory. */
+export async function indexFiles(dir: string, files: Record<string, string>) {
+	const cache = await indexRepo(initRepo(dir, files));
+	const dbPath = getCacheDbFilePath(cache.repoKey, cache.worktreeKey);
+	const lib = "src/lib.rs";
+	const blast = (qualifiedName: string, file = lib, maxHops?: number) =>
+		queryBlastRadiusDb(dbPath, { file, qualifiedName }, { maxHops });
+	const inMemory = (qualifiedName: string, file = lib) =>
+		queryBlastRadius(
+			{ file, qualifiedName },
+			cache.calls,
+			cache.functions,
+			{},
+			cache,
+		);
+	return { dir, cache, blast, inMemory };
 }
 
 // Columns are listed by name so that a column added later does not change these rows.

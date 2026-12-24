@@ -1,14 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import {
-	queryBlastRadius,
-	queryBlastRadiusDb,
-} from "../../../src/lib/blast-radius.js";
-import { getCacheDbFilePath } from "../../../src/lib/cache-store.js";
-import { indexRepo } from "../../../src/lib/indexer.js";
 import { cpuTimer } from "../../helpers/cpu-time.js";
-import { initRepo, makeTempRoot } from "../../helpers/git-repos.js";
+import { makeTempRoot } from "../../helpers/git-repos.js";
+import { indexFiles } from "../../helpers/index-fixture.js";
 
 let root: string;
 let count = 0;
@@ -25,25 +20,11 @@ const MANIFEST =
 	'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n';
 
 /** A crate of these files, indexed. */
-async function indexed(files: Record<string, string>) {
-	const dir = initRepo(path.join(root, String(count++)), {
+const indexed = (files: Record<string, string>) =>
+	indexFiles(path.join(root, String(count++)), {
 		"Cargo.toml": MANIFEST,
 		...files,
 	});
-	const cache = await indexRepo(dir);
-	const dbPath = getCacheDbFilePath(cache.repoKey, cache.worktreeKey);
-	const blast = (qualifiedName: string, file = LIB, maxHops?: number) =>
-		queryBlastRadiusDb(dbPath, { file, qualifiedName }, { maxHops });
-	const inMemory = (qualifiedName: string, file = LIB) =>
-		queryBlastRadius(
-			{ file, qualifiedName },
-			cache.calls,
-			cache.functions,
-			{},
-			cache,
-		);
-	return { dir, cache, blast, inMemory };
-}
 
 const TARGET = "pub fn target() {}\n";
 const USES = "pub mod t;\npub mod z;\npub mod a;\n";

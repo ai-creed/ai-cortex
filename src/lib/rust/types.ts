@@ -69,6 +69,8 @@ const MAX_PARTS = 256;
 /** The type of what has more parts than any real type. */
 const TOO_LARGE: Ty = { k: "unknown" };
 
+export const isTooLarge = (t: Ty): boolean => t === TOO_LARGE;
+
 /** What a written type leaves to rustc to infer: `_`, or a type argument that is not there. */
 export const HOLE: Ty = { k: "unknown" };
 
@@ -411,6 +413,10 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 	let target: Ty | null = null;
 	let relaxed = false;
 	let lossy = false;
+	// The arguments of a bound are not kept, but they count: a type has a separator or a bracket for each of its parts.
+	const pass = (args: Node | null): void => {
+		context.budget.left -= args ? Math.trunc(args.descendantCount / 2) : 0;
+	};
 	const queue = [...bounds];
 	// Wrappers are replaced by what they hold while the queue is read, in source order.
 	for (const [i, bound] of queue.entries()) {
@@ -434,7 +440,11 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 				const inner =
 					bound.childForFieldName("trait") ?? bound.childForFieldName("type");
 				if (!inner) return UNKNOWN;
-				lossy ||= bound.type === "function_type";
+				if (bound.type === "function_type") {
+					lossy = true;
+					pass(bound.childForFieldName("parameters"));
+					pass(bound.childForFieldName("return_type"));
+				}
 				queue.splice(i + 1, 0, inner);
 				continue;
 			}
@@ -442,6 +452,7 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 		const path = pathOf(context, bound);
 		const found = path && resolve(context, path.segments);
 		lossy ||= childrenOf(path?.args ?? null).some((a) => a.type !== "lifetime");
+		pass(path?.args ?? null);
 		// A bound that is not known may have any method.
 		if (found?.kind === "outside") {
 			outside.push(found.path);
@@ -642,7 +653,7 @@ export function tyKey(t: Ty): string {
 			return `dyn[${t.traits.map((d) => d.key)}][${t.outside.map((p) => p.join("::"))}]${marks}${target ? tyKey(target) : ""}`;
 		}
 		case "unknown":
-			return "?";
+			return isTooLarge(t) ? "??" : "?";
 	}
 }
 

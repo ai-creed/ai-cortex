@@ -194,6 +194,8 @@ const isNameless = (query: Query, passed: Passed): boolean =>
 /** The outcome when no place decided. */
 export function conclude(query: Query, passed: Passed): Found {
 	const list = passed.maybe;
+	if (list.some((c) => c.known === "unread" && c.target !== "outside"))
+		return unproved(query.name);
 	const hasUnseen = list.some((c) => c.unseen);
 	if (!hasUnseen && list.length > 0) return settle(query, passed, [], list);
 	if (hasUnseen) {
