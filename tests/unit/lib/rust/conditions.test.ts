@@ -664,27 +664,27 @@ describe("what no cfg leaves out, or none allows", () => {
 		).toEqual([want]);
 	});
 
-	it.each<[string, string]>([
+	it.each<[string, string, string]>([
 		[
 			"two impls that leave a configuration out",
 			`${SAVE} #[cfg(x)] impl X { pub fn save(&self) {} } #[cfg(all(not(x), y))] impl X { pub fn save(&self) {} } pub fn run(x: X) { x.save(); }`,
+			"::save",
 		],
 		[
-			"two impls of which only one takes self so",
+			// Each of them has the same key.
+			"which definition it is, of two impls and one of a trait",
 			"pub struct X; #[cfg(x)] impl X { pub fn save(self) {} } #[cfg(not(x))] impl X { pub fn save(&mut self) {} } pub trait Save { fn save(&self); } impl Save for X { fn save(&self) {} } pub trait By { fn save(&self); } pub fn run(x: X) { x.save(); }",
+			"src/lib.rs::X.save#0",
 		],
 		[
 			"a Deref to one of two types",
 			`${SAVE} pub struct Y; impl Y { pub fn save(&self) {} } pub struct S; #[cfg(x)] impl std::ops::Deref for S { type Target = X; fn deref(&self) -> &X { &X } } #[cfg(not(x))] impl std::ops::Deref for S { type Target = Y; fn deref(&self) -> &Y { &Y } } pub fn run(s: S) { s.save(); }`,
+			"::save",
 		],
-	])("is not certain: %s", async (_n, source) => {
-		const [to, ...rest] = await callsOf(
-			{ "src/lib.rs": source },
-			"src/lib.rs::run",
-			"save",
-		);
-		expect(rest).toEqual([]);
-		expect(["::save", "src/lib.rs::X.save#0"]).toContain(to);
+	])("is not certain: %s", async (_n, source, want) => {
+		expect(
+			await callsOf({ "src/lib.rs": source }, "src/lib.rs::run", "save"),
+		).toEqual([want]);
 	});
 });
 
