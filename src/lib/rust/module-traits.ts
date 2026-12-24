@@ -35,7 +35,7 @@ import {
 
 /** An import in effect in a scope that can matter for traits or leads out of the repo. */
 type Brought = { conditional: boolean } & (
-	| { decl: Decl }
+	| { decl: Decl; name: string | null } // the name that it has there
 	| { path: readonly string[]; glob: boolean }
 	| { unresolved: true }
 );
@@ -61,6 +61,21 @@ function hideMade(by: Map<string, Verdict>, made: Generated | null): void {
 
 // More ways to one module than this leave open what it brings.
 const MOST_WAYS = 16;
+
+/** Of several traits that globs bring to one place under one name, rustc takes one, and it is open which. */
+function doubtRivals(found: readonly Brought[]): void {
+	const first = new Map<string, Decl>();
+	const rivals = new Set<string>();
+	for (const brought of found) {
+		if (!("decl" in brought) || !brought.name) continue;
+		const { name, decl } = brought;
+		if (!first.has(name)) first.set(name, decl);
+		else if (first.get(name)!.key !== decl.key) rivals.add(name);
+	}
+	for (const brought of found)
+		if ("decl" in brought && brought.name && rivals.has(brought.name))
+			brought.conditional = true;
+}
 
 /** Whether code in `scope` may name a method or field with this visibility. */
 export function canSee(
@@ -88,6 +103,8 @@ function broughtInto(
 ): Brought[] {
 	const gates = (conditions: readonly string[]): boolean =>
 		!allHold(held, conditions);
+	const isOff = (conditions: readonly string[]): boolean =>
+		conditions.length > 0 && whether([held], [conditions]) === "no";
 	const found: Brought[] = [];
 	type Way = { shadowed: Hidden; conditional: boolean };
 	let seen = new Map<string, Way[]>();
@@ -111,6 +128,7 @@ function broughtInto(
 		for (const [name, all] of ways) hide(names, name, whether([held], all));
 		for (const imp of imports) {
 			if (at !== scope && !visible(viewer, imp.use.visibility, at)) continue;
+			if (isOff(imp.conditions)) continue;
 			const under = (target: Target): boolean =>
 				conditional || gates(conditionsFor(imp, target));
 			const types = leftUnder([...(imp.type ?? [])], () => held);
@@ -131,14 +149,12 @@ function broughtInto(
 							glob: false,
 							conditional: under(target),
 						});
-					else if (
-						target.kind === "decl" &&
-						target.decl.kind === "interface"
-					) {
+					else if (target.kind === "decl" && target.decl.kind === "interface") {
 						const hidden = imp.name ? isHidden(shadowed, imp.name) : "no";
 						if (hidden !== "yes")
 							found.push({
 								decl: target.decl,
+								name: imp.name,
 								conditional: under(target) || hidden === "maybe",
 							});
 					}
@@ -202,10 +218,12 @@ function broughtInto(
 					entry.target.kind === "decl" &&
 					entry.target.decl.kind === "interface" &&
 					hidden !== "yes" &&
-					visible(viewer, entry.visibility, at)
+					visible(viewer, entry.visibility, at) &&
+					!isOff(entry.conditions)
 				)
 					found.push({
 						decl: entry.target.decl,
+						name,
 						conditional:
 							conditional || hidden === "maybe" || gates(entry.conditions),
 					});
@@ -216,6 +234,7 @@ function broughtInto(
 			found.push({ unresolved: true, conditional });
 	};
 	// The traits of every block around are in scope, and the names of a block hide only what its own globs bring.
+	let start = 0;
 	for (const { items, imports, generated } of localBlocks(
 		graph,
 		scope,
@@ -230,8 +249,11 @@ function broughtInto(
 				hide(own, name, type.some((t) => !t.gated) ? "yes" : "maybe");
 		follow(imports, own, scope, scope, new Map(), false);
 		seen = new Map();
+		doubtRivals(found.slice(start));
+		start = found.length;
 	}
 	walk(scope, scope, new Map(), false);
+	doubtRivals(found.slice(start));
 	return found;
 }
 

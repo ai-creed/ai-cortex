@@ -619,6 +619,77 @@ describe("a name that may hide a trait of a glob", () => {
 		expect(await under(`${ONE} ${ways}`)).toEqual(want);
 	});
 
+	// rustc takes one of two that globs bring under one name, and which one does not only depend on their order.
+	const OTHER = "mod b { pub trait T { fn go(&self); } pub trait U {} }";
+	const OPEN = ["::go", "::go", "::go"];
+	const LINKED = ["a.K.go", "a.K.go", "a.K.go"];
+	it.each([
+		["one glob", "", "use a::*;", LINKED],
+		["another one", "", "use b::*; use a::*;", OPEN],
+		["another one behind it", "", "use a::*; use b::*;", OPEN],
+		[
+			"another one under a cfg",
+			"",
+			"#[cfg(y)] use b::*; use a::*;",
+			["::go", "::go", "a.K.go"],
+		],
+		[
+			"either of them",
+			"",
+			"#[cfg(y)] use b::*; #[cfg(not(y))] use a::*;",
+			["::go", "J.go", "a.K.go"],
+		],
+		[
+			"one glob that leads to both",
+			"mod m { pub use crate::b::*; pub use crate::a::*; }",
+			"use m::*;",
+			OPEN,
+		],
+		[
+			"a rename on the way",
+			"mod m { pub use crate::b::U as T; }",
+			"use m::*; use a::*;",
+			OPEN,
+		],
+		[
+			"a rename to another name on the way",
+			"mod m { pub use crate::b::T as V; }",
+			"use m::*; use a::*;",
+			LINKED,
+		],
+		[
+			"one without a name on the way",
+			"mod m { pub use crate::b::T as _; }",
+			"use m::*; use a::*;",
+			LINKED,
+		],
+		[
+			"the same one on two ways",
+			"mod m { pub use crate::a::*; }",
+			"use m::*; use a::*;",
+			LINKED,
+		],
+		["a use line beside them", "", "use b::*; use a::T;", LINKED],
+	])(
+		"counts beside another trait of its name: %s",
+		async (_n, items, lines, want) => {
+			const source = `${ONE} ${OTHER} ${items}`;
+			expect(await under(`${source} ${lines}`)).toEqual(want);
+			expect(await callsIn(`${source} fn run() { ${lines} K.go(); }`)).toEqual([
+				want[0],
+			]);
+		},
+	);
+
+	it("counts in a body beside another one of its name outside", async () => {
+		expect(await under(`${ONE} ${OTHER} use b::*;`, "use a::*;")).toEqual(
+			LINKED,
+		);
+		expect(await under(`${ONE} ${OTHER} use a::*;`, "use b::*;")).toEqual(
+			LINKED,
+		);
+	});
+
 	it("counts on sixteen ways, and leaves more of them open", async () => {
 		/** Only the last way to the trait does not hide it. */
 		const callWith = (count: number): Promise<string[]> => {

@@ -145,6 +145,8 @@ A new adapter handles `.rs` using the WASM grammar shipped in
 - Globs can lead to one module in several ways, each under another `cfg`. Up to 16
   ways are told apart, and so are up to 16 ways by which a trait comes into scope.
   Past them, what comes that way is a doubt.
+- Where globs bring several traits of one name to a module or block, rustc keeps one
+  of them in scope and gives no error. Each of them is a doubt.
 - A condition belongs to whoever decides it. `unix`, `windows`, `target_*`,
   `panic` and `miri` come from the target and mean the same in every crate.
   `test`, `doc`, `doctest` and `proc_macro` belong to the crate. `feature`,

@@ -102,7 +102,7 @@ In Rust:
 - When the `macro_rules!` of a repo hand more than about a million names (2^20) to one another, each of them counts as one that may define any name. More calls are unproved then. Of 49 repos that were measured, the one with the most uses 2 percent of that.
 - A `macro_rules!` that calls itself once for each entry of a list, and hands on the whole list each time, is not followed to the end of a long list. Names that a glob brings to the module of such a call are unproved when the macro may define them.
 - A type that is declared twice, once for each side of a `cfg`, is not followed. Method calls on it are unproved.
-- Globs can lead to one module in several ways, each under another `cfg`. Up to 16 of them are told apart. Calls that depend on one more, or on a trait that it brings, are unproved.
+- Globs can lead to one module in several ways, each under another `cfg`. Up to 16 of them are told apart. Calls that depend on one more, or on a trait that it brings, are unproved. So are calls that depend on one of several traits of the same name that globs bring to one module.
 - A type of more than 256 parts, such as a tuple of 300 fields, is not followed. Method calls on it are unproved, and so are calls that only an `impl` for such a type can answer.
 - A struct pattern with type arguments, such as `let K::<2> { a } = k;`, does not parse. All calls of the function around it are unproved.
 - Code that stands in more than 128 blocks or lists of type arguments is not read. Calls in it are unproved, and what it declares is not in the index.
