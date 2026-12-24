@@ -7,7 +7,6 @@ import {
 	addTo,
 	type BodyBlock,
 	type BodyItem,
-	type Generated,
 	textIn,
 } from "./module-graph.js";
 
@@ -25,18 +24,6 @@ function usesOf(file: FileDecls, line: Node): UseDecl[] {
 		usesByStart.set(file, uses);
 	}
 	return uses.get(line.startIndex) ?? [];
-}
-
-/** What macros may define beside the `use` lines of a block. rustc takes no two types of one name. */
-function madeBeside(
-	uses: BodyBlock["uses"],
-	made: Generated | null,
-): Generated | null {
-	if (!made?.alone) return made;
-	const alone = new Set(made.alone);
-	for (const { use, gated } of uses)
-		if (!gated && !use.glob) alone.delete(use.alias ?? use.path.at(-1)!);
-	return { ...made, alone };
 }
 
 function read(file: FileDecls, block: Node): BodyBlock | null {
@@ -65,7 +52,7 @@ function read(file: FileDecls, block: Node): BodyBlock | null {
 	if (entries.some((entry) => entry.gated))
 		entries = entriesOf(block, source, new Set(conditionsOf(block, source)));
 	entries.forEach(declare);
-	const generated = madeBeside(uses, generatedAt(file, block.startIndex));
+	const generated = generatedAt(file, block.startIndex);
 	return uses.length > 0 || items.size > 0 || generated
 		? { start: block.startIndex, uses, items, generated }
 		: null;

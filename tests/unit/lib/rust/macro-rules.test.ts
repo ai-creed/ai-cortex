@@ -235,6 +235,15 @@ macro_rules! own { () => { dep::m!(A); } }`;
 		["a type in code", "tokens! { dep::m!(A); } A::new();", "new"],
 		["a module", "dep::m!(util); util::go();", "go"],
 		["a type that is a value too", "dep::m!(A); A.hit();", "hit"],
+		["a type with an argument", "dep::m!(A<T>); A::new();", "new"],
+		["a public type", "dep::m!(pub A); A::new();", "new"],
+		["a type of the crate", "dep::m!(X, pub(crate) A); A::new();", "new"],
+		["a type of a path", "dep::m!(pub(in crate::x) A); A::new();", "new"],
+		["a type with an attribute", "dep::m!(#[inline] A); A::new();", "new"],
+		["one with all", "dep::m!(#[a] #[b(c)] pub A {}); A::new();", "new"],
+		["one with a comment", "dep::m! { /// An A.\nA } A::new();", "new"],
+		["a public type handed on", "tokens! { dep::m!(pub A); } A::new();", "new"],
+		["a constant", "dep::m!(K); K.hit();", "hit"],
 	])("may define %s that it is given alone", async (_n, body, name) => {
 		expect(await probe(HANDS_ON, body, name)).toEqual([`::${name}`]);
 	});
@@ -242,6 +251,8 @@ macro_rules! own { () => { dep::m!(A); } }`;
 	it.each([
 		["a part of a path", "dep::m!(A::K, util::go); A::new();", "A.new"],
 		["a type of a variable", "dep::m!(a: A); A::new();", "A.new"],
+		["a type of a public field", "dep::m!(pub a: A); A::new();", "A.new"],
+		["a header", "dep::m!(T for A); A::new();", "A.new"],
 		["an argument of a type", "dep::m!(Vec<A>); A::new();", "A.new"],
 		["an import", "use crate::A; dep::m!(A); A::new();", "A.new"],
 		["an expression", "let _x = dep::m!(A); A::new();", "A.new"],
@@ -252,12 +263,56 @@ macro_rules! own { () => { dep::m!(A); } }`;
 		expect(await probe(HANDS_ON, body, "new")).toEqual([at(want)]);
 	});
 
-	it.each([
-		["a variable above the call", "", "let a = A; { a.hit(); dep::m!(a); }"],
-		["a constant", "const MAX_A: A = A;", "dep::m!(MAX_A); MAX_A.hit();"],
-	])("does not hide %s", async (_n, items, body) => {
-		expect(await probe(items, body, "hit")).toEqual([at("A.hit")]);
+	it("does not hide a variable above the call", async () => {
+		const body = "let a = A; { a.hit(); dep::m!(a); }";
+		expect(await probe("", body, "hit")).toEqual([at("A.hit")]);
 	});
+
+	it.each(["K2", "K_2", "KK", "K"])(
+		"may define a struct %s that hides one which a glob brings",
+		async (name) => {
+			const items = `mod a { pub struct ${name}(pub u8); impl ${name} { pub fn run(self) {} } }`;
+			const body = (macro: string): string =>
+				`use a::*; ${macro} ${name}(1).run(); ${name}::run(x);`;
+			const run = (macro: string, call: string): Promise<string[]> =>
+				probe(items.replace("mod a", "pub mod a"), body(macro), call);
+			expect(await run(`dep::m!(${name});`, "run")).toEqual(["::run", "::run"]);
+			const link = at(`a.${name}.run`);
+			expect(await run(`dep::m!(x: ${name});`, "run")).toEqual([link, link]);
+		},
+	);
+
+	const V = `pub mod v { pub struct D; impl D { pub fn run() {} } pub mod d { pub fn run() {} } pub fn e() {} pub mod f { pub fn run() {} } pub fn f() {} }
+pub mod d { pub fn run() {} } pub mod e { pub fn run() {} } pub struct D; impl D { pub fn run() {} }`;
+
+	it.each([
+		["a type", "use v::D; dep::m!(D); D::run();", [at("v.D.run")]],
+		["a module", "use v::d; dep::m!(d); d::run();", [at("v.d.run")]],
+		["both", "use v::f; dep::m!(f); f::run();", [at("v.f.run")]],
+		[
+			"one by a new name",
+			"use v::D as d; dep::m!(d); d::run();",
+			[at("v.D.run")],
+		],
+		["a type of std", "use std::rc::Rc as D; dep::m!(D); D::run();", ["none"]],
+		["a function", "use v::e; dep::m!(e); e::run();", ["::run"]],
+		[
+			"a function by a new name",
+			"use v::e as d; dep::m!(d); d::run();",
+			["::run"],
+		],
+		["a type, by a glob", "use v::*; dep::m!(D); D::run();", ["::run"]],
+		[
+			"a type under a cfg",
+			"#[cfg(x)] use v::D; dep::m!(D); D::run();",
+			["::run"],
+		],
+	])(
+		"hides what an import brings only where that is something else: %s",
+		async (_n, body, rows) => {
+			expect(await probe(V, body, "run")).toEqual(rows);
+		},
+	);
 
 	it("may define what hides a trait that a glob brings", async () => {
 		const items = `pub mod w { pub trait W { fn run(&self); } impl W for crate::P { fn run(&self) {} } }

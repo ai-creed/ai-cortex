@@ -67,17 +67,35 @@ export const NO_WORDS: Words = {
 const BEFORE_ARGUMENT = words("( [ { } , ; =>");
 const BEHIND_ARGUMENT = words(") ] } , ; => {");
 
+/** Where the attributes and the visibility in front of `i` start. */
+function modifiersTo(tokens: Tokens, i: number): number {
+	let start = i;
+	for (;;) {
+		const last = tokens.text(start - 1);
+		if (last === "pub") {
+			start--;
+			continue;
+		}
+		const open = tokens.openerOf(start - 1);
+		const mark = last === ")" ? "pub" : last === "]" ? "#" : undefined;
+		if (open === undefined || !mark || tokens.text(open - 1) !== mark)
+			return start;
+		start = open - 1;
+	}
+}
+
 /**
  * Whether the path that ends with the name at `i` stands alone between two separators: `a::K` in `(a::K, u8)` and
- * `(K<u8>)`, but not `K` in `(x: K)`. `inHeader`: also behind the `for` of an `impl`, as in `(T for K)`.
+ * `(pub K<u8>)`, but not `K` in `(x: K)`. `inHeader`: also behind the `for` of an `impl`, as in `(T for K)`.
  */
 export function isAlone(tokens: Tokens, i: number, inHeader = false): boolean {
 	const behind = tokens.text(tokens.behindArguments(i + 1));
 	const isEnd = BEHIND_ARGUMENT.has(behind);
 	if (!isEnd && !(inHeader && behind === "where")) return false;
-	const before = tokens.text(pathTo(tokens, i).start - 1);
+	const { start } = pathTo(tokens, i);
+	if (inHeader && tokens.text(start - 1) === "for") return true;
 	return (
-		(inHeader && before === "for") || (isEnd && BEFORE_ARGUMENT.has(before))
+		isEnd && BEFORE_ARGUMENT.has(tokens.text(modifiersTo(tokens, start) - 1))
 	);
 }
 

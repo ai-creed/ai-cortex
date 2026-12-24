@@ -44,15 +44,15 @@ export type BodyBlock = {
 	generated: Generated | null;
 };
 
-// A struct may be a value too. A name of capitals only is one of a constant.
-const STRUCT_NAME = /^\p{Lu}(?:.*\p{Ll}|$)/u;
-
 /**
  * Whether a macro may define `name` in a block. An item that is written there cannot have the name as well, since rustc
- * takes no two of one name.
+ * takes no two of one name. `imports`: those of the block, where they are known.
  */
 export const mayGenerate = (
-	{ generated }: Pick<BodyBlock, "generated">,
+	{
+		generated,
+		imports = [],
+	}: { generated: Generated | null; imports?: readonly Import[] },
 	name: string,
 	ns: Namespace,
 ): boolean =>
@@ -60,7 +60,14 @@ export const mayGenerate = (
 	(generated.any ||
 		generated.names.has(name) ||
 		(generated.alone?.has(name) === true &&
-			(ns === "type" || STRUCT_NAME.test(name))));
+			// A struct may be a value too.
+			(ns === "type" || /^\p{Lu}/u.test(name)) &&
+			!imports.some((imp) => imp.name === name && isTaken(imp, ns))));
+
+/** Whether an import certainly takes its name in a namespace. One that is not known counts as if it did. */
+const isTaken = (imp: Import, ns: Namespace): boolean =>
+	imp.conditions.length === 0 &&
+	(imp[ns]?.length !== 0 || NAMESPACES.every((n) => !imp[n]?.length));
 
 export type Scope = {
 	file: string;

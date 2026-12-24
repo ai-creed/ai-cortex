@@ -22,6 +22,7 @@ import { typesBehind } from "../module-lookup.js";
 import {
 	type Brings,
 	innermostBrings,
+	innermostMakes,
 	mayCall,
 	mayStartInRepo,
 	type Resolution,
@@ -262,9 +263,13 @@ export function lookupName(
 			if (entries.some((entry) => !entry.gated)) return item;
 			gated = item;
 		}
-		if (mayGenerate(at.block, name, ns)) return DOUBT;
-		if (at.block.uses.length === 0) continue;
+		const isMade = mayGenerate(at.block, name, ns);
+		if (at.block.uses.length === 0) {
+			if (isMade) return DOUBT;
+			continue;
+		}
 		const scope = scopeOf(walk, at, context);
+		if (isMade && innermostMakes(walk.graph, scope, name, ns)) return DOUBT;
 		const here = innermostBrings(walk.graph, scope, name, ns);
 		if (here === "yes") return gated && DOUBT;
 		if (here === "maybe" || brings === "no") brings = here;

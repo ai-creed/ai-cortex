@@ -9,8 +9,9 @@ import type { Decl } from "./declarations.js";
 import {
 	addTo,
 	type BodyBlock,
-	type Generated,
 	type Import,
+	type LocalBlock,
+	mayGenerate,
 	type Module,
 	type ModuleGraph,
 	modulesAt,
@@ -59,10 +60,14 @@ function hide(by: Map<string, Verdict>, name: string, verdict: Verdict): void {
 		by.set(name, verdict);
 }
 
-function hideMade(by: Map<string, Verdict>, made: Generated | null): void {
+function hideMade(
+	by: Map<string, Verdict>,
+	place: Pick<Module, "generated" | "imports"> | LocalBlock,
+): void {
+	const { generated: made } = place;
 	if (made?.any) hide(by, ANY_NAME, "maybe");
 	for (const name of [...(made?.names ?? []), ...(made?.alone ?? [])])
-		hide(by, name, "maybe");
+		if (mayGenerate(place, name, "type")) hide(by, name, "maybe");
 }
 
 // More ways to one module than this leave open what it brings.
@@ -227,7 +232,7 @@ function broughtInto(
 		}
 		seen.set(key, [...before, { shadowed, conditional }]);
 		const own = new Map<string, Verdict>();
-		hideMade(own, at.generated);
+		hideMade(own, at);
 		for (const [name, entries] of at.items) {
 			const ways = entries.filter((e) => e.type).map((e) => e.conditions);
 			if (ways.length > 0) hide(own, name, whether([held], ways));
@@ -254,15 +259,12 @@ function broughtInto(
 	};
 	// The traits of every block around are in scope, and the names of a block hide only what its own globs bring.
 	let start = 0;
-	for (const { items, imports, generated } of localBlocks(
-		graph,
-		scope,
-		locals,
-	)) {
+	for (const block of localBlocks(graph, scope, locals)) {
+		const { items, imports, generated } = block;
 		if (generated?.imports)
 			found.push({ unresolved: true, conditional: false });
 		const own = new Map<string, Verdict>();
-		hideMade(own, generated);
+		hideMade(own, block);
 		for (const [name, { type }] of items)
 			if (type.length > 0)
 				hide(own, name, type.some((t) => !t.gated) ? "yes" : "maybe");

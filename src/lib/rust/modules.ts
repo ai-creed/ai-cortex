@@ -5,6 +5,7 @@ import { type Decl, type FileDecls, isFunction } from "./declarations.js";
 import { readGenerated } from "./macro-calls.js";
 import {
 	KEYWORD_SEGMENTS,
+	mayGenerate,
 	type ModuleGraph,
 	modulesAt,
 	type PathAnswer,
@@ -77,6 +78,17 @@ export function innermostBrings(
 	const [answer] = answers;
 	return answers.size === 1 ? answer : "maybe";
 }
+
+/** Whether a macro in the innermost block of `scope` may define `name` beside the `use` lines there. */
+export const innermostMakes = (
+	graph: ModuleGraph,
+	scope: Scope,
+	name: string,
+	ns: "type" | "value",
+): boolean =>
+	modulesAt(graph, scope.file, scope.modPath).some((module) =>
+		mayGenerate(localBlocks(graph, module, scope.locals)[0], name, ns),
+	);
 
 /** The repo declarations that a path may mean as a value, whatever doubt there is about which. */
 export const mayName = (

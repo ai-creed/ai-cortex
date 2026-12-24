@@ -232,8 +232,17 @@ export function blocksSeenBy(
 	[own, ...around]: readonly LocalBlock[],
 ): LocalBlock[] {
 	if (startsAtRoot(module, use.path) || !own) return [];
-	const others = own.imports.filter((imp) => imp.use !== use);
-	return [{ ...own, imports: others }, ...around];
+	const imports = own.imports.filter((imp) => imp.use !== use);
+	const { generated } = own;
+	// What it brings is not known yet, so it counts as taking its name.
+	const taken = own.imports.find((imp) => imp.use === use && !use.glob);
+	const alone = new Set(generated?.alone);
+	if (taken?.conditions.length === 0 && alone.delete(taken.name ?? ""))
+		return [
+			{ ...own, imports, generated: { ...generated!, alone } },
+			...around,
+		];
+	return [{ ...own, imports }, ...around];
 }
 
 /** The blocks of a function body, from the inside out, with their `use` lines resolved in the module around it. */
