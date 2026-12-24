@@ -92,6 +92,27 @@ export function limited(t: Ty): Ty {
 	return fits(t) ? t : TOO_LARGE;
 }
 
+function holdsTooLarge(t: Ty): boolean {
+	switch (t.k) {
+		case "ref":
+		case "maybeRef":
+			return holdsTooLarge(t.to);
+		case "repo":
+		case "std":
+		case "outside":
+			return t.args.some(holdsTooLarge);
+		default:
+			return isTooLarge(t);
+	}
+}
+
+/** What is left of a type that is not known, when these are its parts: whether it is too large. */
+export function unknownOf(parts: Ty[]): Ty {
+	if (parts.length === 0) return UNKNOWN;
+	const whole = limited({ k: "std", name: "tuple", args: parts });
+	return holdsTooLarge(whole) ? TOO_LARGE : UNKNOWN;
+}
+
 /** Std traits with `Sized` as a supertrait. */
 const BRINGS_SIZED = words(
 	"Sized Clone Copy Default From Into TryFrom TryInto FromStr FromIterator Sum Product",
@@ -208,6 +229,26 @@ function argumentsOf(context: Context, args: Node | null): Ty[] {
 		);
 }
 
+/** The types that are written in a path, or in the arguments of a bound. */
+function typesIn(context: Context, node: Node | null): Ty[] {
+	return childrenOf(node).flatMap((child) => {
+		if (child.type === "type_arguments")
+			return [...argumentsOf(context, child), ...bindingsIn(context, child)];
+		return ["bracketed_type", "qualified_type"].includes(node!.type) &&
+			child.type !== "qualified_type"
+			? [read(context, child)]
+			: typesIn(context, child);
+	});
+}
+
+/** The types in the bindings of `args`, such as `u8` in `Item = u8`. */
+const bindingsIn = (context: Context, args: Node | null): Ty[] =>
+	childrenOf(args).flatMap((child) => {
+		const type =
+			child.type === "type_binding" && child.childForFieldName("type");
+		return type ? [read(context, type)] : [];
+	});
+
 /** The context for what is written where `decl` is. */
 const contextOf = (context: Context, decl: Decl, generics: Names): Context => ({
 	graph: context.graph,
@@ -243,7 +284,10 @@ function parametersOf(
 			if (!fallback || inferred) return HOLE;
 			return context.aliases.has(decl) ? UNKNOWN : read(inside, fallback);
 		};
-		const arg = first < last ? UNKNOWN : (written[first] ?? unwritten());
+		const arg =
+			first < last
+				? unknownOf(written.slice(first, last + 1))
+				: (written[first] ?? unwritten());
 		args.push(arg);
 		if (name) generics.set(textOf(inside, name), arg);
 	});
@@ -256,7 +300,7 @@ function fromDecl(
 	written: Ty[],
 	inferred: boolean,
 ): Ty {
-	if (isAssociated(decl)) return UNKNOWN;
+	if (isAssociated(decl)) return unknownOf(written);
 	if (decl.kind === "struct" || decl.kind === "enum") {
 		return {
 			k: "repo",
@@ -266,7 +310,7 @@ function fromDecl(
 	}
 	const body = decl.kind === "type" && decl.node.childForFieldName("type");
 	if (!body || context.aliases.has(decl) || context.aliases.size >= MAX_ALIASES)
-		return UNKNOWN;
+		return unknownOf(written);
 	const { generics } = parametersOf(context, decl, written, inferred);
 	return read(contextOf(context, decl, generics), body);
 }
@@ -317,8 +361,8 @@ function fromOutside(
 		return std("Result", [args()[0] ?? UNKNOWN, UNKNOWN]);
 	if (inside === "fmt::Result") return std("Result", [UNIT, UNKNOWN]);
 	const known = STD_TYPES.get(inside);
-	if (!known) return UNKNOWN;
 	const list = args();
+	if (!known) return unknownOf(list);
 	while (list.length < known.arity) list.push(HOLE);
 	return std(known.name, list);
 }
@@ -326,16 +370,18 @@ function fromOutside(
 /** `inExpression`: rustc infers the type arguments of such a path when it writes none; elsewhere the defaults hold. */
 function named(context: Context, node: Node, inExpression = false): Ty {
 	const path = pathOf(context, node);
-	if (!path) return UNKNOWN;
+	if (!path) return unknownOf(typesIn(context, node));
 	const { segments, args } = path;
 	const [head] = segments;
 	const alone = segments.length === 1 && !args;
+	const unread = (...of: Ty[]): Ty =>
+		unknownOf([...of, ...argumentsOf(context, args)]);
 	if (head === "_") return HOLE;
-	if (head === "Self") return alone ? context.self : UNKNOWN;
+	if (head === "Self") return alone ? context.self : unread(context.self);
 	const generic = context.generics.get(head);
-	if (generic) return alone ? generic : UNKNOWN;
+	if (generic) return alone ? generic : unread(generic);
 	const found = resolve(context, segments);
-	if (!found || found.kind === "body") return UNKNOWN;
+	if (!found || found.kind === "body") return unread();
 	// A primitive's name stays the primitive beside a module of that name, such as after `use std::str;`, and where
 	// only an item macro or a glob could bring another type.
 	if (
@@ -347,10 +393,13 @@ function named(context: Context, node: Node, inExpression = false): Ty {
 		return { k: "std", name: head, args: [] };
 	if (found.kind === "outside")
 		return fromOutside(context, found.path, () => argumentsOf(context, args));
-	if (found.kind !== "decls" || found.decls.length !== 1) return UNKNOWN;
+	if (found.kind !== "decls") return unread();
 	const written = argumentsOf(context, args);
 	const inferred = inExpression && written.length === 0;
-	return fromDecl(context, found.decls[0], written, inferred);
+	const types = found.decls.map((decl) =>
+		fromDecl(context, decl, written, inferred),
+	);
+	return types.length === 1 ? types[0] : unknownOf([...written, ...types]);
 }
 
 /** Whether a repo trait has `Sized` among its supertraits, also as `where Self: Sized`. */
@@ -413,10 +462,8 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 	let target: Ty | null = null;
 	let relaxed = false;
 	let lossy = false;
-	// The arguments of a bound are not kept, but they count: a type has a separator or a bracket for each of its parts.
-	const pass = (args: Node | null): void => {
-		context.budget.left -= args ? Math.trunc(args.descendantCount / 2) : 0;
-	};
+	let isKnown = true; // a bound that is not known may have any method
+	const parts: Ty[] = []; // what the bounds are given, which is not kept but counts
 	const queue = [...bounds];
 	// Wrappers are replaced by what they hold while the queue is read, in source order.
 	for (const [i, bound] of queue.entries()) {
@@ -439,21 +486,24 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 			case "function_type": {
 				const inner =
 					bound.childForFieldName("trait") ?? bound.childForFieldName("type");
-				if (!inner) return UNKNOWN;
+				isKnown &&= inner !== null;
 				if (bound.type === "function_type") {
 					lossy = true;
-					pass(bound.childForFieldName("parameters"));
-					pass(bound.childForFieldName("return_type"));
+					parts.push(...signatureOf(context, bound).parts);
 				}
-				queue.splice(i + 1, 0, inner);
+				if (inner) queue.splice(i + 1, 0, inner);
 				continue;
 			}
 		}
 		const path = pathOf(context, bound);
 		const found = path && resolve(context, path.segments);
-		lossy ||= childrenOf(path?.args ?? null).some((a) => a.type !== "lifetime");
-		pass(path?.args ?? null);
-		// A bound that is not known may have any method.
+		const args = childrenOf(path?.args ?? null);
+		if (args.some((a) => a.type !== "lifetime")) {
+			lossy = true;
+			parts.push(...argumentsOf(context, path!.args));
+			parts.push(...bindingsIn(context, path!.args));
+		}
+		if (!path) parts.push(read(context, bound));
 		if (found?.kind === "outside") {
 			outside.push(found.path);
 			target ??= derefTarget(context, found.path, path!.args);
@@ -464,9 +514,11 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 		) {
 			traits.push(found.decls[0]);
 		} else {
-			return UNKNOWN;
+			isKnown = false;
 		}
 	}
+	const unread = unknownOf(parts);
+	if (!isKnown || isTooLarge(unread)) return unread;
 	const sized =
 		!dyn &&
 		(!relaxed ||
@@ -492,6 +544,26 @@ function implTrait(context: Context, node: Node): Ty {
 	return isReturned(node)
 		? { ...type, opaque: true }
 		: { ...type, place: node.startIndex };
+}
+
+/** What a function takes, and behind that what it gives. `gated`: a `cfg` may leave out one of the parameters. */
+function signatureOf(
+	context: Context,
+	node: Node,
+): { parts: Ty[]; gated: boolean } {
+	const parameters = entriesOf(
+		node.childForFieldName("parameters"),
+		context.graph.files.get(context.scope.file)!.source,
+	);
+	const result = node.childForFieldName("return_type");
+	const parts = parameters.map(({ node: p }) =>
+		read(
+			context,
+			p.type === "parameter" ? (p.childForFieldName("type") ?? p) : p,
+		),
+	);
+	parts.push(result ? read(context, result) : UNIT);
+	return { parts, gated: parameters.some((p) => p.gated) };
 }
 
 function read(context: Context, node: Node): Ty {
@@ -533,26 +605,12 @@ function read(context: Context, node: Node): Ty {
 					);
 		}
 		case "function_type": {
+			const { parts, gated } = signatureOf(context, node);
 			// `unsafe fn` and `extern fn` are other types with the same parameters.
-			if (
-				node.childForFieldName("trait") ||
-				childrenOf(node).some((c) => c.type === "function_modifiers")
-			)
-				return UNKNOWN;
-			const parameters = entriesOf(
-				node.childForFieldName("parameters"),
-				context.graph.files.get(context.scope.file)!.source,
-			);
-			if (parameters.some((p) => p.gated)) return UNKNOWN;
-			return std("fn", [
-				...parameters.map(({ node: p }) =>
-					read(
-						context,
-						p.type === "parameter" ? (p.childForFieldName("type") ?? p) : p,
-					),
-				),
-				node.childForFieldName("return_type") ? field("return_type") : UNIT,
-			]);
+			const isOther =
+				node.childForFieldName("trait") !== null ||
+				childrenOf(node).some((c) => c.type === "function_modifiers");
+			return isOther || gated ? unknownOf(parts) : std("fn", parts);
 		}
 		case "dynamic_type":
 			return bounded(context, [node], true);
@@ -564,9 +622,11 @@ function read(context: Context, node: Node): Ty {
 			if (first?.type === "dynamic_type") return bounded(context, [node], true);
 			return first?.type === "abstract_type"
 				? implTrait(context, node)
-				: UNKNOWN;
+				: unknownOf(childrenOf(node).map((child) => read(context, child)));
 		}
 		default:
+			// What a macro is given has a separator or a bracket for each part of a type.
+			context.budget.left -= Math.trunc(node.descendantCount / 2);
 			return UNKNOWN;
 	}
 }
@@ -670,8 +730,7 @@ export function common(a: Ty, b: Ty): Ty {
 	const pointers = ["ref", "maybeRef"];
 	if (pointers.includes(a.k) || pointers.includes(b.k))
 		return behind(common(peel(a), peel(b)));
-	if (a.k === "bound" && b.k === "bound")
-		return tyKey(a) === tyKey(b) ? a : UNKNOWN;
+	if (a.k === "bound" && b.k === "bound" && tyKey(a) === tyKey(b)) return a;
 	if (a.k === "repo" && b.k === "repo" && a.decl === b.decl)
 		return { ...a, args: args(a.args, b.args) };
 	if (
@@ -681,5 +740,5 @@ export function common(a: Ty, b: Ty): Ty {
 		a.args.length === b.args.length
 	)
 		return { ...a, args: args(a.args, b.args) };
-	return UNKNOWN;
+	return holdsTooLarge(a) || holdsTooLarge(b) ? TOO_LARGE : UNKNOWN;
 }

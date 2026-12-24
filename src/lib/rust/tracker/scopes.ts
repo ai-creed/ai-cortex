@@ -29,7 +29,7 @@ import {
 	type Scope,
 } from "../modules.js";
 import { behindMacros } from "../renames.js";
-import { type Names, type Ty, typeOf } from "../types.js";
+import { type Names, type Ty, typeOf, unknownOf } from "../types.js";
 import { repoNamesOf } from "../values.js";
 import type { Context, Frame, Generics, Walk } from "./state.js";
 import { join, thaw, UNKNOWN } from "./types.js";
@@ -111,10 +111,13 @@ function aliasType(walk: Walk, item: Node, frame: Frame, context: Context): Ty {
 	if (known) return known;
 	walk.aliases.set(item.startIndex, UNKNOWN);
 	const target =
-		item.type === "type_item" && !item.childForFieldName("type_parameters")
-			? item.childForFieldName("type")
-			: null;
-	const type = target ? writtenBy(walk, item, target, frame, context) : UNKNOWN;
+		item.type === "type_item" ? item.childForFieldName("type") : null;
+	const whole = target
+		? writtenBy(walk, item, target, frame, context)
+		: UNKNOWN;
+	const type = item.childForFieldName("type_parameters")
+		? unknownOf([whole])
+		: whole;
 	walk.aliases.set(item.startIndex, type);
 	return type;
 }

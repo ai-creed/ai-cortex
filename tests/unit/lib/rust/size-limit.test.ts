@@ -209,6 +209,80 @@ pub fn call() { ${value}.hit() }`;
 	);
 });
 
+describe("a type that is not known, for what it is made of", () => {
+	const SEL =
+		"pub trait Sel { type Out; type G<Y>; }\nimpl<X> Sel for X { type Out = u8; type G<Y> = u8; }\n";
+	const TR = "pub trait Tr<X> { type O; }\n";
+	/** `#` stands for the type that is large or small. */
+	const shapes: [string, string, string?][] = [
+		["unsafe fn", "unsafe fn(#)"],
+		["extern fn", 'extern "C" fn(#)'],
+		["unsafe extern fn", 'unsafe extern "C" fn(#)'],
+		["variadic fn", 'unsafe extern "C" fn(#, ...)'],
+		["unsafe fn with a lifetime of its own", "for<'a> unsafe fn(&'a #)"],
+		["unsafe fn with a named parameter", "unsafe fn(a: #)"],
+		["result of an unsafe fn", "unsafe fn() -> #"],
+		["fn with a parameter under cfg", "fn(#[cfg(a)] #, u8)"],
+		["pointer to an unsafe fn", "*const unsafe fn(#)"],
+		["default", "D", "pub struct D<X = unsafe fn(#)>(X);"],
+		["projection of a type", "<# as Sel>::Out", SEL],
+		["projection by an argument", "<u8 as Tr<#>>::O", TR],
+		["argument of an associated type", "<u8 as Sel>::G<#>", SEL],
+		["projection in an unsafe fn", "unsafe fn(<# as Sel>::Out)", SEL],
+		["macro as a type", "ty!(#)", "macro_rules! ty { ($t:ty) => { $t } }"],
+		["type of std that is not listed", "std::iter::Empty<#>"],
+		["type that nothing declares", "Missing<#>"],
+		[
+			"type with a definition for each cfg",
+			"D<#>",
+			"#[cfg(a)] pub struct D<X>(X);\n#[cfg(not(a))] pub struct D<X>(X, u8);",
+		],
+		[
+			"alias with a definition for each cfg",
+			"Q",
+			"#[cfg(a)] type Q = #;\n#[cfg(not(a))] type Q = u8;",
+		],
+		["alias in a bound", "Box<dyn Fn(Q)>", "type Q = #;"],
+		["bound behind one that is not known", "Box<dyn Missing + Tr<#>>", TR],
+	];
+	const source = (type: string, items: string, part: string): string =>
+		`${items}\ntrait A{fn hit(self);} impl A for [${type};1]{fn hit(self){}} fn call(x:[${type};1]){x.hit();}`.replaceAll(
+			/#(?!\[)/gu,
+			part,
+		);
+
+	it.each(shapes)(
+		"is not proved where that is too large: %s",
+		async (_name, type, items = "") => {
+			expect(await answersFor(source(type, items, BIG))).toEqual(
+				unproved("hit", "A.hit", "array.hit"),
+			);
+		},
+	);
+
+	it.each(shapes)(
+		"is proved where it is not: %s",
+		async (_name, type, items = "") => {
+			expect(await answersFor(source(type, items, "(u8, u16)"))).toEqual(
+				proved("array.hit", "A.hit"),
+			);
+		},
+	);
+
+	it.each([
+		["once", "unsafe fn(X)", proved("array.hit", "A.hit")],
+		["twice", "unsafe fn(X, X)", unproved("hit", "A.hit", "array.hit")],
+	])(
+		"counts an argument as often as an alias has it: %s",
+		async (_name, type, want) => {
+			const half = `(${"u8,".repeat(150)})`;
+			expect(
+				await answersFor(source(`F<${half}>`, `type F<X> = ${type};`, "")),
+			).toEqual(want);
+		},
+	);
+});
+
 describe("a receiver that is too large to read", () => {
 	it.each([
 		["Self", `impl W<${BIG}> { pub fn call(v: Vec<Self>) { v.hit(); } }`],
@@ -219,6 +293,18 @@ describe("a receiver that is too large to read", () => {
 		[
 			"an alias in the body, by the trait",
 			`pub fn call() { type Big = ${BIG}; let v: Vec<Big> = q(); <Vec<Big> as H>::hit(&v); }`,
+		],
+		[
+			"an alias in the body with a parameter",
+			`pub fn call() { type Big<X> = (X, ${BIG}); let v: Vec<Big<u8>> = q(); v.hit(); }`,
+		],
+		[
+			"an argument of a type in the body",
+			`pub fn call() { struct D<X>(X); let v: Vec<D<${BIG}>> = q(); v.hit(); }`,
+		],
+		[
+			"an unsafe fn that takes Self",
+			`impl W<${BIG}> { pub fn call(v: Vec<unsafe fn(Self)>) { v.hit(); } }`,
 		],
 	])("is not proved to have the only impl: %s", async (_name, items) => {
 		const source = `${W}pub trait H { fn hit(&self); }
@@ -237,6 +323,16 @@ ${items}`;
 				"partial",
 			]);
 		}
+	});
+
+	it.each([
+		["large", BIG, unproved("hit", "H.hit", "Vec.hit")],
+		["small", "(u8, u16)", proved("Vec.hit", "H.hit")],
+	])("in one of two aliases for a cfg: %s", async (_name, type, want) => {
+		const source = `pub trait H { fn hit(&self); }
+impl H for Vec<u8> { fn hit(&self) {} }
+pub fn call() { #[cfg(a)] type Q = ${type}; #[cfg(not(a))] type Q = u8; let v: Vec<Q> = q(); v.hit(); }`;
+		expect(await answersFor(source)).toEqual(want);
 	});
 
 	it("is not proved to have a method that another argument has", async () => {

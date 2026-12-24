@@ -167,7 +167,7 @@ function withBounds(
 		walk.graph,
 	);
 	// A bound that is not known may have any method.
-	if (added.k !== "bound") return UNKNOWN;
+	if (added.k !== "bound") return added;
 	return {
 		...self,
 		traits: [...self.traits, ...added.traits],
