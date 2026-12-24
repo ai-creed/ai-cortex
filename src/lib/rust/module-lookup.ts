@@ -440,8 +440,12 @@ function lookup(
 			}
 		}
 	}
-	// Hardly any macro defines a `Vec` without a word of it.
-	const isLikely = ns === "macro" || !PRELUDE[ns].has(name);
+	const isBrought =
+		!result.gated &&
+		result.found.length === ofModule &&
+		leavesRepo(result.found);
+	// Hardly any macro defines a `Vec`, or what an import from outside brings, without a word of it.
+	const isLikely = (ns === "macro" || !PRELUDE[ns].has(name)) && !isBrought;
 	// A macro may define the name, and then it wins over what a glob brings, and is there where `cfg` leaves out the rest.
 	if (
 		result.found.length > 0 &&

@@ -1374,6 +1374,56 @@ describe("an import from outside in a body", () => {
 	});
 });
 
+describe("an import from outside in a module", () => {
+	const called = async (items: string): Promise<string[]> => {
+		const a = await analyze({
+			"Cargo.toml": pkg("app", '[dependencies]\ndep = "1"\n'),
+			"src/lib.rs": `mod local { pub fn style() {} } mod other { pub fn f() {} } ${items} fn g() { style(); }`,
+		});
+		return targets(a, "src/lib.rs::g", "style");
+	};
+
+	it.each([
+		["a macro", "use dep::style; dep::m!(z);"],
+		["a macro in front of it", "dep::m!(z); use dep::style;"],
+		["a macro, under another name", "use dep::a::x as style; dep::m!(z);"],
+		["a macro and a glob", "use dep::a::*; use dep::style; dep::m!(z);"],
+		[
+			"a macro and a glob of the repo",
+			"use other::*; use dep::style; dep::m!(z);",
+		],
+		[
+			"a macro of the repo that hands on",
+			"macro_rules! own { ($($t:tt)*) => { dep::m!($($t)*); } } use dep::style; own!(z);",
+		],
+	])("stands in front of %s", async (_n, items) => {
+		expect(await called(items)).toEqual(["none"]);
+	});
+
+	it.each([
+		["a macro that is given the name", "use dep::style; dep::m!(style);"],
+		[
+			"a macro of the repo that has the name",
+			"macro_rules! own { () => { fn style() {} } } use dep::style; own!();",
+		],
+		[
+			"a macro where cfg leaves it out",
+			"#[cfg(x)] use dep::style; dep::m!(z);",
+		],
+		[
+			"a macro where cfg takes another one",
+			"#[cfg(x)] use dep::style; #[cfg(not(x))] use local::style; dep::m!(z);",
+		],
+		["a glob of the repo", "use dep::style; use local::*; dep::m!(z);"],
+		[
+			"a macro when only a glob brings it",
+			"mod m { pub use dep::style; } use m::*; dep::m!(z);",
+		],
+	])("does not stand in front of %s", async (_n, items) => {
+		expect(await called(items)).toEqual(["::style"]);
+	});
+});
+
 describe("a name with many imports", () => {
 	const many = (n: number, line: (i: number) => string): string =>
 		Array.from({ length: n }, (_, i) => `#[cfg(v${i})] ${line(i)}\n`).join("");
