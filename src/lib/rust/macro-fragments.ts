@@ -113,8 +113,9 @@ export class Fragments {
 	/** The place behind the fragment of the kind that starts at `i`. */
 	end(kind: string, i: number): number | null {
 		const opaque = this.tokens.opaque.get(i);
+		const isOfItem = kind === "item" && opaque?.kind === "vis";
 		// What stands behind an expression may go on with it.
-		if (opaque && !EXPRESSIONS.has(kind))
+		if (opaque && !EXPRESSIONS.has(kind) && !isOfItem)
 			return kind === "tt" || kind === opaque.kind ? opaque.end : null;
 		switch (kind) {
 			case "tt":
@@ -162,6 +163,8 @@ export class Fragments {
 
 	/** Behind a visibility, which may be empty. */
 	private visibility(i: number): number | null {
+		const opaque = this.tokens.opaque.get(i);
+		if (opaque?.kind === "vis") return opaque.end;
 		if (this.text(i) !== "pub") return i;
 		if (this.text(i + 1) !== "(") return i + 1;
 		const isLimit =

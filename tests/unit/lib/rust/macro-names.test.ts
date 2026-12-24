@@ -31,7 +31,11 @@ macro_rules! typed { ($n:ident, $t:ty) => { struct $n($t); } }
 macro_rules! any { ($($t:tt)*) => { $($t)* } }
 macro_rules! split { ($a:ident + $b:ident) => { fn $b() {} }; ($e:expr) => {} }
 macro_rules! first { ($n:ident $($t:tt)*) => { fn $n() {} } }
-macro_rules! last { ($n:ident) => { fn $n() {} }; ($h:ident, $($t:tt)+) => { last!($($t)+); } }`;
+macro_rules! last { ($n:ident) => { fn $n() {} }; ($h:ident, $($t:tt)+) => { last!($($t)+); } }
+macro_rules! shown { (fn $n:ident) => {}; ($v:vis fn $n:ident) => { $v fn $n() {} } }
+macro_rules! bare { (fn $n:ident) => { fn $n() {} }; ($($t:tt)*) => {} }
+macro_rules! tree { ($t:tt fn $n:ident) => { fn $n() {} }; ($($t:tt)*) => {} }
+macro_rules! each { ($($v:vis fn $n:ident)*) => { $($v fn $n() {})* }; ($($t:tt)*) => {} }`;
 
 /** `go()` behind `call` in a body, where `rules` are those of `mk!`. */
 const inBody = (
@@ -78,6 +82,8 @@ describe("a name in the arguments of a macro", () => {
 		a macro that calls itself | (@one $n:ident) => { fn $n() {} }; ($n:ident $($t:ident)*) => { mk!(@one $n); } | mk!(x go);
 		an impl for it | ($t:ident) => { impl Clone for $t { fn clone(&self) -> Self { $t } } } | mk!(go);
 		a parameter in an extern block | ($n:ident, $p:ident) => { extern "C" { fn $n($p: u8); } } | mk!(free, go);
+		what stands behind no visibility for another macro | ($v:vis $n:ident) => { bare!($v fn $n); } | mk!(go);
+		what stands behind a visibility for another macro | ($v:vis $n:ident) => { bare!($v fn $n); } | mk!(pub go);
 		a function in the body of an extern function | ($n:ident, $m:ident) => { extern "C" fn $n() { fn $m() {} } } | mk!(free, go);`);
 
 	it.each(VALUES)("is not defined as %s", async (_n, rules, call) => {
@@ -109,6 +115,12 @@ describe("a name in the arguments of a macro", () => {
 		an item that it is given | ($($i:item)*) => { $($i)* } | mk!(struct W; fn go() {});
 		a word that is put in front | ($k:ident $n:ident) => { $k $n() {} } | mk!(fn go);
 		a name that is put together | ($n:ident) => { fn [<$n>]() {} } | mk!(go);
+		what another macro takes behind no visibility | ($v:vis $n:ident) => { shown!($v fn $n); } | mk!(go);
+		what another macro takes behind a visibility | ($v:vis $n:ident) => { shown!($v fn $n); } | mk!(pub go);
+		what a third macro takes behind no visibility | (@ $($t:tt)*) => { shown!($($t)*); }; ($v:vis $n:ident) => { mk!(@ $v fn $n); } | mk!(go);
+		what another macro takes behind no visibility as a token | ($v:vis $n:ident) => { tree!($v fn $n); } | mk!(go);
+		what another macro takes from a list without visibilities | ($v:vis $n:ident) => { each!($v fn $n $v fn other); } | mk!(go);
+		what another macro does not take as a type | ($t:ty) => {}; (@ $v:vis $n:ident) => { mk!($v $n); }; ($v:vis $n:ident) => { fn $n() {} } | mk!(@ go);
 		a function of an extern block | ($n:ident) => { extern "C" { fn free(); fn $n(); } } | mk!(go);
 		a static of an extern block | ($n:ident) => { unsafe extern "C" { static $n: u8; } } | mk!(go);
 		a function of an extern block without a text | ($n:ident) => { extern { fn $n(); } } | mk!(go);
@@ -210,6 +222,8 @@ describe("an item macro beside a glob", () => {
 		a macro by its path | mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } pub(crate) use mk; } mac::mk!(other); crate::mac::mk!(x);
 		a macro of the file beside a glob of another crate | macro_rules! mk { ($n:ident) => { fn $n() {} } } mod n { use dep::*; mk!(other); }
 		a macro that is imported | mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } pub(crate) use mk; } use mac::mk; mk!(other);
+		an item without a visibility for a macro that drops it | macro_rules! omit { ($i:item) => {}; ($($t:tt)*) => { $($t)* } } macro_rules! mk { ($v:vis $n:ident) => { omit!($v fn $n() {}); } } mk!(go);
+		an item with a visibility for a macro that drops it | macro_rules! omit { ($i:item) => {}; ($($t:tt)*) => { $($t)* } } macro_rules! mk { ($v:vis $n:ident) => { omit!(#[inline] $v fn $n() {}); } } mk!(pub go);
 		a macro with an extern block | macro_rules! mk { ($n:ident) => { extern "C" { fn $n(); } } } mk!(other);
 		a macro in an extern block | macro_rules! mk { ($n:ident) => { fn $n(); } } extern "C" { mk!(other); }
 		a macro in the extern block of another module | macro_rules! mk { ($n:ident) => { fn $n(); } } mod n { extern "C" { mk!(go); } }`);

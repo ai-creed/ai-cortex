@@ -248,8 +248,8 @@ class Matcher {
 		if (!rule.isVariable(i)) return rule.text(i) !== "$" && this.isSame(i, at);
 		const kind = rule.text(i + 3);
 		// A visibility may be empty.
-		if (kind === "vis" && this.args.text(at) !== "pub")
-			return next({ ...expected, at: i + 4 });
+		const isGiven = this.args.opaque.has(at) || this.args.text(at) === "pub";
+		if (kind === "vis" && !isGiven) return next({ ...expected, at: i + 4 });
 		return this.fragments.starts(kind, at);
 	}
 
@@ -334,6 +334,8 @@ class Matcher {
 	}
 }
 
+const NOTHING: Token = { start: 0, end: 0, text: "" };
+
 /** Writes the body of a rule with what its metavariables stand for. */
 class Transcriber {
 	readonly list: Token[] = [];
@@ -352,7 +354,13 @@ class Transcriber {
 	private copy({ from, to, kind }: Exclude<Bound, Bound[]>): boolean {
 		if (!spend(this.budget, to - from)) return false;
 		const start = this.list.length;
-		if (!OPEN_KINDS.has(kind) && to > from)
+		if (to === from) {
+			// rustc hands an empty visibility on as something that only a `vis` and a `tt` take.
+			this.opaque.set(start, { end: start + 1, kind });
+			this.list.push(NOTHING);
+			return true;
+		}
+		if (!OPEN_KINDS.has(kind))
 			this.opaque.set(start, { end: start + to - from, kind });
 		for (let i = from; i < to; i++) {
 			const inner = this.args.opaque.get(i);
