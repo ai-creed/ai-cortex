@@ -6,7 +6,7 @@ import {
 	type FileDecls,
 	type ImplDecl,
 } from "../declarations.js";
-import { isIdentifier, lexRust } from "../lexer.js";
+import { isIdentifier, lexRust, type Token } from "../lexer.js";
 import {
 	aliasesGiven,
 	isRead,
@@ -69,10 +69,39 @@ type Renamed = {
 const textIn = (source: string, node: Node): string =>
 	source.slice(node.startIndex, node.endIndex);
 
-const namesIn = (text: string): string[] =>
-	lexRust(text)
-		.filter(isIdentifier)
-		.map((token) => token.text.replace(/^r#/u, ""));
+const objectOf = (trait: string): string => `dyn ${trait}`;
+const isObject = (name: string): boolean => name.startsWith("dyn ");
+
+const BEHIND_OBJECT = words(") ] } { , ; = =>");
+const POINTERS = words(
+	"Box Rc Arc Weak NonNull Cell RefCell UnsafeCell Mutex RwLock ManuallyDrop PhantomData",
+);
+
+/** Whether the type at `i` is only what a reference or a type of std points to, and so not the type of an `impl`. */
+function isPointedTo(tokens: readonly Token[], i: number): boolean {
+	const last = tokens[i - 1];
+	if (!last) return false;
+	const textAt = (at: number): string => tokens[at]?.text ?? "";
+	if (last.text === "<")
+		return POINTERS.has(textAt(textAt(i - 2) === "::" ? i - 3 : i - 2));
+	const isLifetime = last.end - last.start > last.text.length;
+	return isLifetime || ["&", "mut", "const"].includes(last.text);
+}
+
+/** The names in a text. A trait object that may be the type of an `impl` has two, as `D` and `dyn D`. */
+function namesIn(text: string): string[] {
+	const tokens = lexRust(text);
+	const nameOf = (token: Token): string => token.text.replace(/^r#/u, "");
+	const names = tokens.filter(isIdentifier).map(nameOf);
+	if (!text.includes("dyn")) return names;
+	let isInObject = false;
+	for (const [i, token] of tokens.entries())
+		if (token.text === "dyn") isInObject = !isPointedTo(tokens, i);
+		else if (BEHIND_OBJECT.has(token.text)) isInObject = false;
+		else if (isInObject && isIdentifier(token))
+			names.push(objectOf(nameOf(token)));
+	return names;
+}
 
 /** The names that a macro is given alone. */
 function aloneIn(text: string): ReadonlySet<string> {
@@ -137,8 +166,6 @@ function nameOf(type: Node, source: string): string | undefined {
 	const trait = segmentsIn(type.childForFieldName("trait"), source)?.at(-1);
 	return trait && objectOf(trait);
 }
-
-const objectOf = (trait: string): string => `dyn ${trait}`;
 
 /**
  * Adds what the macros in an `impl` may write to its type, or keeps it with the `impl` of a trait, whose items are those
@@ -397,12 +424,19 @@ function originalsIn(files: readonly FileDecls[]): Originals {
 			const inner = unwrapped(type);
 			const parameters = wordsIn(node.childForFieldName("type_parameters"));
 			const isMade = inner.type === "macro_invocation";
-			const name = isMade ? "" : nameOf(inner, source);
+			const isBounded = inner.type === "bounded_type";
+			const name = isMade || isBounded ? "" : nameOf(inner, source);
 			if (!alias || name === undefined) continue;
-			// The default of a parameter may be the type.
+			const all = wordsIn(inner);
+			// The default of a parameter may be the type. `dyn Send + D` is an object of `D`, but none of its traits.
 			if (parameters.includes(name))
 				items.push({ alias, name: "", words: parameters });
-			else items.push({ alias, name, words: wordsIn(inner) });
+			else
+				items.push({
+					alias,
+					name,
+					words: isBounded ? all.filter(isObject) : all,
+				});
 		}
 	}
 	const aliases = new Set([...found.keys(), ...items.map((it) => it.alias)]);
@@ -489,16 +523,44 @@ export function filledOutside(index: MethodIndex): ImplsOfTrait {
 	return found;
 }
 
-/** Whether a macro in an `impl` for the trait object of a trait may add a method of the name. */
+/** Whether a macro whose rules are read may add a method to what is called `name`, or has its `impl` under `key`. */
+function mayBeWritten(
+	index: MethodIndex,
+	name: string,
+	key: string,
+	method: string,
+): boolean {
+	const { given, fills, doubts, behind, reached, byMethod } = opennessOf(index);
+	const writes = writesMethod(index, method);
+	if (
+		[given.get(name), fills.get(key), fills.get(name)].some((calls) =>
+			calls?.some(writes),
+		)
+	)
+		return true;
+	if (!reached.has(name)) return false;
+	let open = byMethod.get(method);
+	if (!open) {
+		const writing = [...doubts].filter(([call]) => writes(call));
+		open = standFor(
+			writing.flatMap(([, names]) => names),
+			behind,
+		);
+		byMethod.set(method, open);
+	}
+	return open.has(name);
+}
+
+/** Whether a macro may add a method of the name to the trait object of a trait. */
 export function mayObjectGetMethod(
 	index: MethodIndex,
 	trait: Decl,
 	method: string,
 ): boolean {
-	const { names, fills } = opennessOf(index);
 	const name = objectOf(trait.name);
-	const filling = fills.get(name) ?? [];
-	return names.has(name) || filling.some(writesMethod(index, method));
+	return (
+		opennessOf(index).names.has(name) || mayBeWritten(index, name, name, method)
+	);
 }
 
 /** Whether a macro may add a method of the name to a type of the repo, and the source does not show it. */
@@ -507,29 +569,16 @@ export function mayGetMethod(
 	type: Decl,
 	method: string,
 ): boolean {
-	if (isOpenToAll(index, type)) return true;
-	const { given, fills, doubts, behind, reached, byMethod } = opennessOf(index);
-	const calls = given.get(type.name) ?? [];
-	const isReached = reached.has(type.name);
+	if (
+		isOpenToAll(index, type) ||
+		mayBeWritten(index, type.name, type.key, method)
+	)
+		return true;
+	const { given, reached } = opennessOf(index);
 	const { aliases } = index;
-	const writes = writesMethod(index, method);
-	const filling = [type.key, type.name].flatMap((of) => fills.get(of) ?? []);
-	if (calls.some(writes) || filling.some(writes)) return true;
-	if (isReached) {
-		let open = byMethod.get(method);
-		if (!open) {
-			const writing = [...doubts].filter(([call]) => writes(call));
-			open = standFor(
-				writing.flatMap(([, names]) => names),
-				behind,
-			);
-			byMethod.set(method, open);
-		}
-		if (open.has(type.name)) return true;
-	}
 	// The body of a trait that a macro writes, for an impl that leaves the method to it.
 	return (
-		(isReached || calls.length > 0) &&
+		(reached.has(type.name) || given.has(type.name)) &&
 		[...aliases.traits.keys()].some((trait) =>
 			isDeclaredByMacro(aliases, trait, method),
 		)

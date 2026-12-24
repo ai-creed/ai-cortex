@@ -381,6 +381,23 @@ macro_rules! items { ($($i:item)*) => { $($i)* } }`;
 		by one that writes it | impl dyn D { gen!(); } | ::go
 		by one of another crate | impl dyn D { dep::gen!(); } | ::go
 		by one in the impl of an alias | type Q = dyn D; impl Q { gen!(); } | ::go
+		by one in the impl of an alias with a parameter | type Id<X> = X; impl Id<dyn D> { gen!(); } | ::go
+		by one in the impl of it with a marker | impl dyn D + Send { gen!(); } | ::go
+		by one in the impl of it behind a marker | impl dyn Send + D { gen!(); } | ::go
+		by one that has the impl of it | macro_rules! mk { () => { impl dyn D { pub fn go(&self) {} } } } mk!(); | ::go
+		but not by one that has a box of it | macro_rules! mk { () => { fn go(_: Box<dyn D>, _: &dyn D) {} } } mk!(); | src/lib.rs::D.go
+		by one that is given it | imp!(dyn D); | ::go
+		by one that is given a path to it | imp!(dyn crate::D); | ::go
+		by one that is given it with a marker | imp!(dyn D + Send); | ::go
+		by one that is given it behind a marker | imp!(dyn Send + D); | ::go
+		by one that is given an alias of it | type Q = dyn D; imp!(Q); | ::go
+		by one that is given an alias of it with a marker | type Q = dyn D + Send; imp!(Q); | ::go
+		by one in the impl of an alias of it with a marker | type Q = dyn Send + D; impl Q { gen!(); } | ::go
+		by one that is given an alias with a parameter | type Id<X> = X; imp!(Id<dyn D>); | ::go
+		by one that is given an alias of a macro for it | al!(Q, dyn D); imp!(Q); | ::go
+		but not by one that is given another | imp!(dyn E); | src/lib.rs::D.go
+		but not by one that is given it and writes another | oth!(dyn D); | src/lib.rs::D.go
+		but not by one that is given it and writes no impl | size!(dyn D); | src/lib.rs::D.go
 		but not by one that writes another | impl dyn D { own!(); } | src/lib.rs::D.go
 		but not by one for another trait | impl dyn E { gen!(); } | src/lib.rs::D.go
 		but not by one for a type of the name | mod z { pub struct D; impl D { gen!(); } } | src/lib.rs::D.go`),
@@ -396,6 +413,38 @@ macro_rules! items { ($($i:item)*) => { $($i)* } }`;
 				),
 			).toEqual([row]);
 	});
+
+	it.each(
+		table(`
+		it is given | dep::imp!(dyn D); | ::go
+		it is given with a marker | dep::imp!(dyn D + Send); | ::go
+		it is given by an alias | type Q = dyn D; dep::imp!(Q); | ::go
+		it is given by an alias with a parameter | type Id<X: ?Sized> = X; dep::imp!(Id<dyn D>); | ::go
+		a box of it is given | dep::lazy! { static ref X: Box<dyn D> = make(); } | src/lib.rs::U.go
+		a list of boxes of it is given | dep::lazy! { static ref X: Vec<Arc<Mutex<dyn D>>> = Mutex::<dyn D>::all(); } | src/lib.rs::U.go
+		a reference to it is given | dep::lazy! { static ref X: &'static dyn D = make::<&mut dyn D>(); } | src/lib.rs::U.go
+		another is given | dep::imp!(dyn E); | src/lib.rs::U.go`),
+	)(
+		"may get a method from a macro of another crate that %s",
+		async (_n, items, row) => {
+			const traits =
+				"pub trait D { fn own(&self); } pub trait E {} pub trait U { fn go(&self) {} } impl U for dyn D {}";
+			const at = (name: string): Promise<string[]> =>
+				run(`${traits} ${items}`, `let x: &dyn D = make(); x.${name}();`, name);
+			expect(await at("go")).toEqual([row]);
+			// One more with the name of a method of the trait itself could not be called.
+			expect(await at("own")).toEqual(["src/lib.rs::D.own+trait"]);
+		},
+	);
+
+	it.each(["dyn D", "dyn D + Send", "dyn Send + D"])(
+		"is not the trait for a macro that is given an alias of the object %s",
+		async (object) => {
+			const items = `${RULES} pub trait D { fn go(&self); } pub struct K; impl D for K { fn go(&self) {} } type Q = ${object}; imp!(Q);`;
+			const call = "let x: Box<K> = make(); x.go();";
+			expect(await run(items, call, "go")).toEqual(["src/lib.rs::K.go"]);
+		},
+	);
 
 	it("may get another method of the trait by one", async () => {
 		const items = `${RULES} pub struct K; pub trait T { fn go(&self) {} fn other(&self) {} } impl T for K { own!(); }`;
