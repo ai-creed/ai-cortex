@@ -164,6 +164,30 @@ describe("a type that a macro of the repo is given", () => {
 		]);
 	});
 
+	// In a module of their own, so that only the alias can lead from them to `K`.
+	it.each(
+		table(`
+		a macro of another crate | dep::mk!(Q);
+		rules that hand it to one | macro_rules! mk { () => { dep::mk!(Q); } } mk!();
+		rules that run one they are given | use dep::one; macro_rules! mk { ($m:ident) => { $m!(Q); } } mk!(one);
+		rules that run one they are given as a path | macro_rules! mk { ($m:path) => { $m!(Q); } } mk!(dep::one);
+		rules that run one of a glob | use dep::*; macro_rules! mk { ($m:ident) => { $m!(Q); } } mk!(one);
+		rules that a second macro gives one | use dep::one; macro_rules! each { ($m:ident, $t:ty) => { $m!($t); } } macro_rules! mk { () => { each!(one, Q); } } mk!();`),
+	)("may get a method by an alias in %s", async (_n, items) => {
+		const goOf = (type: string): Promise<string[]> =>
+			callsOf(
+				{
+					"Cargo.toml": MANIFEST,
+					"src/lib.rs": `${K}\nmod m;\nfn t() { K.go(); }`,
+					"src/m.rs": `use crate::K; type Q = ${type}; ${items}`,
+				},
+				"src/lib.rs::t",
+				"go",
+			);
+		expect(await goOf("K")).toEqual(["::go"]);
+		expect(await goOf("u8")).toEqual(["src/lib.rs::K.go"]);
+	});
+
 	it("may get the methods of what it dereferences to", async () => {
 		const items = `pub struct K; pub struct J; impl J { pub fn go(&self) {} }
 macro_rules! mk { ($t:ty) => { impl std::ops::Deref for $t { type Target = J; fn deref(&self) -> &J { &J } } } }`;
