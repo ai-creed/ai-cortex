@@ -899,6 +899,17 @@ export function resolveFirst(
 		);
 	}
 	addDoubt(doubt, inModule);
+	// Behind an import from outside, all that globs from outside may bring is alike, and what a macro that does not hold
+	// the name may make does not count, as in `join`.
+	if (
+		found.length > 0 &&
+		leavesRepo(found) &&
+		doubt.outside.length > 0 &&
+		!doubt.macros?.has(name)
+	) {
+		doubt.macros = null;
+		doubt.outside = doubt.outside.slice(0, 1);
+	}
 	const mayBeCrate =
 		found.length === 0 &&
 		(first.length > 1 ||

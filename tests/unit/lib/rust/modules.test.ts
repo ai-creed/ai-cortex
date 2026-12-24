@@ -1314,6 +1314,66 @@ describe("imports that bring one name more than once", () => {
 	});
 });
 
+describe("an import from outside in a body", () => {
+	const LOCAL = "mod local { pub fn style() {} pub struct S; }";
+	const GLOBS = "use dep::a::*; use dep::b::*;";
+	const called = async (
+		items: string,
+		body = "use ::dep::style; style();",
+	): Promise<string[]> => {
+		const a = await analyze({
+			"Cargo.toml": pkg("app", '[dependencies]\ndep = "1"\n'),
+			"src/lib.rs": `${LOCAL} ${items} fn g() { ${body} }`,
+		});
+		return targets(a, "src/lib.rs::g", "style");
+	};
+
+	it.each([
+		["a glob", "use dep::a::*;"],
+		["two globs", GLOBS],
+		["a macro", "dep::m!(z);"],
+		["a glob and a macro", "use dep::a::*; dep::m!(z);"],
+		["two globs and a macro", `${GLOBS} dep::m!(z);`],
+		["a glob of std and a macro", "use std::mem::*; dep::m!(z);"],
+	])("stands in front of %s from outside", async (_n, items) => {
+		expect(await called(items)).toEqual(["none"]);
+		expect(await called(items, "use dep::style; style();")).toEqual(["none"]);
+		expect(await called("", `${items} { use ::dep::style; style(); }`)).toEqual(
+			["none"],
+		);
+	});
+
+	it.each([
+		["a glob and a macro in the same body", "use dep::a::*; dep::m!(z);"],
+		["two globs in the same body", GLOBS],
+	])("stands in front of %s", async (_n, items) => {
+		const body = `${items} use ::dep::style; style();`;
+		expect(await called("", body)).toEqual(["none"]);
+	});
+
+	// `dep::style` may be a module only, and then the call means what is further out.
+	it.each([
+		["a macro that is given the name", `${GLOBS} dep::m!(style);`],
+		["a function of the module", `${GLOBS} dep::m!(z); fn style() {}`],
+		["a use line of the module", `${GLOBS} dep::m!(z); use local::style;`],
+		["a glob of the repo", `${GLOBS} dep::m!(z); use local::*;`],
+	])("does not stand in front of %s", async (_n, items) => {
+		expect(await called(items)).toEqual(["::style"]);
+	});
+
+	it("is needed to stand in front of them", async () => {
+		const items = `${GLOBS} dep::m!(z);`;
+		expect(await called(items, "style();")).toEqual(["::style"]);
+	});
+
+	it("does not stand in front of them where cfg leaves it out", async () => {
+		const items = `${GLOBS} dep::m!(z);`;
+		const body =
+			"#[cfg(y)] use ::dep::style; #[cfg(not(y))] use local::style; style();";
+		expect(await called(items, body)).toEqual(["::style"]);
+	});
+});
+
 describe("a name with many imports", () => {
 	const many = (n: number, line: (i: number) => string): string =>
 		Array.from({ length: n }, (_, i) => `#[cfg(v${i})] ${line(i)}\n`).join("");

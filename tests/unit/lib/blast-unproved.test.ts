@@ -430,6 +430,10 @@ const ALIAS =
 	"pub struct K;\npub trait T { fn go(&self); }\nimpl T for K { fn go(&self) {} }\nmacro_rules! al { ($q:ident, $k:ident) => { type $q = $k; } }\nmacro_rules! gen { () => { pub fn go(&self) {} } }\nmacro_rules! own { () => { pub fn other(&self) {} } }\nmacro_rules! imp { ($q:ident) => { impl $q { pub fn go(&self) {} } } }\nmacro_rules! items { ($($i:item)*) => { $($i)* } }\npub fn run() { K.go(); }\n";
 const MAKES =
 	"macro_rules! mk { ($m:ident) => { macro_rules! $m { () => { fn helper() {} } } } }\npub fn helper() {}\n";
+const OUTSIDE = (items: string) => ({
+	"Cargo.toml": `${MANIFEST}[dependencies]\ndep = "1"\n`,
+	[LIB]: `pub mod local { pub fn style(_: u8) {} }\nuse dep::with::*;\n${items}\npub fn run() { use ::dep::style; style(1); }\n`,
+});
 const LOCK = {
 	"Cargo.toml": `${MANIFEST}[dependencies]\nanyhow = "1"\n`,
 	"Cargo.lock": '[[package]]\nname = "anyhow"\nversion = "1.0.105"\n',
@@ -516,6 +520,18 @@ it.each<[string, Record<string, string>, string, (number | string)[]]>([
 		{ [LIB]: `${MAKES}mk!(made);\npub fn run() { println!(); helper(); }\n` },
 		"helper",
 		PROVED,
+	],
+	[
+		"a function with the name of an import from outside",
+		OUTSIDE("dep::none!(z);"),
+		"local.style",
+		[0, 0, "full"],
+	],
+	[
+		"a function with a name that a macro may define",
+		OUTSIDE("dep::none!(style);"),
+		"local.style",
+		UNPROVED,
 	],
 ])("counts the callers of %s", async (_, files, target, want) => {
 	const { blast, inMemory } = await indexed(files);
