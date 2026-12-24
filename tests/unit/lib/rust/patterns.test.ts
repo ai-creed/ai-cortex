@@ -167,3 +167,100 @@ pub enum E<const N: usize> { V, W(u8), X { a: u8 } }
 		expect(await callsIn(source, "n")).toEqual(["src/lib.rs::n"]);
 	});
 });
+
+// The grammar knows no type arguments in front of the braces of a pattern.
+describe("a struct pattern with type arguments", () => {
+	const TYPES = `
+pub const fn go() -> usize { 1 }
+pub fn w<T>() -> T { loop {} }
+pub struct A; impl A { pub fn hit(&self) {} }
+pub struct B; impl B { pub fn hit(&self) {} }
+pub struct K<T = A> { a: T, b: u8 }
+pub struct N<const L: usize> { c: u8 }
+pub struct P<T>(T);
+pub mod m { pub struct M<T> { pub a: T } }
+`;
+	const body = (text: string): string =>
+		`${TYPES} fn t(k: K<B>, n: N<1>, p: P<K<B>>, q: m::M<u8>) { ${text} }`;
+
+	it.each([
+		["let", "let K::<B> { a, b } = k; go();"],
+		["let with the rest", "let K::<B> { .. } = k; go();"],
+		["let without a name", "let K::<B> { a: _, b: _ } = k; go();"],
+		["let with a path", "let m::M::<u8> { a } = q; go();"],
+		["let with a number", "let N::<1> { c } = n; go();"],
+		["let else", "let K::<B> { a, b } = k else { return }; go();"],
+		["let in several lines", "let K::<\n\tB,\n>\n{ a, .. } = k;\ngo();"],
+		["let with a comment", "let K::<B> /* { */ { a, .. } = k; go();"],
+		["a call in front of let", "go(); let K::<B> { a, b } = k;"],
+		["the block of if let", "if let K::<B> { a, b } = k { go(); }"],
+		["behind if let", "if let K::<B> { a, b } = k {} go();"],
+		["a chain", "if true && let K::<B> { a, b } = k { go(); }"],
+		["while let", "while let K::<B> { a, b } = k { go(); }"],
+		["for", "for K::<B> { a, b } in [k] { go(); }"],
+		["an arm", "match k { K::<B> { a, b } => go() };"],
+		["the block of an arm", "match k { K::<B> { a, b } => { go(); } }"],
+		["a guard", "match k { K::<B> { .. } if go() == 1 => {} _ => {} }"],
+		["behind a match", "match k { K::<B> { a, b } => {} } go();"],
+		["an or", "match k { K::<B> { b: 1, .. } | K::<B> { .. } => { go(); } }"],
+		["a tuple", "let (K::<B> { a, b }, _) = (k, 1); go();"],
+		["a tuple struct", "let P(K::<B> { a, b }) = p; go();"],
+		["a reference", "let &K::<B> { ref a, .. } = &k; go();"],
+		["a name for the whole", "let x @ K::<B> { .. } = k; go();"],
+		["a parameter of a closure", "let f = |K::<B> { a, b }: K<B>| go();"],
+		["one in another", "let P::<K<B>>(K::<B> { a, b }) = p; go();"],
+		[
+			"arguments in arguments",
+			"let K::<K<u8>> { a: K::<u8> { a, .. }, .. } = w(); go();",
+		],
+		[
+			"a written type with the separator",
+			"let x: K::<B> = k; let K::<B> { a, b } = x; go();",
+		],
+		["an expression", "let x = K::<u8> { a: 1, b: go() as u8 };"],
+	])("leaves the code around it readable: %s", async (_n, text) => {
+		expect(await callsIn(body(text), "go")).toEqual(["src/lib.rs::go"]);
+	});
+
+	it("leaves the code around it readable in a parameter", async () => {
+		const source = `${TYPES} fn t(K::<B> { a, b }: K<B>) { go(); a.hit(); }`;
+		expect(await callsIn(source, "go")).toEqual(["src/lib.rs::go"]);
+		expect(await callsIn(source, "hit")).toEqual(["src/lib.rs::B.hit"]);
+	});
+
+	it.each([
+		["let", "let N::<{ go() }> { c } = n; go();"],
+		["if let", "if let N::<{ go() }> { c } = n { go(); }"],
+		["an arm", "match n { N::<{ go() }> { c } => go() };"],
+		["a tuple", "let (N::<{ go() }> { c }, _) = (n, 1); go();"],
+	])("keeps a call in its arguments unproved: %s", async (_n, text) => {
+		expect(await callsIn(body(text), "go")).toEqual(["::go", "src/lib.rs::go"]);
+	});
+
+	it.each([
+		[
+			"beside it",
+			"let x = N::<{ go() }> { c: 1 }; let N::<1> { c } = n; go();",
+		],
+		[
+			"in its arm",
+			"match n { N::<1> { c } => N::<{ go() }> { c: go() as u8 } };",
+		],
+	])("keeps a call in the arguments of an expression %s", async (_n, text) => {
+		expect(await callsIn(body(text), "go")).toEqual([
+			"src/lib.rs::go",
+			"src/lib.rs::go",
+		]);
+	});
+
+	it.each([
+		["let K::<B> { a, .. } = k; a.hit();", ["src/lib.rs::B.hit"]],
+		["let a = A; let K::<B> { a, .. } = w(); a.hit();", ["::hit"]],
+		[
+			"let a = A; { let K::<B> { a, .. } = k; } a.hit();",
+			["src/lib.rs::A.hit"],
+		],
+	])("binds its names: %s", async (text, want) => {
+		expect(await callsIn(body(text), "hit")).toEqual(want);
+	});
+});

@@ -1,5 +1,6 @@
 import type { Node, Parser, Tree } from "web-tree-sitter";
 import {
+	afterGenerics,
 	blockCommentEnd,
 	isIdentifier,
 	KEYWORDS,
@@ -512,6 +513,83 @@ function parseSeparators(
 	return { tree: parser.parse(best.text), text: best.text };
 }
 
+/** Type arguments from their `::` to behind their `>`, and the brackets `<` and `{`, which follow in a struct. */
+type StructArguments = Record<"from" | "open" | "to" | "brace", number>;
+
+function structArguments(text: string): StructArguments[] {
+	const tokens = lexRust(text);
+	const pairs = matchingBrackets(tokens);
+	return tokens.flatMap(({ text, start: from }, i) => {
+		const open = tokens[i + 1];
+		if (text !== "::" || open?.text !== "<") return [];
+		const end = afterGenerics(tokens, i + 1, pairs);
+		if (tokens[end]?.text !== "{") return [];
+		const to = tokens[end - 1].end;
+		return [{ from, open: open.start, to, brace: tokens[end].start }];
+	});
+}
+
+/**
+ * Tells of each of these arguments in turn whether the grammar could not read them. A `let` ends behind them for it,
+ * without a `;`, and in any other pattern they are part of an error.
+ */
+function refusedIn({ rootNode }: Tree): (args: StructArguments) => boolean {
+	const errors = rootNode.descendantsOfType("ERROR");
+	const lets = rootNode.descendantsOfType("let_declaration");
+	const letEnds = new Set(lets.map((node) => node?.endIndex));
+	let next = 0;
+	let end = 0;
+	return ({ open, to }) => {
+		for (; next < errors.length && errors[next]!.startIndex <= open; next++)
+			end = Math.max(end, errors[next]!.endIndex);
+		return open < end || letEnds.has(to);
+	};
+}
+
+/** Where the braces of all struct patterns open. */
+const patternBraces = (tree: Tree | null): ReadonlySet<number | undefined> =>
+	new Set(
+		tree?.rootNode
+			.descendantsOfType("struct_pattern")
+			.map((node) => node?.children.find((c) => c?.type === "{")?.startIndex),
+	);
+
+/**
+ * Parses masked text. The grammar knows no type arguments in a struct pattern, so those that it could not read are
+ * blanked with their `::` where it then reads such a pattern.
+ */
+function parsePatterns(
+	parser: Parser,
+	masked: string,
+): ReturnType<typeof parseSeparators> {
+	let read = parseSeparators(parser, masked);
+	if (!read.tree?.rootNode.hasError) return read;
+	let text = masked;
+	let left = structArguments(masked);
+	const parseWithout = (hidden: readonly StructArguments[]): string => {
+		read.tree?.delete();
+		const out = text.split("");
+		for (const { from, to } of hidden)
+			for (let i = from; i < to; i++)
+				if (out[i] !== "\n" && out[i] !== "\r") out[i] = " ";
+		const next = out.join("");
+		read = parseSeparators(parser, next);
+		return next;
+	};
+	// Each pass can free the pattern in which the next one stands.
+	for (let pass = 0; pass < MAX_PASSES; pass++) {
+		if (!read.tree?.rootNode.hasError) break;
+		const refused = new Set(left.filter(refusedIn(read.tree)));
+		if (refused.size === 0) break;
+		left = left.filter((args) => !refused.has(args));
+		const next = parseWithout([...refused]);
+		const braces = patternBraces(read.tree);
+		const inPattern = [...refused].filter(({ brace }) => braces.has(brace));
+		text = inPattern.length < refused.size ? parseWithout(inPattern) : next;
+	}
+	return read;
+}
+
 /**
  * How many blocks and lists of type arguments may stand in each other. What stands in one costs time for each one around
  * it. Code written by hand stays below 20, and generated types reach 64.
@@ -564,7 +642,7 @@ export function parseRust(
 	masked: string,
 	starts: ReadonlySet<number> = new Set(),
 ): Tree | null {
-	const { tree, text } = parseSeparators(
+	const { tree, text } = parsePatterns(
 		parser,
 		openTypes(parser, masked, starts),
 	);

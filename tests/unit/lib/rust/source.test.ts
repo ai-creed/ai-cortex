@@ -740,3 +740,18 @@ it("does not take quadratic time over many separators", () => {
 	expect(parseRust(parser, source)!.rootNode.hasError).toBe(false);
 	expect(spent()).toBeLessThan(4000);
 });
+
+it("does not take quadratic time over many struct patterns", () => {
+	const source = `fn p() { ${"let K::<u8> { a, .. } = k;\n".repeat(5_000)}}`;
+	const spent = cpuTimer();
+	expect(parseRust(parser, source)!.rootNode.hasError).toBe(false);
+	expect(spent()).toBeLessThan(3000);
+});
+
+it("blanks no type arguments that are in no pattern", () => {
+	const source =
+		"fn f() { let K::<u8> { a } = k; let x = K::<u16> { a }; } fn g() { x::<u32> { } }";
+	const text = parseRust(parser, source)!.rootNode;
+	const args = text.descendantsOfType("type_arguments").map((n) => n!.text);
+	expect(args).toEqual(["<u16>", "<u32>"]);
+});

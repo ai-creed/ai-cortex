@@ -542,34 +542,73 @@ it.each<[string, Record<string, string>, string, (number | string)[]]>([
 		expect([totalAffected, unprovedCallers!.total, confidence]).toEqual(want);
 });
 
-// The grammar knows no type arguments in front of the braces of a pattern, so the source around does not parse.
-it.each([
-	["let", "k: K<1>", "let K::<{ go() }> { a } = k;", 1],
-	["match", "k: K<1>", "match k { K::<{ go() }> { a } => {} }", 1],
-	["a parameter", "K::<{ go() }> { a }: K<1>", "", 1],
+// The grammar knows no type arguments in front of the braces of a pattern, so what stands in them is not read.
+const GO = `${LIB}::go`;
+it.each<[string, string, string, string[], (number | string)[]]>([
+	["let", "k: K<1>", "let K::<{ go() }> { a } = k;", ["::go"], UNPROVED],
+	[
+		"match",
+		"k: K<1>",
+		"match k { K::<{ go() }> { a } => {} }",
+		["::go"],
+		UNPROVED,
+	],
+	["a parameter", "K::<{ go() }> { a }: K<1>", "", ["::go"], UNPROVED],
 	[
 		"let, in front of another call",
 		"k: K<1>",
 		"let K::<{ go() }> { a } = k; go();",
-		2,
+		["::go", GO],
+		[1, 1, "partial"],
+	],
+	[
+		"let without a call",
+		"k: K<1>",
+		"let K::<1> { a } = k; go();",
+		[GO],
+		PROVED,
+	],
+	[
+		"one in the fields of another",
+		"k: P<P<u8>>",
+		"let P::<P<u8>> { a: P::<u8> { a } } = k; go();",
+		[GO],
+		PROVED,
+	],
+	[
+		"let with the function as a value",
+		"k: K<1>",
+		"let K::<{ apply(go) }> { a } = k;",
+		["::apply"],
+		UNPROVED,
+	],
+	[
+		"match with the function as a value",
+		"k: K<1>",
+		"match k { K::<{ apply(go) }> { a } => {} }",
+		["::apply"],
+		UNPROVED,
+	],
+	[
+		"a type of the same name",
+		"k: P<m::go>",
+		"let P::<m::go> { a } = k;",
+		[],
+		[0, 0, "full"],
 	],
 ])(
-	"leaves a call in the type arguments of a struct pattern open: %s",
-	async (_, parameter, body, sites) => {
+	"leaves only a call in the type arguments of a struct pattern open: %s",
+	async (_, parameter, body, to, want) => {
 		const { cache, blast, inMemory } = await indexed({
-			[LIB]: `pub const fn go() -> usize { 1 }\npub struct K<const N: usize> { a: u8 }\npub fn f(${parameter}) { ${body} }\n`,
+			[LIB]: `pub const fn go() -> usize { 1 }\npub const fn apply(_: fn() -> usize) -> usize { 1 }\npub mod m { pub struct go { pub b: u8 } }\npub struct K<const N: usize> { a: u8 }\npub struct P<T> { a: T }\npub fn f(${parameter}) { ${body} }\n`,
 		});
 		const rows = cache.calls.filter((c) => c.from === `${LIB}::f`);
-		expect(rows.map((c) => c.to)).toEqual(Array(sites).fill("::go"));
+		expect(rows.map((c) => c.to).sort()).toEqual([...to].sort());
 		for (const { totalAffected, unprovedCallers, confidence } of [
 			blast("go"),
 			inMemory("go"),
 		])
-			expect([totalAffected, unprovedCallers!.total, confidence]).toEqual([
-				0,
-				sites,
-				"partial",
-			]);
+			expect([totalAffected, unprovedCallers!.total, confidence]).toEqual(want);
 	},
 );
 

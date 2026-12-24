@@ -194,6 +194,33 @@ function firstFrom(tokens: Token[], offset: number): number {
 	return low;
 }
 
+/**
+ * The const arguments of struct patterns as the indices of their tokens. The tree has none of them: `parseRust` blanks
+ * the type arguments there.
+ */
+function blankedArguments(
+	file: FileDecls,
+	tokens: Token[],
+	pairs: Map<number, number>,
+): Span[] {
+	const patterns = file.tree.rootNode.descendantsOfType("struct_pattern");
+	return patterns.flatMap((node) => {
+		const type = node?.childForFieldName("type");
+		if (!type) return [];
+		const start = firstFrom(tokens, type.endIndex);
+		if (tokens[start]?.text !== "::") return [];
+		const end = afterGenerics(tokens, start + 1, pairs);
+		const found: Span[] = [];
+		for (let from = start; from < end; from++) {
+			if (tokens[from].text !== "{") continue;
+			const to = pairs.get(from) ?? end;
+			found.push({ from, to });
+			from = to;
+		}
+		return found;
+	});
+}
+
 export type SweptFile = {
 	tokens: Token[];
 	strings: Token[];
@@ -300,6 +327,8 @@ export function sweepValues(
 				wanted.add(i),
 			);
 	for (const { from, to } of attributes) want(from, to);
+	for (const { from, to } of blankedArguments(file, tokens, pairs))
+		want(from, to);
 
 	for (const at of wanted) {
 		const token = tokens[at];
