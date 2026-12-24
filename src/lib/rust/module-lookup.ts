@@ -396,7 +396,7 @@ function lookup(
 		veiled ||= mayBeType;
 		result.veiled ||= mayBeType;
 		if (at === module) ofModule = result.found.length;
-		const isHere = mayGenerate(at, name);
+		const isHere = mayGenerate(at, name, ns);
 		if (isHere || at.unread)
 			result.macros = new Set([...(result.macros ?? []), ...(at.unread ?? [])]);
 		if (at.generated?.names.has(name)) result.macros!.add(name);
@@ -638,7 +638,7 @@ function* ranksOf(
 		if (!imp.use.glob && !isTaken && mayBringMore(imp, ns))
 			add([UNKNOWN], imp.conditions);
 	// Where nothing that is written there has the name for certain, a macro may have defined it.
-	rank.unresolved ||= mayGenerate(block, name);
+	rank.unresolved ||= mayGenerate(block, name, ns);
 	yield rank;
 
 	rank = start();

@@ -31,6 +31,7 @@ export type BodyItem = Record<"type" | "value", ListEntry[]>;
 /** What the macros that are statements of a block, or items of a module, may define there. */
 export type Generated = {
 	names: ReadonlySet<string>;
+	alone?: ReadonlySet<string>; // of a block: what a macro of another crate is given alone, for types and modules only
 	any: boolean; // any name
 	imports: boolean; // through a `use` line, which may bring a trait
 };
@@ -43,6 +44,9 @@ export type BodyBlock = {
 	generated: Generated | null;
 };
 
+// A struct may be a value too. A name of capitals only is one of a constant.
+const STRUCT_NAME = /^\p{Lu}(?:.*\p{Ll}|$)/u;
+
 /**
  * Whether a macro may define `name` in a block. An item that is written there cannot have the name as well, since rustc
  * takes no two of one name.
@@ -50,8 +54,13 @@ export type BodyBlock = {
 export const mayGenerate = (
 	{ generated }: Pick<BodyBlock, "generated">,
 	name: string,
+	ns: Namespace,
 ): boolean =>
-	generated !== null && (generated.any || generated.names.has(name));
+	generated !== null &&
+	(generated.any ||
+		generated.names.has(name) ||
+		(generated.alone?.has(name) === true &&
+			(ns === "type" || STRUCT_NAME.test(name))));
 
 export type Scope = {
 	file: string;

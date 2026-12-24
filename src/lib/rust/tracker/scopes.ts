@@ -259,7 +259,7 @@ export function lookupName(
 			if (entries.some((entry) => !entry.gated)) return item;
 			gated = item;
 		}
-		if (mayGenerate(at.block, name)) return DOUBT;
+		if (mayGenerate(at.block, name, ns)) return DOUBT;
 		if (at.block.uses.length === 0) continue;
 		const scope = scopeOf(walk, at, context);
 		const here = innermostBrings(walk.graph, scope, name, ns);

@@ -56,7 +56,8 @@ function hide(by: Map<string, Verdict>, name: string, verdict: Verdict): void {
 
 function hideMade(by: Map<string, Verdict>, made: Generated | null): void {
 	if (made?.any) hide(by, ANY_NAME, "maybe");
-	for (const name of made?.names ?? []) hide(by, name, "maybe");
+	for (const name of [...(made?.names ?? []), ...(made?.alone ?? [])])
+		hide(by, name, "maybe");
 }
 
 // More ways to one module than this leave open what it brings.

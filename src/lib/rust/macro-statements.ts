@@ -29,6 +29,7 @@ export type Outcome = {
 	splits: boolean; // it, or a macro that it calls, may take a path in its arguments apart
 	unread: boolean; // it may call a macro whose rules are not read
 	mentioned: Set<string>; // the names that such a macro is given
+	alone: Set<string>; // those of them that stand alone
 	mentions: boolean; // and it may be given those of the arguments
 };
 
@@ -43,27 +44,46 @@ export const newOutcome = (): Outcome => ({
 	splits: false,
 	unread: false,
 	mentioned: new Set(),
+	alone: new Set(),
 	mentions: false,
 });
 
-/** The names in the arguments of a macro. `inPaths`: those that stand in a path, such as `a` and `b` in `a::b`. */
+/**
+ * The names in the arguments of a macro. `inPaths`: those that stand in a path, such as `a` and `b` in `a::b`. `alone`:
+ * those of both that `isAlone` holds for.
+ */
 export type Words = Readonly<{
 	names: ReadonlySet<string>;
 	inPaths: ReadonlySet<string>;
+	alone: ReadonlySet<string>;
 }>;
 
-export const NO_WORDS: Words = { names: new Set(), inPaths: new Set() };
+export const NO_WORDS: Words = {
+	names: new Set(),
+	inPaths: new Set(),
+	alone: new Set(),
+};
+
+const BEFORE_ARGUMENT = words("( [ { } , ; =>");
+const BEHIND_ARGUMENT = words(") ] } , ; => {");
+
+/** Whether the path that ends with the name at `i` stands alone between two separators: `a::K` in `(a::K, u8)`, but not `K` in `(x: K)`. */
+export const isAlone = (tokens: Tokens, i: number): boolean =>
+	BEHIND_ARGUMENT.has(tokens.text(i + 1)) &&
+	BEFORE_ARGUMENT.has(tokens.text(pathTo(tokens, i).start - 1));
 
 export function wordsAt(tokens: Tokens, from: number, to: number): Words {
 	const names = new Set<string>();
 	const inPaths = new Set<string>();
+	const alone = new Set<string>();
 	for (let i = from; i < to; i++) {
 		const name = tokens.name(i);
 		if (name === undefined) continue;
 		const isInPath = tokens.text(i - 1) === "::" || tokens.text(i + 1) === "::";
 		(isInPath ? inPaths : names).add(name);
+		if (isAlone(tokens, i)) alone.add(name);
 	}
-	return { names, inPaths };
+	return { names, inPaths, alone };
 }
 
 const addAll = (to: Set<string>, from: Iterable<string>): void => {
@@ -77,10 +97,14 @@ function addNames(into: Outcome, { names, inPaths }: Words): void {
 }
 
 /** Counts the words that a macro of another crate is given. */
-export function addUnread(into: Outcome, { names, inPaths }: Words): void {
+export function addUnread(
+	into: Outcome,
+	{ names, inPaths, alone }: Words,
+): void {
 	into.unread = true;
 	addAll(into.mentioned, names);
 	addAll(into.mentioned, inPaths);
+	addAll(into.alone, alone);
 }
 
 /** The call of a macro of the repo. `words`: those in its arguments, or in those of a call around it. */
@@ -93,8 +117,8 @@ export type Call = {
 	to: number;
 };
 
-export const sizeOf = ({ names, inPaths, mentioned }: Outcome): number =>
-	names.size + inPaths.size + mentioned.size;
+export const sizeOf = ({ names, inPaths, mentioned, alone }: Outcome): number =>
+	names.size + inPaths.size + mentioned.size + alone.size;
 
 /** Adds what a call of the macro that does `from` does. Tells whether that changed `into`. */
 export function addCall(
@@ -110,6 +134,7 @@ export function addCall(
 	into.unread ||= from.unread;
 	addNames(into, from);
 	addAll(into.mentioned, from.mentioned);
+	addAll(into.alone, from.alone);
 	if (from.given) addNames(into, call.words);
 	if (from.mentions) addUnread(into, call.words);
 	if (!call.isForeign && (call.holdsNames || from.effect === "every"))

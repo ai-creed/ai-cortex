@@ -218,6 +218,56 @@ describe("a macro of another crate", () => {
 		expect(await probe("", body, "go")).toEqual([at("util.go")]);
 		expect((await probe("", body, "helper")).at(-1)).toBe(at("helper"));
 	});
+
+	const HANDS_ON = `${DEFINES}
+macro_rules! hand { ($n:ident) => { dep::m!($n); } }
+macro_rules! own { () => { dep::m!(A); } }`;
+
+	it.each([
+		["a type", "dep::m!(A); A::new();", "new"],
+		["a type above the call", "A::new(); dep::m!(A);", "new"],
+		["a type in an inner block", "dep::m!(A); { A::new(); }", "new"],
+		["a type of a list", "dep::m!(X, [A], Y); A::new();", "new"],
+		["a type in braces", "A::new(); dep::m! { A }", "new"],
+		["a type that it may import", "dep::m!(crate::more::A); A::new();", "new"],
+		["a type that a macro hands on", "hand!(A); A::new();", "new"],
+		["a type that a macro names", "own!(); A::new();", "new"],
+		["a type in code", "tokens! { dep::m!(A); } A::new();", "new"],
+		["a module", "dep::m!(util); util::go();", "go"],
+		["a type that is a value too", "dep::m!(A); A.hit();", "hit"],
+	])("may define %s that it is given alone", async (_n, body, name) => {
+		expect(await probe(HANDS_ON, body, name)).toEqual([`::${name}`]);
+	});
+
+	it.each([
+		["a part of a path", "dep::m!(A::K, util::go); A::new();", "A.new"],
+		["a type of a variable", "dep::m!(a: A); A::new();", "A.new"],
+		["an argument of a type", "dep::m!(Vec<A>); A::new();", "A.new"],
+		["an import", "use crate::A; dep::m!(A); A::new();", "A.new"],
+		["an expression", "let _x = dep::m!(A); A::new();", "A.new"],
+		["the value of the block", "A::new(); dep::m!(A)", "A.new"],
+		["another block", "{ dep::m!(A); } A::new();", "A.new"],
+		["a macro of std", 'println!("{:?}", A); A::new();', "A.new"],
+	])("does not hide a type with %s", async (_n, body, want) => {
+		expect(await probe(HANDS_ON, body, "new")).toEqual([at(want)]);
+	});
+
+	it.each([
+		["a variable above the call", "", "let a = A; { a.hit(); dep::m!(a); }"],
+		["a constant", "const MAX_A: A = A;", "dep::m!(MAX_A); MAX_A.hit();"],
+	])("does not hide %s", async (_n, items, body) => {
+		expect(await probe(items, body, "hit")).toEqual([at("A.hit")]);
+	});
+
+	it("may define what hides a trait that a glob brings", async () => {
+		const items = `pub mod w { pub trait W { fn run(&self); } impl W for crate::P { fn run(&self) {} } }
+pub struct P; pub struct Q; impl Q { pub fn run(&self) {} }
+impl std::ops::Deref for P { type Target = Q; fn deref(&self) -> &Q { &Q } }`;
+		const run = (macro: string): Promise<string[]> =>
+			probe(items, `use w::*; ${macro} P.run();`, "run");
+		expect(await run("dep::m!(W);")).toEqual(["::run"]);
+		expect(await run("dep::m!(w);")).toEqual([at("w.P.run")]);
+	});
 });
 
 describe("an item that a macro defines in a module", () => {

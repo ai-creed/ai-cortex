@@ -269,8 +269,8 @@ class HandedOn {
 }
 
 function withoutNames(from: Outcome): Outcome {
-	const { names, inPaths, mentioned } = newOutcome();
-	return { ...from, names, inPaths, mentioned };
+	const { names, inPaths, mentioned, alone } = newOutcome();
+	return { ...from, names, inPaths, mentioned, alone };
 }
 
 /** Adds to each macro what those do that it calls, until nothing changes. */
@@ -805,6 +805,12 @@ function listAround(node: Node): Node | null {
 
 const LISTS = words("block source_file declaration_list");
 
+/** Whether a macro call is the value of a block, in which rustc takes no items: `m!(..)` at the end, without a `;`. */
+const isValueOf = (list: Node, call: Node): boolean =>
+	list.type === "block" &&
+	call.parent?.type === "block" &&
+	heldBy(call)?.child(0)?.type !== "{";
+
 /** The inline modules of a file down to the one with the items of `list`; null for the list of something else. */
 function modPathOf(list: Node, source: string): string[] | null {
 	const path: string[] = [];
@@ -832,7 +838,7 @@ export function readGenerated(graph: ModuleGraph): void {
 			"macro_invocation",
 		)) {
 			const list = node && listAround(node);
-			if (!list) continue;
+			if (!list || isValueOf(list, node)) continue;
 			let defined = here.get(list.id);
 			if (!defined) {
 				defined = { outcome: newOutcome(), all: new Set() };
@@ -849,8 +855,8 @@ export function readGenerated(graph: ModuleGraph): void {
 		if (outcome.splits)
 			for (const name of outcome.inPaths) outcome.names.add(name);
 		if (node.type === "block") {
-			const { names, any, imports } = outcome;
-			if (names.size > 0 || any || imports)
+			const { names, alone, any, imports } = outcome;
+			if (names.size > 0 || alone.size > 0 || any || imports)
 				generated.get(file)!.set(node.startIndex, outcome);
 			continue;
 		}

@@ -10,7 +10,7 @@ import {
 	renamingMacros,
 	writesImpl,
 } from "../macro-calls.js";
-import { pathTo } from "../macro-statements.js";
+import { wordsAt } from "../macro-statements.js";
 import { Tokens } from "../macro-tokens.js";
 import { addTo, type ModuleGraph, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
@@ -57,20 +57,10 @@ const namesIn = (text: string): string[] =>
 		.filter(isIdentifier)
 		.map((token) => token.text.replace(/^r#/u, ""));
 
-const BEFORE_ARGUMENT = words("( [ { } , ; =>");
-const BEHIND_ARGUMENT = words(") ] } , ; => {");
-
-/** The last names of the paths that stand alone between two separators: `K` in `(a::K, u8)`, but not in `(x: K)`. */
-function argumentsIn(text: string): string[] {
+/** The names that a macro is given alone. */
+function aloneIn(text: string): ReadonlySet<string> {
 	const tokens = Tokens.of(text);
-	return tokens.list.flatMap((_, i) => {
-		const name = tokens.name(i);
-		return name !== undefined &&
-			BEHIND_ARGUMENT.has(tokens.text(i + 1)) &&
-			BEFORE_ARGUMENT.has(tokens.text(pathTo(tokens, i).start - 1))
-			? [name]
-			: [];
-	});
+	return wordsAt(tokens, 0, tokens.list.length).alone;
 }
 
 const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>
@@ -169,8 +159,7 @@ function addGiven(
 		if (!given) continue;
 		if (macros) addShown({ macros, words });
 		// Most macros in a body are given values or code, which name types for other reasons.
-		else if (isPlain)
-			addNames(new Set(argumentsIn(textIn(file.source, given))));
+		else if (isPlain) addNames(aloneIn(textIn(file.source, given)));
 		else addNames(wordsIn(node));
 	}
 }
