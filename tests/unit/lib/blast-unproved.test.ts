@@ -421,6 +421,37 @@ it("shows the first line of a struct literal that has one of its name inside", a
 	]);
 });
 
+// The grammar knows no type arguments in front of the braces of a pattern, so the source around does not parse.
+it.each([
+	["let", "k: K<1>", "let K::<{ go() }> { a } = k;", 1],
+	["match", "k: K<1>", "match k { K::<{ go() }> { a } => {} }", 1],
+	["a parameter", "K::<{ go() }> { a }: K<1>", "", 1],
+	[
+		"let, in front of another call",
+		"k: K<1>",
+		"let K::<{ go() }> { a } = k; go();",
+		2,
+	],
+])(
+	"leaves a call in the type arguments of a struct pattern open: %s",
+	async (_, parameter, body, sites) => {
+		const { cache, blast, inMemory } = await indexed({
+			[LIB]: `pub const fn go() -> usize { 1 }\npub struct K<const N: usize> { a: u8 }\npub fn f(${parameter}) { ${body} }\n`,
+		});
+		const rows = cache.calls.filter((c) => c.from === `${LIB}::f`);
+		expect(rows.map((c) => c.to)).toEqual(Array(sites).fill("::go"));
+		for (const { totalAffected, unprovedCallers, confidence } of [
+			blast("go"),
+			inMemory("go"),
+		])
+			expect([totalAffected, unprovedCallers!.total, confidence]).toEqual([
+				0,
+				sites,
+				"partial",
+			]);
+	},
+);
+
 it("finds the name of a very long call in one pass", async () => {
 	const line =
 		'\t\tui.label(format!("{}", 1), items[i].name.clone(), Some(i));\n';

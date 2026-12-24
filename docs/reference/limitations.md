@@ -99,6 +99,7 @@ In Rust:
 - A `macro_rules!` that calls itself once for each entry of a list, and hands on the whole list each time, is not followed to the end of a long list. Names that a glob brings to the module of such a call are unproved when the macro may define them.
 - A type that is declared twice, once for each side of a `cfg`, is not followed. Method calls on it are unproved.
 - A type of more than 256 parts, such as a tuple of 300 fields, is not followed. Method calls on it are unproved.
+- A struct pattern with type arguments, such as `let K::<2> { a } = k;`, does not parse. All calls of the function around it are unproved.
 - Code that stands in more than 128 blocks or lists of type arguments is not read. Calls in it are unproved, and what it declares is not in the index.
 - A file that one crate includes as more than 64 modules, through `#[path]`, is not followed out of the file through its parent module. Calls by such a path are unproved.
 - A repo above the [size limits](./language-support.md#rust) gets no Rust analysis. A query on a Rust target then answers with empty lists and `partial`.
