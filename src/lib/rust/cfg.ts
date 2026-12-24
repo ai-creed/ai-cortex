@@ -31,8 +31,22 @@ function exclude(a: string, b: string): boolean {
 	return key !== undefined && key === keyOf(b);
 }
 
-/** A `cfg(...)` text; an operator that is not known, such as `version(...)`, is an atom. */
+// The same few texts are asked about again and again.
+const MOST_KEPT = 10_000;
+const kept = new Map<string, Predicate | null>();
+
 function parse(text: string): Predicate | null {
+	let predicate = kept.get(text);
+	if (predicate === undefined) {
+		predicate = read(text);
+		if (kept.size >= MOST_KEPT) kept.clear();
+		kept.set(text, predicate);
+	}
+	return predicate;
+}
+
+/** A `cfg(...)` text; an operator that is not known, such as `version(...)`, is an atom. */
+function read(text: string): Predicate | null {
 	const tokens = text.match(/"(?:[^"\\]|\\.)*"|[(),]|[^(),"]+/gu) ?? [];
 	let at = 0;
 	const list = (): Predicate[] | null => {
@@ -68,6 +82,15 @@ function parse(text: string): Predicate | null {
 
 const atomsIn = (predicate: Predicate): string[] =>
 	predicate.k === "atom" ? [predicate.text] : predicate.of.flatMap(atomsIn);
+
+/** What a `cfg(...)` text is about. Of two texts that share none of it, neither says anything about the other. */
+export function topicsOf(text: string): readonly string[] {
+	const predicate = parse(text);
+	if (!predicate) return [text];
+	return atomsIn(predicate).map((atom) =>
+		atom === "unix" ? keyOf("windows")! : (keyOf(atom) ?? atom),
+	);
+}
 
 function holds(predicate: Predicate, on: ReadonlySet<string>): boolean {
 	switch (predicate.k) {

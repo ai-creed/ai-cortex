@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { certainNames, coversAll } from "../../../../src/lib/rust/cfg.js";
+import {
+	certainNames,
+	coversAll,
+	topicsOf,
+} from "../../../../src/lib/rust/cfg.js";
 
 it.each<[string, string[][], string[], boolean]>([
 	["a predicate", [["cfg(unix)"]], [], false],
@@ -102,6 +106,20 @@ it.each<[string, string, string, boolean]>([
 	expect(coversAll([[`cfg(${way})`]], all)).toBe(want);
 	const names = new Set(all.flatMap(certainNames));
 	expect(coversAll([[`cfg(${way})`]], [], names)).toBe(want && names.size > 0);
+	const topics = new Set(all.flatMap(topicsOf));
+	const isAbout = topicsOf(`cfg(${way})`).some((topic) => topics.has(topic));
+	expect(isAbout || !want).toBe(true);
+});
+
+it("knows which texts say nothing about one another", () => {
+	expect(topicsOf('cfg(all(test,not(feature="a")))')).toEqual([
+		"test",
+		'feature="a"',
+	]);
+	expect(topicsOf("cfg(any(unix,windows))")).toEqual(
+		topicsOf('cfg(any(target_os="linux",target_os="ios"))'),
+	);
+	expect(topicsOf("cfg(not(unix)")).toEqual(["cfg(not(unix)"]);
 });
 
 it("tries every system where each has a branch of its own", () => {

@@ -5,7 +5,13 @@ import {
 	testCondition,
 } from "./attributes.js";
 import type { Crate } from "./cargo.js";
-import { certainNames, coversAll, opposite, type Ways } from "./cfg.js";
+import {
+	certainNames,
+	coversAll,
+	opposite,
+	topicsOf,
+	type Ways,
+} from "./cfg.js";
 import {
 	attributedIn,
 	attributeOf,
@@ -98,6 +104,7 @@ export type Held = {
 	of: CrateConditions; // those of the crate of the code
 	conditions: ReadonlySet<string>;
 	names: ReadonlySet<string>; // those that are on, also through a feature
+	topics: ReadonlySet<string>; // what both of these are about
 	answers: Map<string, boolean>;
 	verdicts: WeakMap<Ways, Verdict>;
 };
@@ -121,14 +128,29 @@ export const oneHolds = (held: Held, ways: Ways): boolean =>
 	ways.some((way) => allHold(held, way)) ||
 	(ways.length > 1 && coversAll(ways, held.conditions, held.names));
 
+const topics = new WeakMap<Ways, readonly string[]>();
+
+function topicsIn(ways: Ways): readonly string[] {
+	let found = topics.get(ways);
+	if (!found) {
+		found = [...new Set(ways.flat().flatMap(topicsOf))];
+		topics.set(ways, found);
+	}
+	return found;
+}
+
 function verdictOf(held: Held, ways: Ways): Verdict {
 	let verdict = held.verdicts.get(ways);
 	if (!verdict) {
-		verdict = oneHolds(held, ways)
-			? "yes"
-			: ways.every((way) => holds(held, opposite(way)))
-				? "no"
-				: "maybe";
+		// Each of many items can be under a condition of its own, which would have to be compared with all others.
+		const least = held.of.hold([]);
+		const isAbout = topicsIn(ways).some((topic) => held.topics.has(topic));
+		if (!isAbout && held !== least) verdict = verdictOf(least, ways);
+		else if (oneHolds(held, ways)) verdict = "yes";
+		else {
+			const isOff = ways.every((way) => holds(held, opposite(way)));
+			verdict = isOff ? "no" : "maybe";
+		}
 		held.verdicts.set(ways, verdict);
 	}
 	return verdict;
@@ -240,6 +262,7 @@ export class CrateConditions {
 				of: this,
 				conditions: new Set(all),
 				names,
+				topics: new Set([...all, ...names].flatMap(topicsOf)),
 				answers: new Map(),
 				verdicts: new WeakMap(),
 			};

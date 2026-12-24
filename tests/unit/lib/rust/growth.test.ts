@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { growth } from "../../../helpers/cpu-time.js";
+import { growth, leastTime } from "../../../helpers/cpu-time.js";
 import { analyze } from "../../../helpers/rust-analyze.js";
 
 const rep = (n: number, text: string) => text.repeat(n);
@@ -166,3 +166,16 @@ it.each<[string, number, (n: number) => string | Record<string, string>]>([
 	},
 	120_000,
 );
+
+it("takes little longer for many conditions than for one", async () => {
+	const items = (cfg: (i: number) => string) =>
+		numbered(
+			800,
+			(i) =>
+				`mod m${i} { pub fn go() {} } #[cfg(${cfg(i)})] use m${i}::go; #[cfg(${cfg(i)})] fn f${i}() { go() }`,
+		);
+	const read = (source: string) => () => analyze({ "src/lib.rs": source });
+	const one = await leastTime(read(items(() => "a")));
+	const many = await leastTime(read(items((i) => `a${i}`)));
+	expect(many / one).toBeLessThan(8);
+}, 120_000);
