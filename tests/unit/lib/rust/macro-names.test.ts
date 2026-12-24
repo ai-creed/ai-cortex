@@ -219,6 +219,8 @@ describe("an item macro beside a glob", () => {
 		a macro that only writes a constant without a name | macro_rules! mk { ($e:expr) => { const _: () = assert!($e); } } mk!(true);
 		a macro that writes nothing | macro_rules! mk { ($($t:tt)*) => {} } mk!(fn go() {});
 		a macro of another module | #[macro_use] mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } } mk!(other);
+		a macro beside one of its name that does not take the call | macro_rules! mk { ($n:ident) => {} } mod n { macro_rules! mk { ($a:ident $n:ident) => { fn $n() {} } } } mk!(go);
+		a macro behind one of its name that does not take the call | mod n { macro_rules! mk { ($a:ident $n:ident) => { fn $n() {} } } } macro_rules! mk { ($n:ident) => {} } mk!(go);
 		a macro by its path | mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } pub(crate) use mk; } mac::mk!(other); crate::mac::mk!(x);
 		a macro of the file beside a glob of another crate | macro_rules! mk { ($n:ident) => { fn $n() {} } } mod n { use dep::*; mk!(other); }
 		a macro that is imported | mod mac { macro_rules! mk { ($n:ident) => { fn $n() {} } } pub(crate) use mk; } use mac::mk; mk!(other);
@@ -235,6 +237,9 @@ describe("an item macro beside a glob", () => {
 	const TAKEN = table(`
 		a macro that is given it | macro_rules! mk { ($n:ident) => { fn $n() {} } } mk!(go);
 		a macro that writes it | macro_rules! mk { () => { fn go() {} } } mk!();
+		the other of two macros of one name | macro_rules! mk { ($a:ident $n:ident) => {} } mod n { macro_rules! mk { ($n:ident) => { fn $n() {} } } } mk!(go);
+		one of two macros of one name that may take the call | macro_rules! mk { ($e:expr) => {} } mod n { macro_rules! mk { ($($e:expr)? $(, $n:ident)?) => { fn $n() {} } } } mk!(go);
+		one of two macros of one name that both do not take the call | macro_rules! mk { ($a:ident $n:ident) => {} } mod n { macro_rules! mk { ($n:ident + $a:ident) => { fn $n() {} } } } mk!(go);
 		a macro with a glob | mod n { pub fn go() {} } macro_rules! mk { () => { use n::go; } } mk!();
 		thread_local! | thread_local! { static go: u8 = 1; }
 		thread_local! of another crate | use dep::thread_local; thread_local! { static X: u8 = 1; }

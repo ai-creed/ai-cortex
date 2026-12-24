@@ -619,9 +619,10 @@ class CallReader {
 			const { tokens, from, to } = call;
 			const text = rules && expand(rules, tokens, from, to, this.budget);
 			if (!text) return null;
-			found.push(text);
+			// rustc rejects such a call, so it is another one of the name that is called.
+			if (text !== "no") found.push(text);
 		}
-		return found;
+		return found.length > 0 ? found : null;
 	}
 
 	/** Adds what the macro does with any of its rules. */

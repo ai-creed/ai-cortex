@@ -419,8 +419,8 @@ class Transcriber {
 }
 
 /**
- * What a call with the arguments from `from` to `to` becomes; null where the tokens do not tell which rule it takes. The
- * first one that fits counts, and one that may fit leaves it open.
+ * What a call with the arguments from `from` to `to` becomes; "no" where it takes none of the rules, and null where the
+ * tokens do not tell which one. The first one that fits counts, and one that may fit leaves it open.
  */
 export function expand(
 	rules: readonly Rule[],
@@ -428,7 +428,7 @@ export function expand(
 	from: number,
 	to: number,
 	budget: Budget,
-): Tokens | null {
+): Tokens | "no" | null {
 	for (const rule of rules) {
 		const found = new Matcher(rule.matcher, args, to, budget).fit(from);
 		if (found === "maybe") return null;
@@ -438,5 +438,5 @@ export function expand(
 			? new Tokens(text.list, text.opaque)
 			: null;
 	}
-	return null;
+	return "no";
 }
