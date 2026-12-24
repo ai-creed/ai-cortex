@@ -298,6 +298,21 @@ export function callTokens(tokens: Token[]): CallToken[] {
 	return calls;
 }
 
+/** The names that `use` lines give, also those in macros, each with the name that it stands for. */
+export function renamedIn(tokens: Token[]): [name: string, original: string][] {
+	const found: [string, string][] = [];
+	let isInUse = false;
+	tokens.forEach(({ text }, i) => {
+		if (text === "use") isInUse = true;
+		else if (text === ";") isInUse = false;
+		if (!isInUse || text !== "as") return;
+		const [original, name] = [tokens[i - 1], tokens[i + 1]];
+		if (original && name && isIdentifier(original) && isIdentifier(name))
+			found.push([plainName(name.text), plainName(original.text)]);
+	});
+	return found;
+}
+
 export function repoMacroNames(tokens: Token[]): string[] {
 	return tokens
 		.filter(

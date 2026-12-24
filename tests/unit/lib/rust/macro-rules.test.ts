@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { lexRust } from "../../../../src/lib/rust/lexer.js";
 import { listedMacrosMade } from "../../../../src/lib/rust/macro-calls.js";
 import { cpuTimer } from "../../../helpers/cpu-time.js";
 import { analyze, targets } from "../../../helpers/rust-analyze.js";
@@ -421,9 +422,69 @@ describe("a macro that another one defines under a name it is given", () => {
 			`${each(() => "mod a { macro_rules! mk { ($m:ident $($t:tt)*) => { macro_rules! $m { () => {} } } } }\n")} ${each((i) => `mk!(made${i} a b c d);\n`)}`,
 		],
 	])("finds the names in many %s", (_n, source) => {
+		const tokens = lexRust(source);
 		const spent = cpuTimer();
-		listedMacrosMade([{ file: "src/lib.rs", source }]);
+		listedMacrosMade([{ file: "src/lib.rs", source, tokens }]);
 		expect(spent()).toBeLessThan(1000);
+	});
+});
+
+describe("a macro of the repo that a use line renames", () => {
+	const DROPS =
+		"mod q { macro_rules! drop_it { ($($e:tt)*) => {} } pub(crate) use drop_it; }";
+	const MAKES =
+		"mod q { macro_rules! mk { ($n:ident) => { macro_rules! $n { ($x:expr) => {} } pub(crate) use $n; } } pub(crate) use mk; mk!(made); }";
+	const called = (macros: string, name: string): Promise<string[]> =>
+		probe(macros, `${name}!(helper());`, "helper");
+
+	it.each([
+		["a use line", `${DROPS} use q::drop_it as println;`, "println"],
+		["one with a group", `${DROPS} use q::{drop_it as dbg};`, "dbg"],
+		["one over lines", `${DROPS} use q::drop_it\n\tas // no\n\tvec;`, "vec"],
+		["one with a raw name", `${DROPS} use q::drop_it as r#assert;`, "assert"],
+		[
+			"two of them",
+			`${DROPS} mod r { pub(crate) use crate::q::drop_it as x; } use r::x as print;`,
+			"print",
+		],
+		[
+			"one in a macro",
+			`${DROPS} macro_rules! ren { () => { use q::drop_it as ensure; } } ren!();`,
+			"ensure",
+		],
+		["one for a made macro", `${MAKES} use q::made as ensure;`, "ensure"],
+		[
+			"one for the macro that makes it",
+			`${MAKES} use q::mk as make; make!(ensure);`,
+			"ensure",
+		],
+		[
+			"one that the macro which makes it writes",
+			"macro_rules! mk { ($n:ident, $o:ident) => { mod q { macro_rules! $n { ($x:expr) => {} } pub(crate) use $n; } use q::$n as $o; } } mk!(made, ensure);",
+			"ensure",
+		],
+		[
+			"two of them for the macro that makes it",
+			`${MAKES} mod r { pub(crate) use crate::q::mk as x; } use r::x as make; make!(ensure);`,
+			"ensure",
+		],
+	])("may drop its arguments under a name of %s", async (_n, macros, name) => {
+		expect(await called(macros, name)).toEqual(["::helper"]);
+	});
+
+	it("may drop its arguments under a name of its body", async () => {
+		const body = "use q::drop_it as println; println!(helper());";
+		expect(await probe(DROPS, body, "helper")).toEqual(["::helper"]);
+	});
+
+	it.each([
+		["a function", "mod q { pub fn x() {} } use q::x as println;"],
+		["another macro of std", "use std::eprintln as println;"],
+		["the macro, under a name of its own", `${DROPS} use q::drop_it as x;`],
+		["the macro, under another name of std", `${DROPS} use q::drop_it as dbg;`],
+		["a value", "fn u(drop_it: u8) { let x = drop_it as u16; }"],
+	])("is not there where one renames %s", async (_n, macros) => {
+		expect(await called(macros, "println")).toEqual([at("helper")]);
 	});
 });
 

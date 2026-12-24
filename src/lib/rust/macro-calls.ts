@@ -2,6 +2,7 @@
 import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "./attributes.js";
 import type { FileDecls } from "./declarations.js";
+import { renamedIn, type Token } from "./lexer.js";
 import { plain } from "./macro-bindings.js";
 import {
 	type Budget,
@@ -22,6 +23,7 @@ import {
 	type Matched,
 	mayLeave,
 	meaningsOf,
+	namesBehind,
 	NO_WORDS,
 	newOutcome,
 	OPENERS,
@@ -227,12 +229,31 @@ function definitionsOf(files: readonly Source[]): Map<string, Definition[]> {
 	return found;
 }
 
-/** The macros of std whose arguments are read as code, but under whose name one of the repo may define another. */
-export function listedMacrosMade(files: readonly Source[]): string[] {
-	if (!files.some(({ source }) => /\bmacro_rules\s*!\s*\$/u.test(source)))
-		return [];
-	const isMade = namesOfMacros(definitionsOf(files), files, new Map());
-	return [...LISTED_MACROS].filter(isMade);
+/**
+ * The macros of std whose arguments are read as code, but under whose name the repo may have another, by one of its macros
+ * or by a `use` line.
+ */
+export function listedMacrosMade(
+	files: readonly (Source & { tokens: Token[] })[],
+): string[] {
+	const aliases = new Map<string, Set<string>>();
+	for (const { tokens } of files)
+		for (const [name, original] of renamedIn(tokens))
+			aliases.set(name, (aliases.get(name) ?? new Set()).add(original));
+	const isMaking = files.some(({ source }) =>
+		/\bmacro_rules\s*!\s*\$/u.test(source),
+	);
+	const listed = [...LISTED_MACROS].filter(
+		(name) => isMaking || aliases.has(name),
+	);
+	if (listed.length === 0) return [];
+	const definitions = definitionsOf(files);
+	const isMade = namesOfMacros(definitions, files, aliases);
+	return listed.filter((name) =>
+		[...namesBehind(aliases, name)].some(
+			(behind) => definitions.has(behind) || isMade(behind),
+		),
+	);
 }
 
 /** The macros of the repo that arguments name. */

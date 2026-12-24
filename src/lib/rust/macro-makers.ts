@@ -77,7 +77,9 @@ function namingsOf(
 			if (tokens.isVariable(i)) {
 				const name = plain(tokens.text(i + 1));
 				all.add(name);
-				if (isNamed || i < givenTo) names.add(name);
+				// `use made::$name as $other;` names it once more.
+				if (isNamed || i < givenTo || tokens.text(i - 1) === "as")
+					names.add(name);
 				continue;
 			}
 			if (isNamed && tokens.text(i) === "$") return null;
