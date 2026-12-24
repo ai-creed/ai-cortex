@@ -6,7 +6,12 @@ import {
 	type FileDecls,
 	type ImplDecl,
 } from "../declarations.js";
-import { isIdentifier, lexRust, type Token } from "../lexer.js";
+import {
+	isIdentifier,
+	lexRust,
+	matchingBrackets,
+	type Token,
+} from "../lexer.js";
 import {
 	aliasesGiven,
 	isRead,
@@ -88,20 +93,41 @@ function isPointedTo(tokens: readonly Token[], i: number): boolean {
 	return isLifetime || ["&", "mut", "const"].includes(last.text);
 }
 
-/** The names in a text. A trait object that may be the type of an `impl` has two, as `D` and `dyn D`. */
-function namesIn(text: string): string[] {
-	const tokens = lexRust(text);
-	const nameOf = (token: Token): string => token.text.replace(/^r#/u, "");
-	const names = tokens.filter(isIdentifier).map(nameOf);
-	if (!text.includes("dyn")) return names;
+/** The tokens of items without the names that a function there calls, as `go` in `fn a(&self) { self.x.go() }`. */
+function withoutCalled(tokens: readonly Token[]): Token[] {
+	const closers = matchingBrackets(tokens);
+	const textAt = (at: number): string => tokens[at]?.text ?? "";
+	let open = 0; // the brackets of the body
+	let close = 0;
+	return tokens.filter(({ text }, i) => {
+		const isFunction = text === "fn" && ["(", "<"].includes(textAt(i + 2));
+		if (isFunction && i >= open && i >= close) {
+			open = i;
+			while (open < tokens.length && !["{", ";"].includes(textAt(open)))
+				open = (closers.get(open) ?? open) + 1;
+			close = textAt(open) === "{" ? (closers.get(open) ?? 0) : 0;
+		}
+		const isInBody = open < i && i < close;
+		if (!isInBody || ![".", "::"].includes(textAt(i - 1))) return true;
+		const next = textAt(i + 1);
+		return next !== "(" && !(next === "::" && textAt(i + 2) === "<");
+	});
+}
+
+/** The names in some tokens. A trait object that may be the type of an `impl` has two, as `D` and `dyn D`. */
+function namesOf(tokens: readonly Token[]): string[] {
+	const plain = (token: Token): string => token.text.replace(/^r#/u, "");
+	const names = tokens.filter(isIdentifier).map(plain);
 	let isInObject = false;
 	for (const [i, token] of tokens.entries())
 		if (token.text === "dyn") isInObject = !isPointedTo(tokens, i);
 		else if (BEHIND_OBJECT.has(token.text)) isInObject = false;
 		else if (isInObject && isIdentifier(token))
-			names.push(objectOf(nameOf(token)));
+			names.push(objectOf(plain(token)));
 	return names;
 }
+
+const namesIn = (text: string): string[] => namesOf(lexRust(text));
 
 /** The names that a macro is given alone. */
 function aloneIn(text: string): ReadonlySet<string> {
@@ -120,7 +146,7 @@ const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>
 
 /** The macro calls among the items of an `impl`; null where one of them may add any method. */
 function fillsOf(
-	graph: ModuleGraph,
+	{ graph, aliases }: MethodIndex,
 	file: FileDecls,
 	impl: Node,
 ): Given[] | null {
@@ -133,8 +159,11 @@ function fillsOf(
 		const macros = macrosRun(graph, file, call);
 		const given = heldBy(call);
 		if (!macros || !given) return null;
-		const words = new Set(namesIn(textIn(file.source, given)));
-		fills.push({ macros, words });
+		const tokens = lexRust(textIn(file.source, given));
+		// One that writes `fn $name` may take the name from anywhere.
+		const mayName = macros.some((m) => aliases.writersOf("$").has(m));
+		const words = namesOf(mayName ? tokens : withoutCalled(tokens));
+		fills.push({ macros, words: new Set(words) });
 	}
 	return fills;
 }
@@ -182,7 +211,7 @@ function addFills(
 	const { graph } = index;
 	const header = node.childForFieldName("type");
 	const isRewritten = hasMacroAttribute(file, node);
-	const fills = header && !isRewritten ? fillsOf(graph, file, node) : null;
+	const fills = header && !isRewritten ? fillsOf(index, file, node) : null;
 	if (!header || fills?.length === 0) return;
 	if (impl?.trait && !isRewritten) {
 		into.filled.set(impl, fills);

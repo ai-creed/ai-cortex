@@ -48,6 +48,7 @@ import {
 import {
 	certainOf,
 	closureOf,
+	core,
 	covering,
 	covers,
 	type Env,
@@ -803,14 +804,22 @@ export function unnamedCandidates(query: Query, type: Ty): Candidate[] {
 		);
 }
 
-/** The method that a macro in an impl may write for a trait which is not known to have it. */
+/**
+ * The method that a macro in an impl may write for a trait which is not known to have it. For a type from outside it
+ * matters only when a repo method has the name.
+ */
 export function filledCandidates(
 	query: Query,
 	type: Ty,
 	isPath: boolean,
 ): Candidate[] {
 	const { env, name } = query;
-	return implsAmong(filledOutside(env.index), type)
+	const filled = filledOutside(env.index);
+	if (filled.all.length === 0) return [];
+	const { k } = core(type);
+	if (k !== "repo" && k !== "bound" && !env.index.methodNames.has(name))
+		return [];
+	return implsAmong(filled, type)
 		.filter(
 			(impl) =>
 				// Of the traits of std, only the functions without `self` are in no table.

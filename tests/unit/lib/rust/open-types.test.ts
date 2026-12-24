@@ -481,6 +481,8 @@ macro_rules! own_more { () => { fn go(&self) {} fn more(&self) {} } }`;
 		["impl N for X { dep::gen!(); }", "X::new();", "X.new"],
 		["impl dep::T for Y { dep::gen!(); }", "Y.go();", "U.go"],
 		["impl N for &Y { dep::gen!(); }", "Y::new();", "U.new"],
+		// A second `new` in scope would make the call ambiguous.
+		["use dep::W; impl W for Y { dep::gen!(); }", "Y::new();", "U.new"],
 		["impl N for Y { dep::gen!(); }", "Y.go();", "U.go"],
 		["impl T for Y { dep::gen!(); }", "Y.hit();", "U.hit"],
 		["impl Iterator for Y { dep::gen!(); }", "Y.hit();", "U.hit"],
@@ -525,6 +527,7 @@ macro_rules! own_more { () => { fn go(&self) {} fn more(&self) {} } }`;
 		["impl Default for Y { dep::gen!(); }", "Y::default();", "default"],
 		["use dep::*; impl dep::T for Y { dep::gen!(); }", "Y.go();", "go"],
 		["use dep::W; impl W for X { dep::gen!(); }", "X.other();", "other"],
+		["use dep::W; impl W for Y { dep::gen!(); }", "Y.go();", "go"],
 	])(
 		"may bring what it leaves to the trait: %s %s",
 		async (impl, call, name) => {
@@ -535,6 +538,64 @@ macro_rules! own_more { () => { fn go(&self) {} fn more(&self) {} } }`;
 			]);
 		},
 	);
+
+	it.each<[string, string, string]>([
+		["use dep::W; impl W for X { dep::gen!(); }", "dep::make().len();", "len"],
+		[
+			"use dep::W; impl W for dep::Q { dep::gen!(); }",
+			"vec![1u8].len();",
+			"len",
+		],
+		["use dep::W; impl W for dep::Q { dep::gen!(); }", "dep::Q.len();", "len"],
+		[
+			"use crate::no::{W, Q}; impl W for Q { dep::gen!(); }",
+			"1u8.pow(2);",
+			"pow",
+		],
+		[
+			"use crate::no::{W, Q}; impl W for Q { tts! { fn a(&self) { self.x.len(); } } }",
+			"let v: Vec<u8> = make(); v.len();",
+			"len",
+		],
+	])(
+		"brings nothing to a value from outside where the repo has no such function: %s %s",
+		async (impl, call, name) => {
+			const tts = "macro_rules! tts { ($($t:tt)*) => { $($t)* } }";
+			expect(await run(`${ITEMS} ${tts} ${impl}`, call, name)).toEqual([
+				"none",
+			]);
+		},
+	);
+
+	it.each<[string, string]>([
+		["fn go(&self) { self.x.more(); }", "src/lib.rs::T.more"],
+		[
+			"fn go() -> [u8; 2] { D::more(); dep::more::<u8>() }",
+			"src/lib.rs::T.more",
+		],
+		[
+			"fn go(&self) { if b { c.more::<u8>(1); } } fn d();",
+			"src/lib.rs::T.more",
+		],
+		["fn go(&self) { self.x.more(); } fn more(&self) {}", "::more"],
+		["fn go(&self) { cfg!(more); }", "::more"],
+		["fn go(&self); self.x.more()", "::more"],
+		["self.more() => { self.more() }", "::more"],
+		["fn(self) { self.more() }", "::more"],
+	])(
+		"may bring what it is given, but not what a function there calls: %s",
+		async (given, to) => {
+			const cfg = "macro_rules! cfg { ($($i:item)*) => { $($i)* } }";
+			const items = `${ITEMS} ${cfg} impl T for u8 { cfg! { ${given} } }`;
+			expect(await run(items, "1u8.more();", "more")).toEqual([to]);
+		},
+	);
+
+	it("may bring a method with the name of what a function there calls", async () => {
+		const items = `${ITEMS} macro_rules! named { (fn $n:ident() { $m:ident() }) => { fn $m(&self) {} } }
+impl T for u8 { named!(fn go() { D::more() }); }`;
+		expect(await run(items, "1u8.more();", "more")).toEqual(["::more"]);
+	});
 
 	it("may bring the target of a Deref", async () => {
 		const items = `${ITEMS} pub struct K; impl std::ops::Deref for K { dep::gen!(); }`;
