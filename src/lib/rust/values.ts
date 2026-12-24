@@ -194,9 +194,33 @@ function firstFrom(tokens: Token[], offset: number): number {
 	return low;
 }
 
+/** What `unwalked` takes from types, for the types between two tokens: blocks, array lengths and the arguments of macros. */
+function valuesInTypes(
+	tokens: Token[],
+	start: number,
+	end: number,
+	pairs: Map<number, number>,
+): Span[] {
+	const found: Span[] = [];
+	const arrayEnds: number[] = [];
+	for (let from = start; from < end; from++) {
+		const { text } = tokens[from];
+		const close = pairs.get(from) ?? end;
+		const isValue =
+			text === "{" || (close < end && tokens[from - 1].text === "!");
+		if (text === "[" && !isValue) arrayEnds.push(close);
+		else if (text === "]") arrayEnds.pop();
+		if (!isValue && text !== ";") continue;
+		const to = isValue ? close : (arrayEnds.pop() ?? end);
+		found.push({ from, to });
+		from = to;
+	}
+	return found;
+}
+
 /**
- * The const arguments of struct patterns as the indices of their tokens. The tree has none of them: `parseRust` blanks
- * the type arguments there.
+ * The values in the type arguments of struct patterns as the indices of their tokens. The tree has none of them:
+ * `parseRust` blanks the type arguments there.
  */
 function blankedArguments(
 	file: FileDecls,
@@ -204,19 +228,16 @@ function blankedArguments(
 	pairs: Map<number, number>,
 ): Span[] {
 	const root = file.tree.rootNode;
-	return structArguments(tokens, pairs).flatMap(({ open, to, brace }) => {
-		if (root.descendantForIndex(brace)?.parent?.type !== "struct_pattern")
-			return [];
-		const end = firstFrom(tokens, to);
-		const found: Span[] = [];
-		for (let from = firstFrom(tokens, open); from < end; from++) {
-			if (tokens[from].text !== "{") continue;
-			const to = pairs.get(from) ?? end;
-			found.push({ from, to });
-			from = to;
-		}
-		return found;
-	});
+	return structArguments(tokens, pairs).flatMap(({ open, to, brace }) =>
+		root.descendantForIndex(brace)?.parent?.type === "struct_pattern"
+			? valuesInTypes(
+					tokens,
+					firstFrom(tokens, open),
+					firstFrom(tokens, to),
+					pairs,
+				)
+			: [],
+	);
 }
 
 export type SweptFile = {

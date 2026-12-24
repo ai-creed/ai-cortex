@@ -590,6 +590,20 @@ it.each<[string, string, string, string[], (number | string)[]]>([
 		UNPROVED,
 	],
 	[
+		"let with the function in the length of an array",
+		"k: P<[u8; 1]>",
+		"let P::<[u8; apply(go)]> { a } = k;",
+		["::apply"],
+		UNPROVED,
+	],
+	[
+		"a parameter with the function in the length of an array",
+		"P::<[u8; apply(go)]> { a }: P<[u8; 1]>",
+		"",
+		["::apply"],
+		UNPROVED,
+	],
+	[
 		"a type of the same name",
 		"k: P<m::go>",
 		"let P::<m::go> { a } = k;",

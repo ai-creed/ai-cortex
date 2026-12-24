@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { callsOf } from "../../../helpers/rust-analyze.js";
+import { analyze, callsOf } from "../../../helpers/rust-analyze.js";
 
 const callsIn = (source: string, name: string): Promise<string[]> =>
 	callsOf({ "src/lib.rs": source }, "src/lib.rs::t", name);
@@ -251,6 +251,59 @@ pub mod m { pub struct M<T> { pub a: T } }
 			"src/lib.rs::go",
 			"src/lib.rs::go",
 		]);
+	});
+
+	const VALUES = `
+pub const fn go() -> usize { 1 }
+pub const fn apply(_: fn() -> usize) -> usize { 1 }
+pub mod m { pub struct go; }
+pub trait Tr { type O; }
+macro_rules! ty { ($($t:tt)*) => { u8 } }
+macro_rules! len { ($($t:tt)*) => { 1 } }
+pub struct N<const L: usize>;
+pub struct K<T: ?Sized> { a: Box<T>, b: u8 }
+`;
+	/** The targets of the rows of `go` as a value in `t`. */
+	const valuesIn = async (source: string): Promise<(string | undefined)[]> => {
+		const { refs } = await analyze({ "src/lib.rs": `${VALUES}${source}` });
+		return (refs ?? [])
+			.filter((r) => r.kind === "value" && r.name === "go")
+			.filter((r) => r.from === "src/lib.rs::t")
+			.map((r) => r.to);
+	};
+
+	it.each([
+		["{ apply(go) }", 1],
+		["[u8; apply(go)]", 1],
+		["[u8; { apply(go) }]", 1],
+		["[u8; [apply(go), 2][0]]", 1],
+		["([u8; apply(go)], u8)", 1],
+		["&'static [u8; apply(go)]", 1],
+		["*const [u8; apply(go)]", 1],
+		["fn([u8; apply(go)]) -> u8", 1],
+		["fn() -> [u8; apply(go)]", 1],
+		["Vec<[u8; apply(go)]>", 1],
+		["[[u8; apply(go)]; 2]", 1],
+		["[[u8; 2]; apply(go)]", 1],
+		["[[u8; apply(go)]; apply(go)]", 2],
+		["[N<{ apply(go) }>; apply(go)]", 2],
+		["dyn Tr<O = [u8; apply(go)]>", 1],
+		["<[u8; apply(go)] as Tr>::O", 1],
+		["[u8; len!(go)]", 1],
+		["ty!(apply(go))", 1],
+		["ty![apply(go); 1]", 1],
+		["m::go", 0],
+		["[m::go; 2]", 0],
+		["[[m::go; 2]; 2]", 0],
+		["fn(m::go) -> m::go", 0],
+	])("lists the functions named as values in %s", async (type, count) => {
+		const want = Array(count).fill("src/lib.rs::go");
+		for (const source of [
+			`fn t(k: K<u8>) { let K::<${type}> { b, .. } = k; }`,
+			`fn t(K::<${type}> { b, .. }: K<u8>) {}`,
+			`fn t() { let x = K::<${type}> { a: w(), b: 1 }; }`,
+		])
+			expect(await valuesIn(source)).toEqual(want);
 	});
 
 	it.each([
