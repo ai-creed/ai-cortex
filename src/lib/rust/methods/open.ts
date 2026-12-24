@@ -78,6 +78,15 @@ const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>
 		attributesIn(textIn(file.source, a)).some(runsMacro),
 	);
 
+/** Whether a macro may add a method to an `impl`: one among its items, or an attribute. */
+const mayBeFilled = (file: FileDecls, impl: Node): boolean =>
+	hasMacroAttribute(file, impl) ||
+	(impl.childForFieldName("body")?.namedChildren ?? []).some(
+		(item) =>
+			item?.type === "macro_invocation" ||
+			item?.namedChildren[0]?.type === "macro_invocation",
+	);
+
 const isInFunction = (node: Node): boolean => {
 	for (let up = node.parent; up; up = up.parent)
 		if (up.type === "function_item") return true;
@@ -111,12 +120,23 @@ function addGiven(
 		if (names.has("impl") || names.has("trait")) addNames(names);
 	}
 	const nodes = file.tree.rootNode.descendantsOfType([
+		"impl_item",
 		"macro_definition",
 		"macro_invocation",
 	]);
 	const renaming = renamingMacros(graph);
+	const known = new Set(file.impls.map((impl) => impl.type.startIndex));
 	for (const node of nodes) {
 		if (!node) continue;
+		if (node.type === "impl_item") {
+			// One in a body, whose type only its name tells.
+			const type = node.childForFieldName("type");
+			if (!type || known.has(type.startIndex) || !mayBeFilled(file, node))
+				continue;
+			const name = segmentsIn(unwrapped(type), file.source)?.at(-1);
+			addNames(name ? new Set([name]) : wordsIn(type));
+			continue;
+		}
 		if (node.type === "macro_definition") {
 			const words = wordsIn(node);
 			for (const name of wordsIn(node.childForFieldName("name"))) {
@@ -180,16 +200,7 @@ function read(index: MethodIndex): Openness {
 			)
 				keys.add(decl.key);
 		for (const impl of file.impls) {
-			const owner = impl.type.parent!;
-			const items = owner.childForFieldName("body")?.namedChildren ?? [];
-			const written =
-				hasMacroAttribute(file, owner) ||
-				items.some(
-					(child) =>
-						child?.type === "macro_invocation" ||
-						child?.namedChildren[0]?.type === "macro_invocation",
-				);
-			if (written)
+			if (mayBeFilled(file, impl.type.parent!))
 				for (const type of implTypes(graph, file, impl)) keys.add(type.key);
 		}
 	}

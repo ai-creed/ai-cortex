@@ -264,6 +264,52 @@ macro_rules! mk { ($t:ty) => { impl Default for $t { fn default() -> $t { K } } 
 	});
 });
 
+describe("a type with an impl in a body that a macro may fill", () => {
+	const OWN = "macro_rules! own { () => { fn go(self) {} } }";
+
+	it.each(
+		table(`
+		in a constant | const _: () = { impl K { dep::gen!(); } };
+		in a function | fn chk() { impl K { dep::gen!(); } }
+		in a closure | const F: fn() = || { impl K { dep::gen!(); } };
+		in a method | struct Z; impl Z { fn chk() { impl K { dep::gen!(); } } }
+		in a module of a body | fn chk() { mod q { use crate::K; impl K { dep::gen!(); } } }
+		with a macro of the repo | ${OWN} const _: () = { impl K { own!(); } };
+		with a name for one | macro_rules! own { ($n:ident) => { pub fn $n(&self) {} } } fn chk() { impl K { own! { go } } }
+		behind a function | const _: () = { impl K { pub fn other(&self) {} dep::gen!(); } };
+		under another name | use crate::K as Q; const _: () = { impl Q { dep::gen!(); } };
+		under a name that the body gives it | const _: () = { type Q = K; impl Q { dep::gen!(); } };
+		of a trait | const _: () = { impl dep::Tr for K { dep::gen!(); } };
+		with an attribute of a macro | const _: () = { #[dep::methods] impl K {} };`),
+	)("may get any method %s", async (_n, items) => {
+		expect(await goBeside(items)).toEqual(["::go"]);
+	});
+
+	it.each(
+		table(`
+		the method in one for every type | impl<X> Go for X { own!(); }
+		the method in one for references | impl<X> Go for &X { own!(); }`),
+	)("may get %s", async (_n, impl) => {
+		const go = "pub trait Go { fn go(self) where Self: Sized; }";
+		const deref =
+			"pub struct D; impl std::ops::Deref for D { type Target = J; fn deref(&self) -> &J { &J } }";
+		const items = `${K} ${deref} ${go} ${OWN} const _: () = { ${impl} };`;
+		expect(await run(items, "D.go();", "go")).toEqual(["::go"]);
+	});
+
+	it.each(
+		table(`
+		without a macro | const _: () = { impl K { pub fn other(&self) {} } };
+		with a macro in a function | const _: () = { impl K { pub fn other(&self) { dep::gen!(); } } };
+		beside a macro | const _: () = { impl K {} dep::gen!(); };
+		with an attribute of rustc | const _: () = { #[allow(unused)] impl K {} };
+		for another type | struct Z; const _: () = { impl Z { dep::gen!(); } };
+		for a type with it inside | struct Z<X>(X); const _: () = { impl Z<K> { dep::gen!(); } };`),
+	)("gets no method by one %s", async (_n, items) => {
+		expect(await goBeside(items)).toEqual(["src/lib.rs::K.go"]);
+	});
+});
+
 describe("a type that a macro is given whose rules are not read", () => {
 	const OPEN = table(`
 		one of another crate | mod none {} | dep::mk!(K);
