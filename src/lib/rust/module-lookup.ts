@@ -818,7 +818,9 @@ export function resolveFirst(
 		if (others.length === 0) return found;
 		if (leavesRepo(found))
 			return leavesRepo(others) ? forAll(found) : [UNKNOWN];
-		return [...found, ...others.map((t) => reachedBy(t, { unless: ways }))];
+		// `ways` grows with each place, and what is in front of these does not. One copy for all: it is compared by identity.
+		const unless = [...ways];
+		return [...found, ...others.map((t) => reachedBy(t, { unless }))];
 	};
 	const doubt = noDoubt();
 	// rustc rejects a `use` line that a glob nearer to it would make ambiguous, but not every other path.

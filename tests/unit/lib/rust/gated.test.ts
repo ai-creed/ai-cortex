@@ -446,6 +446,40 @@ describe("something of a body that cfg may leave out", () => {
 	const P = "pub struct P; impl P { pub fn hit() {} }";
 
 	it.each([
+		["a line behind a glob", "use a::*; #[cfg(z)] use b::go; go();"],
+		["a line in a block", "use a::go; { #[cfg(z)] use b::go; go(); }"],
+		["a glob in a block", "use a::*; { #[cfg(z)] use b::*; go(); }"],
+		[
+			"a line two blocks further in",
+			"use a::go; { #[cfg(z)] use b::go; { #[cfg(z)] use b::*; go(); } }",
+		],
+		["a function in a block", "use a::go; { #[cfg(z)] use b::go; { go(); } }"],
+	])("is one of two imports: %s", async (_n, body) => {
+		const modules = `${A} ${A.replace("mod a", "mod b")}`;
+		for (const [cfg, want] of [
+			["", "::go"],
+			["#[cfg(z)]", "b.go"],
+			["#[cfg(not(z))]", "a.go"],
+			["#[cfg(w)]", "::go"],
+		])
+			expect(await callsIn(`${modules} ${cfg} fn run() { ${body} }`)).toEqual([
+				want,
+			]);
+	});
+
+	it("is one of two imports of a type", async () => {
+		const modules = `mod a { ${P} } mod b { ${P} }`;
+		for (const [cfg, want] of [
+			["", "::hit"],
+			["#[cfg(z)]", "b.P.hit"],
+			["#[cfg(not(z))]", "a.P.hit"],
+		]) {
+			const source = `${modules} ${cfg} fn run() { use a::*; #[cfg(z)] use b::P; P::hit(); }`;
+			expect(await callsIn(source, "hit")).toEqual([want]);
+		}
+	});
+
+	it.each([
 		[
 			"an import of the repo or from outside",
 			"#[cfg(x)] use a::P; #[cfg(not(x))] use util::P;",
