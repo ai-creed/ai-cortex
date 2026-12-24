@@ -67,10 +67,19 @@ export const NO_WORDS: Words = {
 const BEFORE_ARGUMENT = words("( [ { } , ; =>");
 const BEHIND_ARGUMENT = words(") ] } , ; => {");
 
-/** Whether the path that ends with the name at `i` stands alone between two separators: `a::K` in `(a::K, u8)`, but not `K` in `(x: K)`. */
-export const isAlone = (tokens: Tokens, i: number): boolean =>
-	BEHIND_ARGUMENT.has(tokens.text(i + 1)) &&
-	BEFORE_ARGUMENT.has(tokens.text(pathTo(tokens, i).start - 1));
+/**
+ * Whether the path that ends with the name at `i` stands alone between two separators: `a::K` in `(a::K, u8)` and
+ * `(K<u8>)`, but not `K` in `(x: K)`. `inHeader`: also behind the `for` of an `impl`, as in `(T for K)`.
+ */
+export function isAlone(tokens: Tokens, i: number, inHeader = false): boolean {
+	const behind = tokens.text(tokens.behindArguments(i + 1));
+	const isEnd = BEHIND_ARGUMENT.has(behind);
+	if (!isEnd && !(inHeader && behind === "where")) return false;
+	const before = tokens.text(pathTo(tokens, i).start - 1);
+	return (
+		(inHeader && before === "for") || (isEnd && BEFORE_ARGUMENT.has(before))
+	);
+}
 
 export function wordsAt(tokens: Tokens, from: number, to: number): Words {
 	const names = new Set<string>();

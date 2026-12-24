@@ -41,12 +41,40 @@ function attributeOf({ start, end, text }: Token): Token[] {
 	];
 }
 
+/** The `>` of each `<` that may start type arguments. */
+function matchingAngles(tokens: Tokens): Map<number, number> {
+	const found = new Map<number, number>();
+	const open: number[] = []; // the brackets and `<` around `i`
+	const leaveAngles = (): void => {
+		while (tokens.text(open.at(-1) ?? -1) === "<") open.pop();
+	};
+	for (let i = 0; i < tokens.list.length; i++) {
+		const text = tokens.text(i);
+		if (text === "<" || tokens.closers.has(i)) {
+			open.push(i);
+		} else if (tokens.openerOf(i) !== undefined) {
+			leaveAngles();
+			open.pop();
+		} else if (text === ";") {
+			leaveAngles();
+		} else if (text === ">") {
+			const isArrow =
+				/^[-=]$/u.test(tokens.text(i - 1)) &&
+				tokens.list[i - 1].end === tokens.list[i].start;
+			if (isArrow || tokens.text(open.at(-1) ?? -1) !== "<") continue;
+			found.set(open.pop()!, i);
+		}
+	}
+	return found;
+}
+
 /**
  * The tokens of a text that macros read, literals and documentation among them, and the bracket that belongs to each.
  */
 export class Tokens {
 	readonly closers: ReadonlyMap<number, number>;
 	private openersByEnd: ReadonlyMap<number, number> | null = null;
+	private angles: ReadonlyMap<number, number> | null = null;
 
 	constructor(
 		readonly list: readonly Token[],
@@ -113,11 +141,25 @@ export class Tokens {
 		);
 	}
 
+	/** The bracket that the one at `i` closes, if it closes one. */
+	openerOf(i: number): number | undefined {
+		this.openersByEnd ??= new Map([...this.closers].map(([a, b]) => [b, a]));
+		return this.openersByEnd.get(i);
+	}
+
 	/** The `(` of the repetition that ends at `i`, if one does. */
 	repetitionTo(i: number): number | undefined {
-		this.openersByEnd ??= new Map([...this.closers].map(([a, b]) => [b, a]));
-		const open = this.openersByEnd.get(i);
+		const open = this.openerOf(i);
 		return open !== undefined && this.text(open - 1) === "$" ? open : undefined;
+	}
+
+	/** The place behind the type arguments that start at `i`, or `i` where none do. */
+	behindArguments(i: number): number {
+		const start = this.text(i) === "::" ? i + 1 : i;
+		if (this.text(start) !== "<") return i;
+		this.angles ??= matchingAngles(this);
+		const end = this.angles.get(start);
+		return end === undefined ? i : end + 1;
 	}
 
 	/** Whether the bracket at `i` opens an `extern` block. What is in there is an item of the module around it. */

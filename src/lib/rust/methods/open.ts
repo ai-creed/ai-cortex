@@ -15,7 +15,7 @@ import {
 	renamingMacros,
 	writesImpl,
 } from "../macro-calls.js";
-import { wordsAt } from "../macro-statements.js";
+import { isAlone } from "../macro-statements.js";
 import { Tokens } from "../macro-tokens.js";
 import { addTo, type ModuleGraph, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
@@ -71,7 +71,11 @@ const namesIn = (text: string): string[] =>
 /** The names that a macro is given alone. */
 function aloneIn(text: string): ReadonlySet<string> {
 	const tokens = Tokens.of(text);
-	return wordsAt(tokens, 0, tokens.list.length).alone;
+	const names = tokens.list.flatMap((_, i) => {
+		const name = tokens.name(i);
+		return name !== undefined && isAlone(tokens, i, true) ? [name] : [];
+	});
+	return new Set(names);
 }
 
 const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>

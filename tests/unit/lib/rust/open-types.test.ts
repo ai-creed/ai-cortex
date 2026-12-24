@@ -385,7 +385,8 @@ macro_rules! items { ($($i:item)*) => { $($i)* } }`;
 		but not by one for another trait | impl dyn E { gen!(); } | src/lib.rs::D.go
 		but not by one for a type of the name | mod z { pub struct D; impl D { gen!(); } } | src/lib.rs::D.go`),
 	)("may get the method for a trait object, %s", async (_n, items, row) => {
-		const traits = `pub trait D {} pub trait E {} pub trait U { fn go(&self); } impl U for dyn D { fn go(&self) {} }`;
+		const traits =
+			"pub trait D {} pub trait E {} pub trait U { fn go(&self); } impl U for dyn D { fn go(&self) {} }";
 		for (const placed of placesOf(items))
 			expect(
 				await run(
@@ -426,6 +427,15 @@ describe("a type that a macro is given whose rules are not read", () => {
 		one that is given it in brackets | mod none {} | dep::mk!([u8, K]);
 		one that is given it with what it gets | mod none {} | dep::mk!(K => go);
 		one that is given it in braces | mod none {} | dep::mk! { K; u8 }
+		one that is given it with a type argument | mod none {} | dep::mk!(K<u8>);
+		one that is given it with a lifetime | mod none {} | dep::mk!(K<'static>);
+		one that is given it with a type argument in a path | mod none {} | dep::mk!(u8, crate::K::<u8>);
+		one that is given it with a type argument that has some | mod none {} | dep::mk!(K<Vec<Vec<u8>>>, u8);
+		one that is given it with a function as type argument | mod none {} | dep::mk!(K<fn(u8) -> u8>);
+		one that is given it behind for | mod none {} | dep::mk!(for K);
+		one that is given it with a trait | mod none {} | dep::mk!(dep::T for K);
+		one that is given it with a trait and arguments | mod none {} | dep::mk!(dep::T<u8> for crate::K<u8> { x });
+		one that is given it with a trait and a bound | mod none {} | dep::mk!(dep::T for K where u8: Copy);
 		one that is given a header of it | mod none {} | dep::mk! { impl K { dep::gen!(); } }
 		one that is given a header of a trait for it | mod none {} | dep::mk! { impl<X> dep::Tr<X> for K { dep::gen!(); } }
 		one as an expression | mod none {} | let _ = dep::mk!(K);
@@ -465,6 +475,11 @@ describe("a type that a macro is given whose rules are not read", () => {
 		only code that builds it | dep::seq!(N in 0..2 { let k = K { x: 1 }; f(k) });
 		only a call of it | dep::show!(K(1), 2);
 		only a type with it inside | dep::show!(Vec<K>, u8);
+		only a type of a variable | dep::show!(x: K, y: K<u8>);
+		only a path that goes on behind its arguments | dep::show!(K::<u8>::A, K::<u8>::new());
+		only a loop over it | dep::show!(for x in K {}, for _ in K<u8> {});
+		only comparisons with it | dep::show!(K < 1, 2 > K, K << 1, K >> 1);
+		only a match on it | dep::show!(match x { K<1 => 2, _ => 3 });
 		only a type argument | dep::show!(size_of::<K>(), "1".parse::<K>());
 		only a question about its traits | dep::assert_impl_all!(K: Send, Sync);
 		only code to write | let q = dep::quote! { let m: K = K::new(); fn f(a: &K) -> K { a.x } };
