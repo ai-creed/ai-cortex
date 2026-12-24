@@ -22,6 +22,18 @@ const K = `pub struct K;
 pub struct J; impl J { pub fn go(&self) {} }
 pub trait T { fn go(&self); } impl T for K { fn go(&self) {} }`;
 
+/** What `K.go()` runs, where `items` stand in a module of their own, so that only they can lead to `K`. */
+const goBeside = (items: string): Promise<string[]> =>
+	callsOf(
+		{
+			"Cargo.toml": MANIFEST,
+			"src/lib.rs": `${K}\nmod m;\nfn t() { K.go(); }`,
+			"src/m.rs": `use crate::K; ${items}`,
+		},
+		"src/lib.rs::t",
+		"go",
+	);
+
 describe("a type that a macro of the repo is given", () => {
 	// What `mk!` writes never has a function `go`.
 	const CLOSED = table(`
@@ -164,7 +176,6 @@ describe("a type that a macro of the repo is given", () => {
 		]);
 	});
 
-	// In a module of their own, so that only the alias can lead from them to `K`.
 	it.each(
 		table(`
 		a macro of another crate | dep::mk!(Q);
@@ -174,18 +185,10 @@ describe("a type that a macro of the repo is given", () => {
 		rules that run one of a glob | use dep::*; macro_rules! mk { ($m:ident) => { $m!(Q); } } mk!(one);
 		rules that a second macro gives one | use dep::one; macro_rules! each { ($m:ident, $t:ty) => { $m!($t); } } macro_rules! mk { () => { each!(one, Q); } } mk!();`),
 	)("may get a method by an alias in %s", async (_n, items) => {
-		const goOf = (type: string): Promise<string[]> =>
-			callsOf(
-				{
-					"Cargo.toml": MANIFEST,
-					"src/lib.rs": `${K}\nmod m;\nfn t() { K.go(); }`,
-					"src/m.rs": `use crate::K; type Q = ${type}; ${items}`,
-				},
-				"src/lib.rs::t",
-				"go",
-			);
-		expect(await goOf("K")).toEqual(["::go"]);
-		expect(await goOf("u8")).toEqual(["src/lib.rs::K.go"]);
+		expect(await goBeside(`type Q = K; ${items}`)).toEqual(["::go"]);
+		expect(await goBeside(`type Q = u8; ${items}`)).toEqual([
+			"src/lib.rs::K.go",
+		]);
 	});
 
 	it("may get the methods of what it dereferences to", async () => {
@@ -218,5 +221,48 @@ describe("a type that a macro is given whose rules are not read", () => {
 	it.each(OPEN)("may get any method: %s", async (_n, rules, call) => {
 		const items = `${K} ${rules} ${call}`;
 		expect(await run(items, "K.go();", "go")).toEqual(["::go"]);
+	});
+
+	// An `impl` in a body holds everywhere.
+	const OPEN_IN_BODY = table(`
+		one that is given a path to it | mod none {} | dep::mk!(crate::K);
+		one that is given it between others | mod none {} | dep::mk!(u8, Vec<K>, "x");
+		one as an expression | mod none {} | let _ = dep::mk!(K);
+		one in a call of std | mod none {} | println!("{}", dep::mk!(K));
+		one in a condition | mod none {} | assert!(dep::mk!(K));`);
+
+	it.each([...OPEN, ...OPEN_IN_BODY])(
+		"may get any method in a body: %s",
+		async (_n, rules, call) => {
+			const goOf = (type: string): Promise<string[]> =>
+				goBeside(
+					`${rules} pub struct Z; fn chk() { ${call.replace(/\bK\b/u, type)} }`,
+				);
+			expect(await goOf("K")).toEqual(["::go"]);
+			expect(await goOf("Z")).toEqual(["src/lib.rs::K.go"]);
+		},
+	);
+
+	it("may get any method by one in `thread_local!`", async () => {
+		const items = "thread_local! { static X: bool = dep::mk!(K); }";
+		expect(await goBeside(items)).toEqual(["::go"]);
+	});
+
+	it.each(
+		table(`
+		a macro of std | println!("{:?}", K); let _ = vec![K]; assert!(matches!(K, K));
+		a macro of log | log::info!("{:?}", K);
+		a macro of tracing | tracing::info!(k = ?K);
+		an imported macro of tracing | use tracing::debug; debug!(k = ?K);
+		only a value | let k = K; dep::show!(k, 1);
+		only a value of it | dep::show!(K.x, K.y());
+		only a value that has the method | macro_rules! own { ($n:ident) => { impl K { fn $n() {} } } } let k = 1; dep::show!(k.go(), k.go);
+		only a path that goes on behind it | dep::show!(K::new(), crate::K::A);
+		only a string with its name | dep::show!("K", "{K}");
+		a macro of the repo | macro_rules! size { ($t:ty) => { std::mem::size_of::<$t>() } } size!(K);`),
+	)("gets no method in a body by %s", async (_n, statements) => {
+		expect(await goBeside(`fn chk() { ${statements} }`)).toEqual([
+			"src/lib.rs::K.go",
+		]);
 	});
 });

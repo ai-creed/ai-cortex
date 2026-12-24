@@ -1,7 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "../attributes.js";
 import { attributesOf, type Decl, type FileDecls } from "../declarations.js";
-import { isIdentifier, lexRust } from "../lexer.js";
+import { isIdentifier, lexRust, type Token } from "../lexer.js";
 import { isRead, macrosRun, mayImplement } from "../macro-calls.js";
 import { addTo, type ModuleGraph, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
@@ -35,10 +35,21 @@ type Openness = {
 const textIn = (source: string, node: Node): string =>
 	source.slice(node.startIndex, node.endIndex);
 
+const nameOf = (token: Token): string => token.text.replace(/^r#/u, "");
+
 const namesIn = (text: string): string[] =>
+	lexRust(text).filter(isIdentifier).map(nameOf);
+
+/** The names in a text that may be types of their own: `K` in `a::K`, but not in `K::new()` or `K.x`. */
+const typesIn = (text: string): string[] =>
 	lexRust(text)
-		.filter(isIdentifier)
-		.map((token) => token.text.replace(/^r#/u, ""));
+		.filter(
+			(token, i, all) =>
+				isIdentifier(token) &&
+				all[i - 1]?.text !== "." &&
+				!/^(?:::|\.)$/u.test(all[i + 1]?.text ?? ""),
+		)
+		.map(nameOf);
 
 const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>
 	attributesOf(node).some((a) =>
@@ -92,20 +103,22 @@ function addGiven(
 			}
 			continue;
 		}
-		// An `impl` in a body holds everywhere, and nothing else tells of one that is too deep.
-		if (
+		const macros = macrosRun(graph, file, node);
+		const isPlain =
 			!isTooDeep(node) &&
-			!mayImplement(graph, file, node) &&
-			isInFunction(node)
-		)
-			continue;
+			isInFunction(node) &&
+			!mayImplement(graph, file, node);
+		// An `impl` in a body holds everywhere, so a call there is passed over only if all that it runs is read.
+		if (macros && isPlain) continue;
 		const called = node.childForFieldName("macro");
 		const name = called ? namesIn(textIn(file.source, called)).at(-1) : "";
-		if (name && PLAIN_MACROS.has(name) && !ownMacros.has(name)) continue;
+		if (macros && name && PLAIN_MACROS.has(name) && !ownMacros.has(name))
+			continue;
 		const given = heldBy(node);
 		if (!given) continue;
-		const macros = macrosRun(graph, file, node);
 		if (macros) addShown({ macros, words: wordsIn(given) });
+		// Most macros in a body are given values, and `K::new()` is one.
+		else if (isPlain) addNames(new Set(typesIn(textIn(file.source, given))));
 		else addNames(wordsIn(node));
 	}
 }
