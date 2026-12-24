@@ -98,7 +98,7 @@ function regexAt(
 	REGEX.lastIndex = at;
 	const regex = REGEX.exec(code)?.[0];
 	if (!regex || divides === false) return regex;
-	return /[()<>"'`]/u.test(regex) ? null : undefined;
+	return /[(){}<>"'`]/u.test(regex) ? null : undefined;
 }
 
 // What only looks like an element: `<T,>(a: T) => a`.

@@ -233,6 +233,14 @@ describe("calledName", () => {
 		expect(await growth(run, 4000)).toBeLessThan(8);
 	});
 
+	it.each([
+		["a letter", "x.save(() => {\nif (a) /q/.test(b); }).save(1 / 2)"],
+		["a brace, behind a word", "x.save(() => {\nreturn /{/ }).save(1 / 2)"],
+		["no brace, in a division", "x.save(() => {\n(a) / b / 2 }).save(1 / 2)"],
+	])("takes the outer name beside a regex with %s", (_, source) =>
+		expect(found("a.ts", source, ["save", "save"], "save")).toBe(2),
+	);
+
 	it("reads no regex in a language that has none", () =>
 		expect(
 			found(
@@ -245,6 +253,16 @@ describe("calledName", () => {
 
 	it.each([
 		["a regex or a division", "a.ts", "x.save((a) /\\)/,\ny.save((b) /\\(/))"],
+		[
+			"an opening brace in a regex or a division",
+			"a.ts",
+			"x.save(() => {\nif (a) /{/.test(b); }).save(1 / 2)",
+		],
+		[
+			"a closing brace in a regex or a division",
+			"a.ts",
+			"x.save(() => {\nif (a) /}/.test(b); }).save(1 / 2)",
+		],
 		["C++ raw strings", "a.cpp", 'x.save(R"(")")",\ny.save(R"(")(")"))'],
 		["nested templates", "a.ts", "x.save(`${`)`}`,\ny.save(`${`(`}`))"],
 		["nested f-strings", "a.py", "x.save(f'{x[')']}',\ny.save(f'{x['(']}'))"],
