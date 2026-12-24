@@ -351,6 +351,64 @@ mod m { use crate::lib::borrow::Borrow; struct X; impl X { fn go(&self) {} } fn 
 		]);
 	});
 
+	const FAST = "mod fast { pub fn go() {} }";
+	const COMMON =
+		"mod common { pub mod fs { pub fn go() {} } pub use self::fs::*; }";
+
+	it.each([
+		[
+			"two lines of one module",
+			`${A} ${FAST} mod m { #[cfg(x)] pub use crate::a::*; #[cfg(not(x))] pub(crate) use crate::a::*; #[cfg(y)] pub use crate::fast::go; } use m::go;`,
+			"a.go",
+		],
+		[
+			"two modules that bring a third one",
+			`${COMMON} ${FAST} mod one { pub use crate::common::*; } mod two { pub use crate::common::*; } #[cfg(x)] use one::*; #[cfg(not(x))] use two::*; #[cfg(y)] use fast::go;`,
+			"common.fs.go",
+		],
+		[
+			"two modules, one with an item of the name",
+			`${COMMON} ${FAST} mod one { pub use crate::common::*; #[cfg(y)] pub use crate::fast::go; } mod two { pub use crate::common::*; #[cfg(y)] pub use crate::fast::go; } #[cfg(x)] use one::*; #[cfg(not(x))] use two::*;`,
+			"common.fs.go",
+		],
+		[
+			"a glob of a glob, for each cfg",
+			`${COMMON} ${FAST} mod one { #[cfg(x)] pub use crate::common::*; #[cfg(not(x))] pub use crate::common::fs::*; } mod two { pub use crate::one::*; #[cfg(y)] pub use crate::fast::go; } use two::*;`,
+			"common.fs.go",
+		],
+	])(
+		"brings the same thing on more than one way: %s",
+		async (_n, items, other) => {
+			for (const [cfg, want] of [
+				["all()", "::go"],
+				["x", "::go"],
+				["not(x)", "::go"],
+				["all(x, y)", "fast.go"],
+				["all(x, not(y))", other],
+				["all(not(x), not(y))", other],
+			]) {
+				const source = `${items} #[cfg(${cfg})] fn run() { go(); }`;
+				expect([cfg, await callsIn(source)]).toEqual([cfg, [want]]);
+			}
+		},
+	);
+
+	it("follows sixteen ways to one module, and leaves more of them open", async () => {
+		const lines = (count: number): string =>
+			Array.from(
+				{ length: count },
+				(_, i) => `#[cfg(c${i})] pub use crate::a::*;`,
+			).join(" ");
+		const callUnder = (count: number, cfg: string): Promise<string[]> =>
+			callsIn(
+				`${A} ${FAST} mod m { ${lines(count)} #[cfg(y)] pub use crate::fast::go; } use m::go; #[cfg(all(${cfg}))] fn run() { go(); }`,
+			);
+		expect(await callUnder(16, "c15, not(c0), not(y)")).toEqual(["a.go"]);
+		expect(await callUnder(17, "c16, not(c0), not(y)")).toEqual(["::go"]);
+		expect(await callUnder(17, "c0, not(y)")).toEqual(["a.go"]);
+		expect(await callUnder(17, "y")).toEqual(["fast.go"]);
+	});
+
 	it("brings a trait where the caller is under the same cfg", async () => {
 		const items = `#[cfg(windows)] mod util { ${TRAIT} } use util::*;`;
 		expect(

@@ -174,6 +174,15 @@ type Seen = {
 	veiled: boolean;
 };
 
+/** Whether a module that is read on the way `a` gives all that it gives on the way `b`, wherever that one is there. */
+const covers = (a: Seen, b: Seen): boolean =>
+	(b.gated || !a.gated) &&
+	(b.veiled || !a.veiled) &&
+	a.under.every((c) => b.under.includes(c)) &&
+	a.nearer.every((way) =>
+		b.nearer.some((other) => other.every((c) => way.includes(c))),
+	);
+
 /** Whether a target is code of the repo. */
 export const isOurs = ({ kind }: Target): boolean =>
 	kind !== "outside" && kind !== "unknown";
@@ -283,17 +292,16 @@ function lookup(
 	const result: Lookup = { found: [], gated: true, ways, ...noDoubt() };
 	let ofModule = 0; // how much of what is found stands in the module itself
 	let isNamed = false; // by what a macro is seen to define
-	const queue: Seen[] = [
-		{
-			at: module,
-			from: viewer,
-			gated: false,
-			under: [],
-			nearer: [],
-			veiled: false,
-		},
-	];
-	const seen = new Set([`${module.id}:${viewer.id}`]);
+	const start: Seen = {
+		at: module,
+		from: viewer,
+		gated: false,
+		under: [],
+		nearer: [],
+		veiled: false,
+	};
+	const queue = [start];
+	const seen = new Map([[`${module.id}:${viewer.id}`, [start]]]);
 	// The queue grows while it is read.
 	for (const { at, from, gated, under, nearer, veiled: isVeiled } of queue) {
 		let veiled = isVeiled;
@@ -390,17 +398,23 @@ function lookup(
 				const conditions = conditionsFor(imp, source);
 				const inDoubt = gated || isConditional(conditions, at);
 				if (source.kind === "module") {
-					const key = `${source.module.id}:${at.id}`;
-					if (seen.has(key)) continue;
-					seen.add(key);
-					queue.push({
+					const next: Seen = {
 						at: source.module,
 						from: at,
 						gated: inDoubt,
 						under: [...under, ...conditions],
 						nearer: unless ?? [],
 						veiled,
-					});
+					};
+					const key = `${source.module.id}:${at.id}`;
+					const earlier = seen.get(key) ?? [];
+					if (earlier.some((way) => covers(way, next))) continue;
+					if (earlier.length >= MOST_WAYS) {
+						result.unresolved = true;
+						continue;
+					}
+					seen.set(key, [...earlier, next]);
+					queue.push(next);
 				} else if (source.kind === "outside") {
 					if (outsideBrings(source.path, name, ns))
 						result.outside.push([...source.path, name]);
