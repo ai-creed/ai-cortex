@@ -79,6 +79,7 @@ export type InherentImpl = ImplHeader & { methods: Map<string, Method[]> };
 
 export type TraitImpl = ImplHeader & {
 	item: ImplDecl;
+	scope: Scope; // of its header
 	trait: TraitRef;
 	plain: boolean; // its trait has no arguments, so two such impls of one trait cannot cover one type
 	written: Map<string, Method[]>;
@@ -454,6 +455,7 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 		const own = {
 			...header,
 			item: impl,
+			scope,
 			plain: !hasTraitArgs(impl.trait),
 			written: byName,
 			writtenWays: header.ways,

@@ -20,7 +20,12 @@ import {
 import { words } from "../std-table.js";
 import type { SelfForm, Ty } from "../types.js";
 import { isDeclaredByMacro } from "./aliases.js";
-import { type Dependencies, dependenciesOf, tableOf } from "./dependencies.js";
+import {
+	type Dependencies,
+	dependenciesOf,
+	isListed,
+	tableOf,
+} from "./dependencies.js";
 import {
 	type Form,
 	inherentKey,
@@ -822,8 +827,8 @@ export function filledCandidates(
 	return implsAmong(filled, type)
 		.filter(
 			(impl) =>
-				// Of the traits of std, only the functions without `self` are in no table.
-				(impl.trait.k !== "std" || isPath) &&
+				// The tables leave out the functions without `self`.
+				(isPath || !isListed(env.index, impl.scope, impl.trait)) &&
 				mayBeFilled(env.index, impl, name) &&
 				declaredForms(query, impl.trait) === null &&
 				inScope(query, impl.trait) !== "out" &&

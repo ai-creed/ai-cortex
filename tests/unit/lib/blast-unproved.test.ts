@@ -434,10 +434,11 @@ const OUTSIDE = (items: string) => ({
 	"Cargo.toml": `${MANIFEST}[dependencies]\ndep = "1"\n`,
 	[LIB]: `pub mod local { pub fn style(_: u8) {} }\nuse dep::with::*;\n${items}\npub fn run() { use ::dep::style; style(1); }\n`,
 });
-const LOCK = {
-	"Cargo.toml": `${MANIFEST}[dependencies]\nanyhow = "1"\n`,
-	"Cargo.lock": '[[package]]\nname = "anyhow"\nversion = "1.0.105"\n',
-};
+const locked = (name: string, version: string) => ({
+	"Cargo.toml": `${MANIFEST}[dependencies]\n${name} = "1"\n`,
+	"Cargo.lock": `[[package]]\nname = "${name}"\nversion = "${version}"\n`,
+});
+const LOCK = locked("anyhow", "1.0.105");
 const PROVED = [1, 0, "full"];
 const UNPROVED = [0, 1, "partial"];
 // The type has the key of the function, and the uses of a type are not all listed.
@@ -469,6 +470,16 @@ it.each<[string, Record<string, string>, string, (number | string)[]]>([
 		UNPROVED,
 	],
 	["a trait of one glob", { ...LOCK, [LIB]: RIVAL }, "a.K.go", PROVED],
+	[
+		"a method beside a macro in the impl of a trait that has no such method",
+		{
+			...locked("serde", "1.0.228"),
+			[LIB]:
+				"use serde::Deserializer;\npub struct V(u8);\nimpl V { pub fn see(&self) {} }\nimpl<'de> Deserializer<'de> for V { serde::forward_to_deserialize_any! { bool } }\npub fn run() { let v = V(1); v.see(); }\n",
+		},
+		"V.see",
+		PROVED,
+	],
 	[
 		"a method beside an impl for the alias of a macro",
 		{ [LIB]: `${ALIAS}al!(Q, K);\nimpl Q { gen!(); }\n` },

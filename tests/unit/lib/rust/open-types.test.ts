@@ -618,6 +618,38 @@ macro_rules! own_more { () => { fn go(&self) {} fn more(&self) {} } }`;
 		},
 	);
 
+	const READ = "1.0.228";
+	const TAKER = "serde::Deserializer";
+	it.each<[string, string, string, string, string]>([
+		[READ, TAKER, "X", "let x = X; x.go();", "X.go"],
+		[READ, TAKER, "X", "let x: Box<X> = make(); x.go();", "X.go"],
+		[READ, "serde::de::Deserializer", "X", "X.go();", "X.go"],
+		[READ, "serde::Deserializer as Other", "X", "X.go();", "X.go"],
+		[READ, TAKER, "Y", "Y.go();", "U.go"],
+		[READ, TAKER, "&mut Y", "(&mut Y).go();", "U.go"],
+		[READ, "serde::ser::SerializeMap", "Y", "Y.end();", "::end"],
+		// Only the methods that take `self` were read.
+		[READ, "serde::Deserialize", "Y", "Y::take();", "::take"],
+		[READ, "serde::Unlisted", "X", "X.go();", "::go"],
+		["1.999.0", TAKER, "X", "X.go();", "::go"],
+		["0.9.0", TAKER, "X", "X.go();", "::go"],
+	])(
+		"brings what the trait of a dependency has where that was read: %s %s for %s, %s",
+		async (version, path, type, call, to) => {
+			const trait = path.split(/::| as /u).at(-1);
+			const items = `${ITEMS} pub trait Z { fn end(&self) {} fn take() {} } use ${path}; impl ${trait} for ${type} { serde::forward_to_deserialize_any! { bool } }`;
+			const files = {
+				"Cargo.toml": `${MANIFEST}serde = "1"\n`,
+				"Cargo.lock": `[[package]]\nname = "serde"\nversion = "${version}"\n`,
+				"src/lib.rs": `${items}\nfn t() { ${call} }`,
+			};
+			const name = to.split(/::|\./u).at(-1)!;
+			expect(await callsOf(files, "src/lib.rs::t", name)).toEqual([
+				to.startsWith("::") ? to : `src/lib.rs::${to}`,
+			]);
+		},
+	);
+
 	it("may bring the target of a Deref", async () => {
 		const items = `${ITEMS} pub struct K; impl std::ops::Deref for K { dep::gen!(); }`;
 		expect(await run(items, "K.go();", "go")).toEqual(["::go"]);

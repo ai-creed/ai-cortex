@@ -27,6 +27,17 @@ export function tableOf(
 		: undefined;
 }
 
+/** Whether the tables hold every method of a trait from outside the repo that takes `self`. `scope`: where it is named. */
+export const isListed = (
+	index: MethodIndex,
+	scope: Scope,
+	trait: TraitRef,
+): boolean =>
+	trait.k === "std" ||
+	(trait.k === "dep" &&
+		tableOf(index, scope, trait.path[0])?.traits.has(trait.path.at(-1)!) ===
+			true);
+
 // Where a type may stand so that no trait can: a parameter, a field, a result, and what is inside of these.
 const WRAPPING = new Set([
 	"reference_type",
