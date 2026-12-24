@@ -80,7 +80,8 @@ const proved = (target: string, ...others: string[]): Answer => ({
 const A = "pub trait A { fn hit(self) where Self: Sized; }\n";
 const W = "pub struct W<X>(pub X);\n";
 const P = "pub trait P {}\n";
-const BLANKET = "pub trait B { fn hit(&self); }\nimpl<T> B for T { fn hit(&self) {} }";
+const BLANKET =
+	"pub trait B { fn hit(&self); }\nimpl<T> B for T { fn hit(&self) {} }";
 
 describe("an impl whose header is too large to read", () => {
 	const shapes: [string, string, string, string][] = [
@@ -123,16 +124,11 @@ pub fn call() { [1u8].hit() }`;
 		["a method", "hit", `W(${VALUE}).hit()`],
 		["a method by the type", "hit", `W::hit(&W(${VALUE}))`],
 		["a function", "make", "W::make()"],
-	])(
-		"is not proved for an inherent impl: %s",
-		async (_name, name, call) => {
-			const source = `${W}impl W<${BIG}> { pub fn hit(&self) {} pub fn make() {} }
+	])("is not proved for an inherent impl: %s", async (_name, name, call) => {
+		const source = `${W}impl W<${BIG}> { pub fn hit(&self) {} pub fn make() {} }
 pub fn call() { ${call}; }`;
-			expect(await answersFor(source, name)).toEqual(
-				unproved(name, `W.${name}`),
-			);
-		},
-	);
+		expect(await answersFor(source, name)).toEqual(unproved(name, `W.${name}`));
+	});
 
 	it("is not proved to give the default method of its trait", async () => {
 		const source = `pub trait A { fn hit(&self) {} }
@@ -156,28 +152,25 @@ pub fn call() { [${VALUE}].hit() }`;
 		}
 	});
 
-	it("is not proved for a trait object with too many arguments", async () => {
-		const source = (type: string, receiver: string): string =>
-			`pub trait A { fn hit(&self); }
+	it.each([
+		["arguments", `Fn(${many("u8")})`, "Fn(u8)"],
+		["parts of an argument", `Fn(${BIG})`, "Fn(u8)"],
+		["parts of what it returns", `Fn(u8) -> ${BIG}`, "Fn(u8) -> u8"],
+		["parts of a type argument", `PartialEq<${BIG}>`, "PartialEq<u8>"],
+	])(
+		"is not proved for a trait object with too many %s",
+		async (_name, type, small) => {
+			const answer = (type: string, receiver: string) =>
+				answersFor(`pub trait A { fn hit(&self); }
 impl A for Box<dyn ${type}> { fn hit(&self) {} }
-pub fn call(b: Box<dyn ${receiver}>) { b.hit() }`;
-		for (const [type, small] of [
-			[`Fn(${many("u8")})`, "Fn(u8)"],
-			[`Fn(${BIG})`, "Fn(u8)"],
-			[`Fn(u8) -> ${BIG}`, "Fn(u8) -> u8"],
-			[`PartialEq<${BIG}>`, "PartialEq<u8>"],
-		]) {
+pub fn call(b: Box<dyn ${receiver}>) { b.hit() }`);
 			for (const receiver of [type, small])
-				expect([small, await answersFor(source(type, receiver))]).toEqual([
-					small,
+				expect(await answer(type, receiver)).toEqual(
 					unproved("hit", "A.hit", "Box.hit"),
-				]);
-			expect([small, await answersFor(source(small, small))]).toEqual([
-				small,
-				proved("Box.hit", "A.hit"),
-			]);
-		}
-	});
+				);
+			expect(await answer(small, small)).toEqual(proved("Box.hit", "A.hit"));
+		},
+	);
 
 	// The length of an array is not kept, so that no impl for one certainly fits.
 	it.each([

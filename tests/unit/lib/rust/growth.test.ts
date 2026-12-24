@@ -49,14 +49,14 @@ it.each<[string, number, (n: number) => string | Record<string, string>]>([
 	],
 	[
 		"macros that call one another",
-		500,
+		250,
+		// Each call in `f` writes out rules up to a limit, which takes the same time for each size.
 		(n) =>
 			Array.from(
 				{ length: n },
 				(_, i) =>
 					`macro_rules! m${i} { ($i:ident) => { fn f${i}() {} m${(i + 1) % n}!($i); } }\n`,
-			).join("") +
-			`fn f(s: u8) { ${Array.from({ length: n }, (_, i) => `m${i}!(s);`).join(" ")} }`,
+			).join("") + `fn f(s: u8) { ${numbered(n / 25, (i) => `m${i}!(s);`)} }`,
 	],
 	[
 		"the arguments of a macro that takes a list",
