@@ -618,6 +618,7 @@ export function implsAmong(
 	{ all, byTarget }: ImplsOfTrait,
 	type: Ty,
 ): readonly TraitImpl[] {
+	if (all.length === 0) return all;
 	const key = targetKey(type);
 	if (key === null || key === OUTSIDE || deepBase(type)) return all;
 	return [key, OUTSIDE, "*"].flatMap((k) => byTarget.get(k) ?? []);
