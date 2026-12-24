@@ -59,6 +59,14 @@ type Macros = Known & {
 	outcomes: ReadonlyMap<string, Outcome>;
 	implementing: ReadonlySet<string>; // those that may write an `impl`
 	opaque: ReadonlySet<string>; // those that may run a macro whose rules are not read
+	renaming: ReadonlyMap<string, Renaming>; // those that may write an alias
+};
+
+/** What the rules of a macro hold that may write an alias of a type. */
+export type Renaming = {
+	aliases: Set<string>; // "$" for a name that it is given
+	names: Set<string>;
+	runs: Set<string>; // the others that it calls
 };
 
 // What these match does not start with `::`.
@@ -317,11 +325,59 @@ function isImpl(tokens: Tokens, i: number): boolean {
 	if (tokens.text(i) !== "impl" || !tokens.isWord(i)) return false;
 	if (BEFORE_IMPL_TYPE.has(tokens.text(i - 1))) return false;
 	if (!["(", ","].includes(tokens.text(i - 1))) return true;
-	// In a list only a header has `for`, and only a macro is given the word alone.
+	// In a list only a header has parameters or `for`, and only a macro is given the word alone.
+	if (tokens.text(i + 1) === "<") return true;
 	let at = i + 1;
 	while (at < tokens.list.length && !/^[,;){]$|^for$/u.test(tokens.text(at)))
 		at = (tokens.closers.get(at) ?? at) + 1;
 	return at === i + 1 || ["for", "{"].includes(tokens.text(at));
+}
+
+/** Where the body of the `impl` or trait ends whose keyword stands at `i`. */
+function endOfBody(tokens: Tokens, i: number): number {
+	let at = i + 1;
+	while (
+		at < tokens.list.length &&
+		!/^(?:[{;]|impl|trait)$/u.test(tokens.text(at))
+	)
+		at = (tokens.closers.get(at) ?? at) + 1;
+	return tokens.closers.get(at) ?? i;
+}
+
+/** Whether the `type` at `i` starts an item. A macro may also take it as a word of its own. */
+function definesType(tokens: Tokens, i: number): boolean {
+	const behind = tokens.isVariable(i + 1) ? i + 3 : i + 2;
+	return (
+		["=", "<"].includes(tokens.text(behind)) ||
+		(tokens.text(behind) === "$" && tokens.text(behind + 1) === "(")
+	);
+}
+
+/**
+ * Tells of each token in turn which name it makes an alias: "$" for one that a macro is given. A type of an `impl` or a
+ * trait is none.
+ */
+function aliasReader(tokens: Tokens): (i: number) => string | undefined {
+	let bodyEnd = 0;
+	let isInUse = false;
+	return (i) => {
+		const text = tokens.text(i);
+		if (text === ";" || text === "=>") isInUse = false;
+		if (isInUse && tokens.isVariable(i)) return "$";
+		if (!tokens.isWord(i) || tokens.text(i - 1) === "$") return undefined;
+		if (text === "macro_rules") bodyEnd = 0;
+		else if (text === "trait" || isImpl(tokens, i))
+			bodyEnd = Math.max(bodyEnd, endOfBody(tokens, i));
+		else if (text === "use") isInUse = tokens.text(i + 1) !== "<";
+		const isAlias =
+			text === "type"
+				? i >= bodyEnd && definesType(tokens, i)
+				: isInUse && text === "as";
+		// `as _` gives no name.
+		return isAlias && tokens.text(i + 1) !== "_"
+			? (tokens.name(i + 1) ?? "$")
+			: undefined;
+	};
 }
 
 /**
@@ -367,16 +423,49 @@ function mayRunUnread(
 	);
 }
 
+/** The call of a macro in the rules of another one. */
+type InnerCall = { by: string; tokens: Tokens; from: number; to: number };
+
+/** Adds the macros that have one of `renaming` write an alias. */
+function addRenaming(
+	renaming: Map<string, Renaming>,
+	calls: ReadonlyMap<string, readonly InnerCall[]>,
+): void {
+	// The map grows while it is read.
+	for (const macro of renaming.keys())
+		for (const { by, tokens, from, to } of calls.get(macro) ?? []) {
+			const into = renamingOf(renaming, by);
+			into.runs.add(macro);
+			for (let i = from; i < to; i++) {
+				const name = tokens.isVariable(i) ? "$" : tokens.name(i);
+				if (name !== undefined) into.aliases.add(name);
+			}
+		}
+}
+
+function renamingOf(all: Map<string, Renaming>, macro: string): Renaming {
+	const found = all.get(macro) ?? {
+		aliases: new Set(),
+		names: new Set(),
+		runs: new Set(),
+	};
+	all.set(macro, found);
+	return found;
+}
+
 /**
- * The macros with an `impl` in their text, and those that may run one whose rules are not read. Each with those that name
- * or write one of them.
+ * The macros with an `impl` or an alias in their text, and those that may run one whose rules are not read. Each with
+ * those that name or write one of them.
  */
 function textsRead(
 	known: Known,
 	definitions: ReadonlyMap<string, readonly Definition[]>,
-): Pick<Macros, "implementing" | "opaque"> {
+): Pick<Macros, "implementing" | "opaque" | "renaming"> {
 	const implementing = new Set<string>();
 	const opaque = new Set<string>();
+	const renaming = new Map<string, Renaming>();
+	const calls = new Map<string, InnerCall[]>();
+	const names = new Map<string, Set<string>>();
 	const naming = new Map<string, string[]>();
 	const byFile = new Map<Tokens, Definition[]>();
 	const attributes = new Map<string, Set<string>>();
@@ -389,16 +478,34 @@ function textsRead(
 	for (const [tokens, list] of byFile) {
 		const starts = new Map(list.map((d) => [d.open, d.name]));
 		const around: { name: string; end: number }[] = [];
+		const aliasAt = aliasReader(tokens);
+		const readTo = new Map<string, number>(); // the end of the last call of each macro
 		for (let i = 0; i < tokens.list.length; i++) {
 			while (around.length > 0 && around.at(-1)!.end <= i) around.pop();
 			const by = around.at(-1)?.name;
 			const name = starts.get(i);
+			const alias = aliasAt(i);
 			if (by !== undefined) {
 				if (isImpl(tokens, i)) implementing.add(by);
 				if (mayRunUnread(known, tokens, i, attributes.get(by)!)) opaque.add(by);
-				const named = name ?? tokens.name(i);
+				if (alias !== undefined) renamingOf(renaming, by).aliases.add(alias);
+				const word = tokens.name(i);
+				if (word !== undefined)
+					names.set(by, (names.get(by) ?? new Set()).add(word));
+				const named = name ?? word;
 				if (named !== undefined && definitions.has(named))
 					addTo(naming, named, by);
+				const to = tokens.closers.get(i + 2);
+				if (
+					word !== undefined &&
+					definitions.has(word) &&
+					tokens.text(i + 1) === "!" &&
+					to !== undefined &&
+					i >= (readTo.get(word) ?? 0)
+				) {
+					addTo(calls, word, { by, tokens, from: i + 3, to });
+					readTo.set(word, to);
+				}
 			}
 			if (name !== undefined)
 				around.push({
@@ -411,7 +518,10 @@ function textsRead(
 	for (const macros of [implementing, opaque])
 		for (const name of macros)
 			for (const by of naming.get(name) ?? []) macros.add(by);
-	return { implementing, opaque };
+	addRenaming(renaming, calls);
+	for (const [name, found] of renaming)
+		found.names = names.get(name) ?? new Set();
+	return { implementing, opaque, renaming };
 }
 
 function rootsOf(graph: ModuleGraph): Roots {
@@ -798,6 +908,26 @@ export function isRead(graph: ModuleGraph, macro: string): boolean {
 /** Whether a macro of the repo may write an `impl`. */
 export const writesImpl = (graph: ModuleGraph, macro: string): boolean =>
 	macrosOf(graph).implementing.has(macro);
+
+/** The macros of the repo that may write an alias. */
+export const renamingMacros = (
+	graph: ModuleGraph,
+): ReadonlyMap<string, Renaming> => macrosOf(graph).renaming;
+
+/** The names in the arguments of a call of `macros` that may become aliases there. */
+export function aliasesGiven(
+	graph: ModuleGraph,
+	given: string,
+	macros: readonly string[],
+): string[] {
+	const { renaming } = macrosOf(graph);
+	const isAny = macros.some((name) => renaming.get(name)?.aliases.has("$"));
+	if (!isAny && !/\b(?:type|use)\b/u.test(given)) return [];
+	const tokens = Tokens.of(given);
+	const aliasAt = aliasReader(tokens);
+	const read = isAny ? (i: number) => tokens.name(i) : aliasAt;
+	return tokens.list.flatMap((_, i) => read(i) ?? []);
+}
 
 /** Whether the macro call at `node` may write an `impl`. */
 export function mayImplement(

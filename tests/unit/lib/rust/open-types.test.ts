@@ -68,6 +68,7 @@ describe("a type that a macro of the repo is given", () => {
 	const OPEN = table(`
 		an impl with the method | ${GO} macro_rules! mk { ($t:ty) => { impl Go for $t { fn go(self) {} } } } | mk!(K);
 		the method itself | macro_rules! mk { ($t:ty) => { impl $t { pub fn go(&self) {} } } } | mk!(K);
+		the method in an impl with two parameters | macro_rules! mk { ($($t:ty),*) => { $(impl<'a, 'b> $t { pub fn go(&self) {} })* } } | mk!(K);
 		the method through a second macro | macro_rules! one { ($t:ty, $n:ident) => { impl $t { pub fn $n(&self) {} } } } macro_rules! mk { ($t:ty) => { one!($t, go); } } | mk!(K);
 		the method through a third macro | macro_rules! one { ($t:ty, $n:ident) => { impl $t { pub fn $n(&self) {} } } } macro_rules! two { ($n:ident, $t:ty) => { one!($t, $n); } } macro_rules! mk { ($t:ty) => { two!(go, $t); } } | mk!(K);
 		the method in tokens | macro_rules! mk { ($($t:tt)*) => { $($t)* } } | mk! { impl K { pub fn go(&self) {} } }
@@ -187,6 +188,62 @@ describe("a type that a macro of the repo is given", () => {
 	)("may get a method by an alias in %s", async (_n, items) => {
 		expect(await goBeside(`type Q = K; ${items}`)).toEqual(["::go"]);
 		expect(await goBeside(`type Q = u8; ${items}`)).toEqual([
+			"src/lib.rs::K.go",
+		]);
+	});
+
+	const AL = "macro_rules! al { ($a:ident, $t:ty) => { type $a = $t; } }";
+	const ITEMS = "macro_rules! items { ($($t:tt)*) => { $($t)* } }";
+	it.each(
+		table(`
+		a macro writes | ${AL} al!(Q, K);
+		a macro writes through a second one | ${AL} macro_rules! two { ($a:ident, $t:ty) => { al!($a, $t); } } two!(Q, K);
+		a macro writes through one that it is given | ${AL} macro_rules! run { ($m:ident, $($t:tt)*) => { $m!($($t)*); } } run!(al, Q, K);
+		a macro names | macro_rules! al { ($t:ty) => { type Q = $t; } } al!(K);
+		a macro names in the call of a second one | ${AL} macro_rules! two { ($t:ty) => { al!(Q, $t); } } two!(K);
+		a macro writes for a type that it names | macro_rules! al { ($a:ident) => { type $a = K; } } al!(Q);
+		a macro writes without arguments | macro_rules! al { () => { type Q = K; } } al!();
+		a macro writes beside an impl | macro_rules! al { ($a:ident, $t:ty) => { impl Drop for J { fn drop(&mut self) {} } type $a = $t; } } al!(Q, K);
+		a macro is given | ${ITEMS} items! { type Q = K; }
+		a macro is given as an item | macro_rules! one { ($i:item) => { $i } } one! { type Q = K; }
+		a macro is given as an import | ${ITEMS} items! { use crate::K as Q; }
+		a macro writes as an import | macro_rules! us { ($t:ident, $a:ident) => { use crate::$t as $a; } } us!(K, Q);
+		a macro writes for another alias | ${AL} type P = K; al!(Q, P);
+		stands for one that a macro writes | ${AL} al!(P, K); type Q = P;
+		a macro writes for one that a macro writes | ${AL} al!(P, K); al!(Q, P);
+		has a macro as its type | macro_rules! ty { ($t:ty) => { $t } } type Q = ty!(K);
+		is generic | type Id<X> = X; type Q = Id<K>;
+		is generic and has a default | type Q<X = K> = X;`),
+	)("may get a method by an alias that %s", async (_n, alias) => {
+		for (const [rules, call] of [
+			[GIVES, "mk!(Q);"],
+			["", "dep::mk!(Q);"],
+		]) {
+			for (const items of [
+				`${alias} ${rules} ${call}`,
+				`${rules} fn chk() { ${alias} ${call} }`,
+			]) {
+				expect(await goBeside(items)).toEqual(["::go"]);
+				const other = items.replaceAll(/(?:crate::)?\bK\b/gu, "crate::J");
+				expect(await goBeside(other)).toEqual(["src/lib.rs::K.go"]);
+			}
+		}
+	});
+
+	it.each(
+		table(`
+		an alias that no macro is given | ${AL} al!(Q, K); mk!(Z);
+		an associated type | pub trait Tr { type Out; } macro_rules! out { ($t:ty, $o:ty) => { impl Tr for $t { type Out = $o; } } } out!(K, Z); mk!(Z);
+		an associated type of several impls | pub trait Tr { type Out; } macro_rules! out { ($($t:ty),*) => { $(impl<'a, 'b> Tr for $t { type Out = Z; })* } } out!(K); mk!(Z); mk!(Out);
+		an associated type that it is given |pub trait Tr { type Out; } ${ITEMS} items! { impl Tr for K { type Out = Z; } } mk!(Z);
+		the type of a trait | macro_rules! def { ($n:ident, $t:ty) => { pub trait $n { type Out; fn of(_: &$t); } } } def!(Tr, K); mk!(Z);
+		the word alone | macro_rules! word { (type $a:ident $t:ty) => { word!(type $a) }; (type $a:ident) => {}; } word!(type Q K); macro_rules! mq { ($q:ident) => { impl Z { pub fn go(&self) {} } } } mq!(Q);
+		an import without a name | macro_rules! us { ($t:ty) => { use std::fmt::Debug as _; fn a(_: $t) {} } } us!(K); mk!(Z);
+		a trait for the type that another one gives it | pub trait Tr { type Out; } impl Tr for K { type Out = Z; } type Q = <K as Tr>::Out; pub trait Go { fn go(&self) {} } macro_rules! im { ($t:ty) => { impl Go for $t {} } } im!(Q);
+		an import of its own name |macro_rules! us { ($t:ident) => { use crate::$t; } } mod u { us!(K); } mk!(Z);
+		an alias of the type beside it | ${AL} al!(Q, Z); al!(R, K); mk!(Q);`),
+	)("gets no method by a macro that writes %s", async (_n, items) => {
+		expect(await goBeside(`pub struct Z; ${GIVES} ${items}`)).toEqual([
 			"src/lib.rs::K.go",
 		]);
 	});

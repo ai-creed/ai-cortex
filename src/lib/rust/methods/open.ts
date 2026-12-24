@@ -2,7 +2,14 @@ import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "../attributes.js";
 import { attributesOf, type Decl, type FileDecls } from "../declarations.js";
 import { isIdentifier, lexRust } from "../lexer.js";
-import { isRead, macrosRun, mayImplement, writesImpl } from "../macro-calls.js";
+import {
+	aliasesGiven,
+	isRead,
+	macrosRun,
+	mayImplement,
+	renamingMacros,
+	writesImpl,
+} from "../macro-calls.js";
 import { pathTo } from "../macro-statements.js";
 import { Tokens } from "../macro-tokens.js";
 import { addTo, type ModuleGraph, segmentsIn } from "../module-graph.js";
@@ -32,6 +39,14 @@ type Openness = {
 	names: Set<string>;
 	given: Map<string, Given[]>;
 	rules: Map<string, ReadonlySet<string>[]>; // the words in the rules of each macro that may write an `impl`
+	renamed: Renamed[];
+};
+
+/** A macro call that may make one of the names in its arguments an alias of a type that it is given. */
+type Renamed = {
+	aliases: readonly string[];
+	words: ReadonlySet<string>;
+	writers: readonly string[]; // the macros that write the alias
 };
 
 const textIn = (source: string, node: Node): string =>
@@ -99,6 +114,7 @@ function addGiven(
 		"macro_definition",
 		"macro_invocation",
 	]);
+	const renaming = renamingMacros(graph);
 	for (const node of nodes) {
 		if (!node) continue;
 		if (node.type === "macro_definition") {
@@ -111,6 +127,15 @@ function addGiven(
 			continue;
 		}
 		const macros = macrosRun(graph, file, node);
+		const given = heldBy(node);
+		const words = wordsIn(given);
+		if (given) {
+			const writers = (macros ?? []).filter((m) => renaming.has(m));
+			const text = textIn(file.source, given);
+			const aliases = aliasesGiven(graph, text, writers);
+			if (writers.length > 0 || aliases.length > 0)
+				into.renamed.push({ aliases, words, writers });
+		}
 		const isPlain =
 			!isTooDeep(node) &&
 			isInFunction(node) &&
@@ -121,9 +146,8 @@ function addGiven(
 		const name = called ? namesIn(textIn(file.source, called)).at(-1) : "";
 		if (macros && name && PLAIN_MACROS.has(name) && !ownMacros.has(name))
 			continue;
-		const given = heldBy(node);
 		if (!given) continue;
-		if (macros) addShown({ macros, words: wordsIn(given) });
+		if (macros) addShown({ macros, words });
 		// Most macros in a body are given values or code, which name types for other reasons.
 		else if (isPlain)
 			addNames(new Set(argumentsIn(textIn(file.source, given))));
@@ -138,6 +162,7 @@ function read(index: MethodIndex): Openness {
 		names: new Set(),
 		given: new Map(),
 		rules: new Map(),
+		renamed: [],
 	};
 	const { keys, names, given, rules } = open;
 	const files = [...graph.files.values()];
@@ -181,29 +206,91 @@ function read(index: MethodIndex): Openness {
 		for (const name of all)
 			given.set(name, [...(given.get(name) ?? []), ...calls]);
 	}
+	const behind = behindAliases(index, open);
 	// A macro that is given one whose rules are not read may run it for what stands in its own rules. The set grows while
 	// it is read.
 	for (const name of names) {
 		for (const original of originals.get(name) ?? []) names.add(original);
+		for (const next of behind.get(name) ?? []) names.add(next);
 		for (const words of rules.get(name) ?? [])
 			for (const word of words) names.add(word);
 	}
 	return open;
 }
 
+/**
+ * What a macro may add to with a name that another one may write as an alias: which type it is one of does not show, so
+ * it may be any in the same call. Opens those names that a macro is given which may write an `impl`. Beside names, the
+ * keys are the numbers of calls, and `given` and `rules` with the name of a macro.
+ */
+function behindAliases(
+	{ graph, aliases: { types } }: MethodIndex,
+	{ names, given, renamed }: Openness,
+): Map<string, string[]> {
+	const behind = new Map<string, string[]>();
+	const openIfGiven = (alias: string, own?: ReadonlySet<string>): void => {
+		const adds = ({ macros, words }: Given): boolean =>
+			words !== own &&
+			(macros?.some((m) => writesImpl(graph, m)) ?? words.has("impl"));
+		if (given.get(alias)?.some(adds)) names.add(alias);
+	};
+	for (const [macro, { aliases, names, runs }] of renamingMacros(graph)) {
+		for (const alias of aliases) {
+			if (alias === "$" || types.has(alias)) continue;
+			addTo(behind, alias, `given ${macro}`);
+			openIfGiven(alias);
+		}
+		addTo(behind, `given ${macro}`, `rules ${macro}`);
+		for (const name of names) addTo(behind, `rules ${macro}`, name);
+		for (const inner of runs) {
+			addTo(behind, `given ${inner}`, `given ${macro}`);
+			addTo(behind, `rules ${macro}`, `rules ${inner}`);
+		}
+	}
+	for (const [i, { aliases, words, writers }] of renamed.entries()) {
+		for (const alias of aliases) {
+			if (types.has(alias)) continue;
+			addTo(behind, alias, `${i}`);
+			openIfGiven(alias, words);
+		}
+		for (const word of words) addTo(behind, `${i}`, word);
+		for (const macro of writers) {
+			addTo(behind, `given ${macro}`, `${i}`);
+			addTo(behind, `${i}`, `rules ${macro}`);
+		}
+	}
+	return behind;
+}
+
 /** The names that the aliases of the repo stand for. An alias of `Vec<K>` is none of `K`. */
 function originalsIn(files: readonly FileDecls[]): Map<string, string[]> {
 	const found = new Map<string, string[]>();
+	const items: { alias: string; name: string; words: string[] }[] = [];
 	for (const { tree, source, uses, localUses } of files) {
+		const wordsIn = (node: Node | null): string[] =>
+			node ? namesIn(textIn(source, node)) : [];
 		for (const { alias, path } of [...uses, ...localUses])
 			if (alias && alias !== "_") addTo(found, alias, path.at(-1)!);
 		for (const node of tree.rootNode.descendantsOfType("type_item")) {
 			const type = node?.childForFieldName("type");
 			if (!node || !type || !isTypeAlias(node)) continue;
-			const [alias] = namesIn(textIn(source, node.childForFieldName("name")!));
-			const name = segmentsIn(unwrapped(type), source)?.at(-1);
-			if (alias && name) addTo(found, alias, name);
+			const [alias] = wordsIn(node.childForFieldName("name"));
+			const inner = unwrapped(type);
+			const parameters = wordsIn(node.childForFieldName("type_parameters"));
+			const isMade = inner.type === "macro_invocation";
+			const name = isMade ? "" : segmentsIn(inner, source)?.at(-1);
+			if (!alias || name === undefined) continue;
+			// The default of a parameter may be the type.
+			if (parameters.includes(name))
+				items.push({ alias, name: "", words: parameters });
+			else items.push({ alias, name, words: wordsIn(inner) });
 		}
+	}
+	const aliases = new Set([...found.keys(), ...items.map((it) => it.alias)]);
+	for (const { alias, name, words } of items) {
+		// Another alias, or a macro, may stand for any type that it is given.
+		for (const original of name && !aliases.has(name) ? [name] : words)
+			addTo(found, alias, original);
 	}
 	return found;
 }
