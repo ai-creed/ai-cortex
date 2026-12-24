@@ -417,6 +417,7 @@ class Builder {
 			return true;
 		};
 
+		let isFound = false; // a file that a `path` names
 		for (const { dir, relative, conditions: ofHome } of homes) {
 			const base = joinPath(dir, relative ?? "");
 			const folder = joinPath(base, mod.name);
@@ -431,8 +432,16 @@ class Builder {
 							]
 						: [{ file, dir: dirOf(file), relative: null }];
 				const under = [...ofHome, ...this.crate.conditions.own(when)];
-				if (!places.map((place) => read(place, under)).some(Boolean))
-					entry(UNKNOWN, under);
+				if (places.map((place) => read(place, under)).some(Boolean)) {
+					isFound ||= path !== null;
+					continue;
+				}
+				// rustc rejects a build without a file, so none is left for the usual places where a `path` names a file.
+				const isLeft =
+					!isFound ||
+					path !== null ||
+					places.some((place) => this.graph.files.has(place.file));
+				if (isLeft) entry(UNKNOWN, under);
 			}
 		}
 	}

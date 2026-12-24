@@ -232,6 +232,58 @@ describe("the path of a module", () => {
 		);
 	});
 
+	// rustc rejects a build without a file, so there is none for the rest of the conditions.
+	it.each<[string, Record<string, string>, [string, string, string]]>([
+		['#[cfg_attr(x, path = "a.rs")]', {}, ["a", "a", "a"]],
+		[
+			'#[cfg_attr(x, path = "a.rs")] #[cfg_attr(y, path = "c.rs")]',
+			{ "src/c.rs": "pub fn other() {}" },
+			["a", "a", "a"],
+		],
+		[
+			'#[cfg_attr(x, path = "a.rs")] #[cfg_attr(y, path = "b.rs")]',
+			{},
+			["", "a", "b"],
+		],
+		[
+			'#[cfg_attr(x, path = "a.rs")]',
+			{ "src/m/mod.rs": "pub fn go() {}" },
+			["", "a", "m/mod"],
+		],
+		['#[cfg_attr(x, path = "gone.rs")]', {}, ["", "", ""]],
+		[
+			'#[cfg_attr(x, path = "a.rs")] #[cfg_attr(y, path = "gone.rs")]',
+			{},
+			["", "a", ""],
+		],
+	])(
+		"is none where no other file is there: %s",
+		async (attributes, more, want) => {
+			const { "src/m.rs": _, ...rest } = files(attributes);
+			const found = await Promise.all(
+				["run", "of_x", "of_none"].map((caller) =>
+					callsOf({ ...rest, ...more }, `${LIB}${caller}`, "go"),
+				),
+			);
+			expect(found).toEqual(
+				want.map((name) => [name ? `src/${name}.rs::go` : "::go"]),
+			);
+		},
+	);
+
+	it("stays open where the other file is there and is not read again", async () => {
+		const found = await callsOf(
+			{
+				"src/lib.rs":
+					'#[cfg_attr(x, path = "a.rs")] mod lib; fn run() { lib::go(); }',
+				"src/a.rs": "pub fn go() {}",
+			},
+			`${LIB}run`,
+			"go",
+		);
+		expect(found).toEqual(["::go"]);
+	});
+
 	it("tells the directories of an inline module apart", async () => {
 		const inline = {
 			"src/lib.rs":
