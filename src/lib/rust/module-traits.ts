@@ -32,11 +32,16 @@ import {
 	PRELUDE_TRAITS,
 	STD_CRATES,
 } from "./prelude.js";
+import { STD_TRAIT_MODULES } from "./std-names.js";
 
 /** An import in effect in a scope that can matter for traits or leads out of the repo. */
-type Brought = { conditional: boolean } & (
-	| { decl: Decl; name: string | null } // the name that it has there
-	| { path: readonly string[]; glob: boolean }
+type Brought = {
+	conditional: boolean;
+	name?: string | null; // the one that it has there
+} & (
+	| { decl: Decl }
+	| { path: readonly string[]; glob: false }
+	| { path: readonly string[]; glob: true; shadowed: Hidden } // the names that hide what it brings
 	| { unresolved: true }
 );
 
@@ -63,18 +68,38 @@ function hideMade(by: Map<string, Verdict>, made: Generated | null): void {
 // More ways to one module than this leave open what it brings.
 const MOST_WAYS = 16;
 
+/** What tells the trait of std at a path from others; undefined when there is none. */
+function keyInStd(path: readonly string[]): string | undefined {
+	const name = path.at(-1)!;
+	const module =
+		path[1] === "prelude" ? PRELUDE_TRAIT_MODULES.get(name) : path[1];
+	const key = `${module}::${name}`;
+	const isTrait =
+		STD_CRATES.has(path[0]) &&
+		module !== undefined &&
+		(STD_TRAIT_MODULES.get(name) === module || STD_TRAIT_MODULES.has(key));
+	return isTrait ? key : undefined;
+}
+
 /** Of several traits that globs bring to one place under one name, rustc takes one, and it is open which. */
 function doubtRivals(found: readonly Brought[]): void {
-	const first = new Map<string, Decl>();
-	const rivals = new Set<string>();
+	const traits = new Map<string, Set<string>>();
 	for (const brought of found) {
-		if (!("decl" in brought) || !brought.name) continue;
-		const { name, decl } = brought;
-		if (!first.has(name)) first.set(name, decl);
-		else if (first.get(name)!.key !== decl.key) rivals.add(name);
+		if (!brought.name || "unresolved" in brought) continue;
+		const key = "decl" in brought ? brought.decl.key : keyInStd(brought.path);
+		if (!key) continue;
+		const keys = traits.get(brought.name);
+		if (keys) keys.add(key);
+		else traits.set(brought.name, new Set([key]));
 	}
 	for (const brought of found)
-		if ("decl" in brought && brought.name && rivals.has(brought.name))
+		if ("shadowed" in brought)
+			for (const [name, keys] of traits) {
+				const key = keyInStd([...brought.path, name]);
+				if (key && isHidden(brought.shadowed, name) !== "yes") keys.add(key);
+			}
+	for (const brought of found)
+		if (brought.name && (traits.get(brought.name)?.size ?? 0) > 1)
 			brought.conditional = true;
 }
 
@@ -141,24 +166,16 @@ function broughtInto(
 				unresolved();
 			} else if (!imp.use.glob) {
 				const isNoTrait = at.imports === imports && isTypeElsewhere(at, imp);
+				const { name } = imp;
+				const hidden = name ? isHidden(shadowed, name) : "no";
 				for (const target of types) {
+					const conditional = under(target) || hidden === "maybe";
 					if (target.kind === "unknown") unresolved();
-					else if (target.kind === "outside" && isNoTrait) continue;
-					else if (target.kind === "outside")
-						found.push({
-							path: target.path,
-							glob: false,
-							conditional: under(target),
-						});
-					else if (target.kind === "decl" && target.decl.kind === "interface") {
-						const hidden = imp.name ? isHidden(shadowed, imp.name) : "no";
-						if (hidden !== "yes")
-							found.push({
-								decl: target.decl,
-								name: imp.name,
-								conditional: under(target) || hidden === "maybe",
-							});
-					}
+					else if (hidden === "yes") continue;
+					else if (target.kind === "outside" && !isNoTrait)
+						found.push({ path: target.path, glob: false, name, conditional });
+					else if (target.kind === "decl" && target.decl.kind === "interface")
+						found.push({ decl: target.decl, name, conditional });
 				}
 				// An outside import has a value half as well, which names the same thing.
 				if (!imp.type?.length)
@@ -178,6 +195,7 @@ function broughtInto(
 						found.push({
 							path: source.path,
 							glob: true,
+							shadowed: names,
 							conditional: under(source),
 						});
 					} else if (source.kind === "unknown") {

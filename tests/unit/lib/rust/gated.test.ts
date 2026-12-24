@@ -681,6 +681,80 @@ describe("a name that may hide a trait of a glob", () => {
 		},
 	);
 
+	const named = (name: string): string => ONE.replace(/\bT\b/gu, name);
+	const REEXPORT = "use m::*; use a::*;";
+	it.each([
+		["a glob of std", "", "use std::fmt::*; use a::*;", OPEN],
+		["a glob of std behind it", "", "use a::*; use std::io::*;", OPEN],
+		["the prelude of io", "", "use std::io::prelude::*; use a::*;", OPEN],
+		[
+			"a glob of std under a cfg",
+			"",
+			"#[cfg(y)] use std::fmt::*; use a::*;",
+			["::go", "::go", "a.K.go"],
+		],
+		[
+			"one glob that leads to both",
+			"mod m { pub use std::fmt::*; pub use crate::a::*; }",
+			"use m::*;",
+			OPEN,
+		],
+		["a re-export", "mod m { pub use std::fmt::Write; }", REEXPORT, OPEN],
+		[
+			"a rename on the way",
+			"mod m { pub use std::fmt::Display as Write; }",
+			REEXPORT,
+			OPEN,
+		],
+		["another module of std", "", "use std::hash::*; use a::*;", LINKED],
+		[
+			"a rename to another name on the way",
+			"mod m { pub use std::fmt::Write as V; }",
+			REEXPORT,
+			LINKED,
+		],
+		[
+			"a struct of std",
+			"mod m { pub use std::fmt::Formatter as Write; }",
+			REEXPORT,
+			LINKED,
+		],
+		["a use line beside them", "", "use std::fmt::*; use a::Write;", LINKED],
+	])(
+		"counts beside a trait of std with its name: %s",
+		async (_n, items, lines, want) => {
+			expect(await under(`${named("Write")} ${items} ${lines}`)).toEqual(want);
+		},
+	);
+
+	it("counts beside a trait of the prelude only where a glob brings that", async () => {
+		const source = `${named("Clone")} use a::*;`;
+		expect(await under(source)).toEqual(LINKED);
+		for (const glob of ["std::clone::*", "std::prelude::v1::*"])
+			expect(await under(`${source} use ${glob};`)).toEqual(OPEN);
+	});
+
+	it.each([
+		["nothing", "", "K.write_str"],
+		["a function", "fn Write() {}", "K.write_str"],
+		["another trait that a glob brings", "use a::*;", "::write_str"],
+		["a struct", "struct Write;", "J.write_str"],
+		["a struct under a cfg", "#[cfg(x)] struct Write;", "::write_str"],
+		["a use line", "use a::Write;", "J.write_str"],
+	])("finds a trait of std beside %s", async (_n, line, want) => {
+		const source = `${named("Write")} mod m { pub use std::fmt::Write; }
+impl J { pub fn write_str(&self, s: &str) {} }
+impl std::fmt::Write for K { fn write_str(&mut self, s: &str) -> std::fmt::Result { Ok(()) } }`;
+		const lines = `use m::*; ${line}`;
+		const call = 'let mut k = K; k.write_str("");';
+		for (const run of [
+			`${lines} fn run() { ${call} }`,
+			`fn run() { ${lines} ${call} }`,
+			`mod n { pub use crate::m::*; ${line.replace("use a", "pub use crate::a").replace("struct", "pub struct")} } use n::*; fn run() { ${call} }`,
+		])
+			expect(await callsIn(`${source} ${run}`, "write_str")).toEqual([want]);
+	});
+
 	it("counts in a body beside another one of its name outside", async () => {
 		expect(await under(`${ONE} ${OTHER} use b::*;`, "use a::*;")).toEqual(
 			LINKED,
