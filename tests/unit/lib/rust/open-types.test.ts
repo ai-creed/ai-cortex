@@ -226,7 +226,12 @@ describe("a type that a macro is given whose rules are not read", () => {
 	// An `impl` in a body holds everywhere.
 	const OPEN_IN_BODY = table(`
 		one that is given a path to it | mod none {} | dep::mk!(crate::K);
-		one that is given it between others | mod none {} | dep::mk!(u8, Vec<K>, "x");
+		one that is given it between others | mod none {} | dep::mk!(u8, K, "x");
+		one that is given it in brackets | mod none {} | dep::mk!([u8, K]);
+		one that is given it with what it gets | mod none {} | dep::mk!(K => go);
+		one that is given it in braces | mod none {} | dep::mk! { K; u8 }
+		one that is given a header of it | mod none {} | dep::mk! { impl K { dep::gen!(); } }
+		one that is given a header of a trait for it | mod none {} | dep::mk! { impl<X> dep::Tr<X> for K { dep::gen!(); } }
 		one as an expression | mod none {} | let _ = dep::mk!(K);
 		one in a call of std | mod none {} | println!("{}", dep::mk!(K));
 		one in a condition | mod none {} | assert!(dep::mk!(K));`);
@@ -258,6 +263,16 @@ describe("a type that a macro is given whose rules are not read", () => {
 		only a value of it | dep::show!(K.x, K.y());
 		only a value that has the method | macro_rules! own { ($n:ident) => { impl K { fn $n() {} } } } let k = 1; dep::show!(k.go(), k.go);
 		only a path that goes on behind it | dep::show!(K::new(), crate::K::A);
+		only code with a variable of it | dep::seq!(N in 0..2 { let m: K = K::new(); });
+		only code with a closure on it | dep::seq!(N in 0..2 { let f = |k: &K| k.x; });
+		only code with a pointer to it | dep::seq!(N in 0..2 { let p = &K as *const K; });
+		only code that builds it | dep::seq!(N in 0..2 { let k = K { x: 1 }; f(k) });
+		only a call of it | dep::show!(K(1), 2);
+		only a type with it inside | dep::show!(Vec<K>, u8);
+		only a type argument | dep::show!(size_of::<K>(), "1".parse::<K>());
+		only a question about its traits | dep::assert_impl_all!(K: Send, Sync);
+		only code to write | let q = dep::quote! { let m: K = K::new(); fn f(a: &K) -> K { a.x } };
+		only a variable with the name of a macro | macro_rules! k { () => { K::new() } } let k = 1; dep::show!(k);
 		only a string with its name | dep::show!("K", "{K}");
 		a macro of the repo | macro_rules! size { ($t:ty) => { std::mem::size_of::<$t>() } } size!(K);`),
 	)("gets no method in a body by %s", async (_n, statements) => {

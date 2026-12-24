@@ -1,8 +1,10 @@
 import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "../attributes.js";
 import { attributesOf, type Decl, type FileDecls } from "../declarations.js";
-import { isIdentifier, lexRust, type Token } from "../lexer.js";
-import { isRead, macrosRun, mayImplement } from "../macro-calls.js";
+import { isIdentifier, lexRust } from "../lexer.js";
+import { isRead, macrosRun, mayImplement, writesImpl } from "../macro-calls.js";
+import { pathTo } from "../macro-statements.js";
+import { Tokens } from "../macro-tokens.js";
 import { addTo, type ModuleGraph, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
 import { heldBy, isTooDeep } from "../source.js";
@@ -29,27 +31,32 @@ type Openness = {
 	keys: Set<string>;
 	names: Set<string>;
 	given: Map<string, Given[]>;
-	rules: Map<string, ReadonlySet<string>[]>; // the words in the rules of each macro
+	rules: Map<string, ReadonlySet<string>[]>; // the words in the rules of each macro that may write an `impl`
 };
 
 const textIn = (source: string, node: Node): string =>
 	source.slice(node.startIndex, node.endIndex);
 
-const nameOf = (token: Token): string => token.text.replace(/^r#/u, "");
-
 const namesIn = (text: string): string[] =>
-	lexRust(text).filter(isIdentifier).map(nameOf);
-
-/** The names in a text that may be types of their own: `K` in `a::K`, but not in `K::new()` or `K.x`. */
-const typesIn = (text: string): string[] =>
 	lexRust(text)
-		.filter(
-			(token, i, all) =>
-				isIdentifier(token) &&
-				all[i - 1]?.text !== "." &&
-				!/^(?:::|\.)$/u.test(all[i + 1]?.text ?? ""),
-		)
-		.map(nameOf);
+		.filter(isIdentifier)
+		.map((token) => token.text.replace(/^r#/u, ""));
+
+const BEFORE_ARGUMENT = words("( [ { } , ; =>");
+const BEHIND_ARGUMENT = words(") ] } , ; => {");
+
+/** The last names of the paths that stand alone between two separators: `K` in `(a::K, u8)`, but not in `(x: K)`. */
+function argumentsIn(text: string): string[] {
+	const tokens = Tokens.of(text);
+	return tokens.list.flatMap((_, i) => {
+		const name = tokens.name(i);
+		return name !== undefined &&
+			BEHIND_ARGUMENT.has(tokens.text(i + 1)) &&
+			BEFORE_ARGUMENT.has(tokens.text(pathTo(tokens, i).start - 1))
+			? [name]
+			: [];
+	});
+}
 
 const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>
 	attributesOf(node).some((a) =>
@@ -97,7 +104,7 @@ function addGiven(
 		if (node.type === "macro_definition") {
 			const words = wordsIn(node);
 			for (const name of wordsIn(node.childForFieldName("name"))) {
-				addTo(into.rules, name, words);
+				if (writesImpl(graph, name)) addTo(into.rules, name, words);
 				if (isRead(graph, name)) addShown({ macros: null, words });
 				else addNames(words);
 			}
@@ -117,8 +124,9 @@ function addGiven(
 		const given = heldBy(node);
 		if (!given) continue;
 		if (macros) addShown({ macros, words: wordsIn(given) });
-		// Most macros in a body are given values, and `K::new()` is one.
-		else if (isPlain) addNames(new Set(typesIn(textIn(file.source, given))));
+		// Most macros in a body are given values or code, which name types for other reasons.
+		else if (isPlain)
+			addNames(new Set(argumentsIn(textIn(file.source, given))));
 		else addNames(wordsIn(node));
 	}
 }

@@ -795,6 +795,10 @@ export function isRead(graph: ModuleGraph, macro: string): boolean {
 	return definitions.has(macro) && !opaque.has(macro);
 }
 
+/** Whether a macro of the repo may write an `impl`. */
+export const writesImpl = (graph: ModuleGraph, macro: string): boolean =>
+	macrosOf(graph).implementing.has(macro);
+
 /** Whether the macro call at `node` may write an `impl`. */
 export function mayImplement(
 	graph: ModuleGraph,
