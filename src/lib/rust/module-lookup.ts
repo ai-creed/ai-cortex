@@ -5,6 +5,7 @@ import { allHold, type Held, oneHolds, whether } from "./conditions.js";
 import type { Decl, FileDecls, ImplDecl } from "./declarations.js";
 import {
 	ABSENT,
+	conditionsIn,
 	type CrateContext,
 	type Doubt,
 	type Import,
@@ -142,7 +143,9 @@ export function isTypeElsewhere(at: Module, imp: Import): boolean {
 		) ||
 		(at.named.get(imp.name) ?? []).some(
 			(other) =>
-				other !== imp && other.type?.some(isOurs) && isWithin(other.conditions),
+				other !== imp &&
+				other.type?.some(isOurs) &&
+				isWithin(conditionsIn(other, "type")),
 		)
 	);
 }
@@ -242,12 +245,10 @@ const isSameModule = (a: Target, b: Target): boolean =>
  * The `cfg` conditions under which an import brings `source`, one of the meanings of its path. Where that has others too,
  * the conditions of the line itself are not all of them.
  */
-export function conditionsFor(
-	{ conditions, type, use }: Import,
-	source: Target,
-): readonly string[] {
+export function conditionsFor(imp: Import, source: Target): readonly string[] {
+	const { conditions, type, use } = imp;
 	const others = (type ?? []).filter((t) => !isSameModule(t, source));
-	if (others.length === 0) return conditions;
+	if (others.length === 0) return conditionsIn(imp, "type");
 	const { only, unless } = source;
 	if (unless) return [...conditions, opposite(eitherOf(unless))];
 	const [other] = others;
@@ -375,7 +376,7 @@ function lookup(
 			} else if (!onlyType && targets.some((t) => mayBeOther(t, ns))) {
 				others.push({ imp, targets, isMore: false });
 			} else if (targets.length > 0) {
-				take(targets, visibility, imp.conditions, onlyType);
+				take(targets, visibility, conditionsIn(imp, ns), onlyType);
 			}
 			mayBeType ||= ns === "type" && imp.mayBeType;
 		}
@@ -628,7 +629,7 @@ function* ranksOf(
 	rank.unresolved = imports.length < read.length;
 	for (const imp of imports) {
 		if (imp.use.glob) continue;
-		add(broughtInto(imp, ns)!, imp.conditions, imp.use.onlyType);
+		add(broughtInto(imp, ns)!, conditionsIn(imp, ns), imp.use.onlyType);
 		rank.veiled ||= ns === "type" && imp.mayBeType;
 	}
 	const isTaken = rank.sure;

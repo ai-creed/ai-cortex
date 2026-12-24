@@ -9,6 +9,7 @@ import type { Decl } from "./declarations.js";
 import {
 	addTo,
 	type BodyBlock,
+	conditionsIn,
 	type Import,
 	type LocalBlock,
 	mayGenerate,
@@ -151,9 +152,11 @@ function broughtInto(
 		const names = new Map(shadowed);
 		for (const [name, verdict] of own) hide(names, name, verdict);
 		const ways = new Map<string, (readonly string[])[]>();
-		for (const { name, type, conditions } of imports) {
+		for (const imp of imports) {
+			const { name, type } = imp;
 			if (!name || !type?.length) continue;
-			if (type.some((t) => hides(t, "type"))) addTo(ways, name, conditions);
+			if (type.some((t) => hides(t, "type")))
+				addTo(ways, name, conditionsIn(imp, "type"));
 			else hide(names, name, "maybe");
 		}
 		for (const [name, all] of ways) hide(names, name, whether([held], all));

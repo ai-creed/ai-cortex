@@ -1,7 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import type { ImportEdge, SymbolKind } from "../models.js";
 import type { Crate } from "./cargo.js";
-import type { Ways } from "./cfg.js";
+import { coversAll, eitherOf, type Ways } from "./cfg.js";
 import type { CrateConditions, Held, Verdict } from "./conditions.js";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
 import type { Entry as ListEntry } from "./lists.js";
@@ -66,8 +66,26 @@ export const mayGenerate = (
 
 /** Whether an import certainly takes its name in a namespace. One that is not known counts as if it did. */
 const isTaken = (imp: Import, ns: Namespace): boolean =>
-	imp.conditions.length === 0 &&
+	conditionsIn(imp, ns).length === 0 &&
 	(imp[ns]?.length !== 0 || NAMESPACES.every((n) => !imp[n]?.length));
+
+/**
+ * The `cfg` conditions under which an import brings what it does in a namespace. Where its path means something in
+ * another namespace only, the line compiles without that.
+ */
+export function conditionsIn(imp: Import, ns: Namespace): readonly string[] {
+	const ways: (readonly string[])[] = [];
+	for (const { only } of imp[ns] ?? []) {
+		if (!only) return imp.conditions;
+		ways.push(...only);
+	}
+	const isThere = ({ only = [[]] }: Target): boolean =>
+		only.every((way) => coversAll(ways, way));
+	return ways.length === 0 ||
+		NAMESPACES.every((n) => n === ns || (imp[n] ?? []).every(isThere))
+		? imp.conditions
+		: [...imp.conditions, ...eitherOf(ways)];
+}
 
 export type Scope = {
 	file: string;

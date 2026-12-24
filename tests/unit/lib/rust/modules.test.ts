@@ -1324,7 +1324,10 @@ describe("a name with many imports", () => {
 
 	it("links through many cfg variants of one item", async () => {
 		const source = facade(many(33, () => "pub fn f() {}"));
-		expect(await called(source, "f")).toEqual(["src/lib.rs::facade.f#0"]);
+		const alone = source.replace("\nfn f() {}\n", "\n");
+		expect(await called(alone, "f")).toEqual(["src/lib.rs::facade.f#0"]);
+		// Without any of the variants, the line brings the module only and the call runs the function of the crate.
+		expect(await called(source, "f")).toEqual(["::f"]);
 	});
 
 	// Only the code of a body asks for what its `use` lines bring.
