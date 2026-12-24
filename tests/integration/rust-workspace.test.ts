@@ -599,7 +599,7 @@ const K = "crates/core/src/kinds.rs";
 it.each([
 	["path or bare call", "row_path", "deep", [`${S}::deep`, `${S}::deep`]],
 	["receiver is a repo type", "row_receiver", "save", [`${S}::Store.save`]],
-	["two candidates", "row_ambiguous", "pick", ["::pick"]],
+	["the one that a cfg allows", "row_ambiguous", "pick", [`${O}::right.pick`]],
 	["default body", "row_default", "ping", [`${O}::Port.ping`]],
 	["dyn Trait", "row_dyn", "send", [`${O}::Port.send+trait`]],
 	["impl Trait", "row_impl", "send", [`${O}::Port.send+trait`]],
@@ -1327,6 +1327,21 @@ describe("blast_radius says what it cannot see", () => {
 			"unknown",
 			[
 				"pub mod store { pub trait Storage { fn save(&self); } pub fn run(s: &dyn Storage) { s.save() } }",
+				"macro_rules! items { ($($i:item)*) => { $($i)* } }",
+				"items! { use store::Storage; }",
+				"pub struct Disk; impl Storage for Disk { fn save(&self) {} }",
+				"",
+			].join("\n"),
+		);
+		for (const r of answers("store.Storage.save"))
+			expect([r.implementations, r.confidence]).toEqual([undefined, "partial"]);
+	});
+
+	it("knows an impl of a trait that a glob brings beside a macro", async () => {
+		const answers = await crate(
+			"glob",
+			[
+				"pub mod store { pub trait Storage { fn save(&self); } pub fn run(s: &dyn Storage) { s.save() } }",
 				"use store::*;",
 				"macro_rules! imp { ($t:ident) => { pub struct $t; impl Storage for $t { fn save(&self) {} } } }",
 				"imp!(Mem);",
@@ -1335,7 +1350,9 @@ describe("blast_radius says what it cannot see", () => {
 			].join("\n"),
 		);
 		for (const r of answers("store.Storage.save"))
-			expect([r.implementations, r.confidence]).toEqual([undefined, "partial"]);
+			expect(r.implementations).toEqual([
+				{ qualifiedName: "Disk.save", file: "src/lib.rs" },
+			]);
 	});
 
 	it("stays full beside outside traits of another name or method", async () => {
