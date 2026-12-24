@@ -156,7 +156,10 @@ export function mayStartInRepo(
 }
 
 function resolutionOf(targets: Target[], ns: "type" | "value"): Resolution {
-	const list = unique(targets);
+	// What stands in front of a target does not make it another one.
+	const list = unique(
+		targets.map((t) => (t.unless ? { ...t, unless: undefined } : t)),
+	);
 	const [first] = list;
 	if (first?.kind === "decl" && list.every((t) => t.kind === "decl"))
 		return { kind: "decls", decls: list.map((t) => t.decl) };

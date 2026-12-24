@@ -377,6 +377,59 @@ mod m { use crate::lib::borrow::Borrow; struct X; impl X { fn go(&self) {} } fn 
 		}
 	});
 
+	describe("two modules of one name", () => {
+		const two = (types: string, body: string, other = ""): string =>
+			`use i::*; #[cfg(not(x))] mod i { use super::*; ${other} pub fn t() {} } #[cfg(x)] mod i { use super::*; ${types} pub fn t() { ${body} } }`;
+		const GO = "pub fn go() {}";
+		const callsOfT = async (source: string, name = "go"): Promise<string[]> => {
+			const a = await analyze({
+				"Cargo.toml": MANIFEST,
+				"src/lib.rs": source,
+			});
+			return targets(a, "src/lib.rs::i.t", name);
+		};
+
+		it.each([
+			["a path", `pub enum E { A } impl E { ${GO} }`, "E::go()"],
+			["a longer path", `pub enum E { A } impl E { ${GO} }`, "self::E::go()"],
+			[
+				"a path from the root",
+				`pub enum E { A } impl E { ${GO} }`,
+				"crate::i::E::go()",
+			],
+			["a path of a struct", `pub struct E; impl E { ${GO} }`, "E::go()"],
+			[
+				"a method",
+				"pub struct E; impl E { pub fn go(&self) {} }",
+				"E.go()",
+			],
+		])("keep what only one of them has: %s", async (_n, types, body) => {
+			expect(await callsOfT(two(types, `${body};`))).toEqual([
+				"src/lib.rs::i.E.go",
+			]);
+		});
+
+		it("keep Self and the constructors of a type of one", async () => {
+			const types = `pub enum E { A(u8) } pub struct S(u8);
+				impl E { ${GO} pub fn run() { Self::go(); Self::A(1); } }
+				impl S { pub fn make() -> Self { Self(1) } }`;
+			const a = await analyze({
+				"Cargo.toml": MANIFEST,
+				"src/lib.rs": two(types, ""),
+			});
+			const of = (from: string, name: string): string[] =>
+				targets(a, `src/lib.rs::i.${from}`, name);
+			expect(of("E.run", "go")).toEqual(["src/lib.rs::i.E.go"]);
+			expect(of("E.run", "A")).toEqual(["src/lib.rs::i.E.A"]);
+			expect(of("S.make", "Self")).toEqual(["src/lib.rs::i.S"]);
+		});
+
+		it("leave open which of two types is meant", async () => {
+			const type = `pub enum E { A } impl E { ${GO} }`;
+			expect(await callsOfT(two(type, "E::go();", type))).toEqual(["::go"]);
+		});
+	});
+
 	const FAST = "mod fast { pub fn go() {} }";
 	const COMMON =
 		"mod common { pub mod fs { pub fn go() {} } pub use self::fs::*; }";
