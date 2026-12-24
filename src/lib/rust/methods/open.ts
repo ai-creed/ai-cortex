@@ -1,6 +1,11 @@
 import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "../attributes.js";
-import { attributesOf, type Decl, type FileDecls } from "../declarations.js";
+import {
+	attributesOf,
+	type Decl,
+	type FileDecls,
+	type ImplDecl,
+} from "../declarations.js";
 import { isIdentifier, lexRust } from "../lexer.js";
 import {
 	aliasesGiven,
@@ -38,8 +43,14 @@ type Openness = {
 	keys: Set<string>;
 	names: Set<string>;
 	given: Map<string, Given[]>;
+	fills: Map<string, Given[]>; // the calls in each `impl` of a type, by its key or else by its name
+	headers: Map<string, (Given | null)[]>; // those by the name in the header where the key is known, null for any method
 	rules: Map<string, ReadonlySet<string>[]>; // the words in the rules of each macro that may write an `impl`
 	renamed: Renamed[];
+	doubts: Map<Given, string[]>; // the names that a macro may make aliases, by the calls that add to them
+	behind: ReadonlyMap<string, readonly string[]>; // what a name may stand for
+	reached: ReadonlySet<string>; // what the names of `doubts` may stand for
+	byMethod: Map<string, ReadonlySet<string>>; // `reached` by the calls that may write the method alone
 };
 
 /** A macro call that may make one of the names in its arguments an alias of a type that it is given. */
@@ -68,14 +79,83 @@ const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>
 		attributesIn(textIn(file.source, a)).some(runsMacro),
 	);
 
-/** Whether a macro may add a method to an `impl`: one among its items, or an attribute. */
-const mayBeFilled = (file: FileDecls, impl: Node): boolean =>
-	hasMacroAttribute(file, impl) ||
-	(impl.childForFieldName("body")?.namedChildren ?? []).some(
-		(item) =>
-			item?.type === "macro_invocation" ||
-			item?.namedChildren[0]?.type === "macro_invocation",
-	);
+/** The macro calls among the items of an `impl`; null where one of them, or an attribute, may add any method. */
+function fillsOf(
+	graph: ModuleGraph,
+	file: FileDecls,
+	impl: Node,
+): Given[] | null {
+	if (hasMacroAttribute(file, impl)) return null;
+	const fills: Given[] = [];
+	for (const item of impl.childForFieldName("body")?.namedChildren ?? []) {
+		const call = [item, item?.namedChildren[0]].find(
+			(node) => node?.type === "macro_invocation",
+		);
+		if (!call) continue;
+		const macros = macrosRun(graph, file, call);
+		const given = heldBy(call);
+		if (!macros || !given) return null;
+		const words = new Set(namesIn(textIn(file.source, given)));
+		fills.push({ macros, words });
+	}
+	return fills;
+}
+
+// An `impl` for one of these is none for a type that is written inside.
+const HOLDING = words(
+	"array_type tuple_type unit_type pointer_type function_type never_type",
+);
+
+/** The names in the header of an `impl` that may be the one of its type. */
+function headerNames(
+	{ aliases: { generated } }: MethodIndex,
+	originals: Originals,
+	file: FileDecls,
+	header: Node,
+): string[] {
+	const type = unwrapped(header);
+	if (HOLDING.has(type.type)) return [];
+	const name = nameOf(type, file.source);
+	// An alias may stand for any type that it is given.
+	return name && !originals.has(name) && !generated.has(name)
+		? [name]
+		: namesIn(textIn(file.source, type));
+}
+
+/** The name of a type without its path. That of a trait object is none of its trait. */
+function nameOf(type: Node, source: string): string | undefined {
+	if (type.type !== "dynamic_type") return segmentsIn(type, source)?.at(-1);
+	const trait = segmentsIn(type.childForFieldName("trait"), source)?.at(-1);
+	return trait && objectOf(trait);
+}
+
+const objectOf = (trait: string): string => `dyn ${trait}`;
+
+/** Adds what the macros in an `impl` may write to its type. `impl`: not there for one in a body, which is known by name. */
+function addFills(
+	index: MethodIndex,
+	originals: Originals,
+	file: FileDecls,
+	node: Node,
+	impl: ImplDecl | undefined,
+	into: Openness,
+): void {
+	const { graph } = index;
+	const header = node.childForFieldName("type");
+	const fills = header && fillsOf(graph, file, node);
+	if (!header || fills?.length === 0) return;
+	const types = impl ? implTypes(graph, file, impl) : [];
+	const names = headerNames(index, originals, file, header);
+	for (const fill of fills ?? [null]) {
+		for (const { key } of types)
+			if (fill) addTo(into.fills, key, fill);
+			else into.keys.add(key);
+		for (const name of names)
+			if (types.length > 0) addTo(into.headers, name, fill);
+			else if (fill) addTo(into.fills, name, fill);
+			else into.names.add(name);
+	}
+}
 
 const isInFunction = (node: Node): boolean => {
 	for (let up = node.parent; up; up = up.parent)
@@ -90,13 +170,15 @@ function unparsed(node: Node): Node[] {
 	return node.children.flatMap((child) => (child ? unparsed(child) : []));
 }
 
-/** Adds the names that macros and unparsed regions of a file are given. */
+/** Adds the names that macros and unparsed regions of a file are given, and what macros may write in its impls. */
 function addGiven(
-	graph: ModuleGraph,
+	index: MethodIndex,
 	file: FileDecls,
 	ownMacros: ReadonlySet<string>,
+	originals: Originals,
 	into: Openness,
 ): void {
+	const { graph } = index;
 	const wordsIn = (node: Node | null): Set<string> =>
 		new Set(node ? namesIn(textIn(file.source, node)) : []);
 	const addNames = (names: ReadonlySet<string>): void => {
@@ -115,16 +197,13 @@ function addGiven(
 		"macro_invocation",
 	]);
 	const renaming = renamingMacros(graph);
-	const known = new Set(file.impls.map((impl) => impl.type.startIndex));
+	const impls = new Map(file.impls.map((impl) => [impl.type.startIndex, impl]));
 	for (const node of nodes) {
 		if (!node) continue;
 		if (node.type === "impl_item") {
-			// One in a body, whose type only its name tells.
 			const type = node.childForFieldName("type");
-			if (!type || known.has(type.startIndex) || !mayBeFilled(file, node))
-				continue;
-			const name = segmentsIn(unwrapped(type), file.source)?.at(-1);
-			addNames(name ? new Set([name]) : wordsIn(type));
+			const impl = type ? impls.get(type.startIndex) : undefined;
+			addFills(index, originals, file, node, impl, into);
 			continue;
 		}
 		if (node.type === "macro_definition") {
@@ -170,47 +249,49 @@ function read(index: MethodIndex): Openness {
 		keys: new Set(),
 		names: new Set(),
 		given: new Map(),
+		fills: new Map(),
+		headers: new Map(),
 		rules: new Map(),
 		renamed: [],
+		doubts: new Map(),
+		behind: new Map(),
+		reached: new Set(),
+		byMethod: new Map(),
 	};
-	const { keys, names, given, rules } = open;
+	const { keys, names, given, fills, rules, doubts } = open;
 	const files = [...graph.files.values()];
 	const ownMacros = new Set(
 		files.flatMap((f) =>
 			f.decls.filter((d) => d.kind === "macro").map((d) => d.name),
 		),
 	);
+	const originals = originalsIn(files);
 	for (const file of files) {
-		addGiven(graph, file, ownMacros, open);
+		addGiven(index, file, ownMacros, originals, open);
 		for (const decl of file.decls)
 			if (
 				(decl.kind === "struct" || decl.kind === "enum") &&
 				hasMacroAttribute(file, decl.node)
 			)
 				keys.add(decl.key);
-		for (const impl of file.impls) {
-			if (mayBeFilled(file, impl.type.parent!))
-				for (const type of implTypes(graph, file, impl)) keys.add(type.key);
-		}
 	}
 	for (const [key, trait] of index.traits) if (trait.anyMethod) keys.add(key);
 	// A macro may be given another name of what it adds to.
-	const originals = originalsIn(files);
-	const shown = [...given];
-	for (const [word, calls] of shown) {
-		const all = new Set(originals.get(word));
-		// The set grows while it is read.
-		for (const name of all)
-			for (const next of originals.get(name) ?? []) all.add(next);
-		all.delete(word);
-		for (const name of all)
-			given.set(name, [...(given.get(name) ?? []), ...calls]);
-	}
-	const behind = behindAliases(index, open);
+	for (const calls of [given, fills])
+		for (const [word, own] of [...calls]) {
+			const all = standFor(originals.get(word) ?? [], originals);
+			all.delete(word);
+			for (const name of all)
+				calls.set(name, [...(calls.get(name) ?? []), ...own]);
+		}
+	const behind = behindAliases(graph, open);
+	for (const [name, all] of originals)
+		for (const original of all) addTo(behind, name, original);
+	open.behind = behind;
+	open.reached = standFor([...doubts.values()].flat(), behind);
 	// A macro that is given one whose rules are not read may run it for what stands in its own rules. The set grows while
 	// it is read.
 	for (const name of names) {
-		for (const original of originals.get(name) ?? []) names.add(original);
 		for (const next of behind.get(name) ?? []) names.add(next);
 		for (const words of rules.get(name) ?? [])
 			for (const word of words) names.add(word);
@@ -218,27 +299,46 @@ function read(index: MethodIndex): Openness {
 	return open;
 }
 
+/** `names`, and all that they may stand for. */
+function standFor(
+	names: Iterable<string>,
+	behind: ReadonlyMap<string, readonly string[]>,
+): Set<string> {
+	const all = new Set(names);
+	// The set grows while it is read.
+	for (const name of all)
+		for (const next of behind.get(name) ?? []) all.add(next);
+	return all;
+}
+
 /**
  * What a macro may add to with a name that another one may write as an alias: which type it is one of does not show, so
- * it may be any in the same call. Opens those names that a macro is given which may write an `impl`. Beside names, the
- * keys are the numbers of calls, and `given` and `rules` with the name of a macro.
+ * it may be any in the same call. Finds the calls that may add something to those names. Beside names, the keys are the
+ * numbers of calls, and `given` and `rules` with the name of a macro.
  */
 function behindAliases(
-	{ graph, aliases: { types } }: MethodIndex,
-	{ names, given, renamed }: Openness,
+	graph: ModuleGraph,
+	{ names, given, fills, headers, renamed, doubts }: Openness,
 ): Map<string, string[]> {
 	const behind = new Map<string, string[]>();
-	const openIfGiven = (alias: string, own?: ReadonlySet<string>): void => {
-		const adds = ({ macros, words }: Given): boolean =>
+	const addDoubts = (alias: string, own?: ReadonlySet<string>): void => {
+		const writes = ({ macros, words }: Given): boolean =>
 			words !== own &&
-			(macros?.some((m) => writesImpl(graph, m)) ?? words.has("impl"));
-		if (given.get(alias)?.some(adds)) names.add(alias);
+			(words.has("impl") ||
+				(macros?.some((m) => writesImpl(graph, m)) ?? false));
+		for (const call of [
+			...(given.get(alias) ?? []).filter(writes),
+			...(fills.get(alias) ?? []),
+			...(headers.get(alias) ?? []),
+		])
+			if (call) addTo(doubts, call, alias);
+			else names.add(alias);
 	};
 	for (const [macro, { aliases, names, runs }] of renamingMacros(graph)) {
 		for (const alias of aliases) {
-			if (alias === "$" || types.has(alias)) continue;
+			if (alias === "$") continue;
 			addTo(behind, alias, `given ${macro}`);
-			openIfGiven(alias);
+			addDoubts(alias);
 		}
 		addTo(behind, `given ${macro}`, `rules ${macro}`);
 		for (const name of names) addTo(behind, `rules ${macro}`, name);
@@ -249,9 +349,8 @@ function behindAliases(
 	}
 	for (const [i, { aliases, words, writers }] of renamed.entries()) {
 		for (const alias of aliases) {
-			if (types.has(alias)) continue;
 			addTo(behind, alias, `${i}`);
-			openIfGiven(alias, words);
+			addDoubts(alias, words);
 		}
 		for (const word of words) addTo(behind, `${i}`, word);
 		for (const macro of writers) {
@@ -263,7 +362,9 @@ function behindAliases(
 }
 
 /** The names that the aliases of the repo stand for. An alias of `Vec<K>` is none of `K`. */
-function originalsIn(files: readonly FileDecls[]): Map<string, string[]> {
+type Originals = ReadonlyMap<string, readonly string[]>;
+
+function originalsIn(files: readonly FileDecls[]): Originals {
 	const found = new Map<string, string[]>();
 	const items: { alias: string; name: string; words: string[] }[] = [];
 	for (const { tree, source, uses, localUses } of files) {
@@ -278,7 +379,7 @@ function originalsIn(files: readonly FileDecls[]): Map<string, string[]> {
 			const inner = unwrapped(type);
 			const parameters = wordsIn(node.childForFieldName("type_parameters"));
 			const isMade = inner.type === "macro_invocation";
-			const name = isMade ? "" : segmentsIn(inner, source)?.at(-1);
+			const name = isMade ? "" : nameOf(inner, source);
 			if (!alias || name === undefined) continue;
 			// The default of a parameter may be the type.
 			if (parameters.includes(name))
@@ -306,8 +407,8 @@ function opennessOf(index: MethodIndex): Openness {
 
 /** Whether a macro holds the name or is given it, and so may define what is called so. */
 export function isGivenToMacro(index: MethodIndex, name: string): boolean {
-	const { names, given } = opennessOf(index);
-	return names.has(name) || given.has(name);
+	const { names, given, reached } = opennessOf(index);
+	return names.has(name) || given.has(name) || reached.has(name);
 }
 
 /** Whether a macro may add something of any name to a type or trait of the repo. */
@@ -321,13 +422,42 @@ export const isOpen = (index: MethodIndex, trait: Decl): boolean =>
 	isOpenToAll(index, trait) || isGivenToMacro(index, trait.name);
 
 /** Whether a macro may write an impl of a trait of the name for a type of the repo. */
-export const mayGetTrait = (
+export function mayGetTrait(
 	index: MethodIndex,
 	type: Decl,
 	trait: string,
-): boolean =>
-	isOpenToAll(index, type) ||
-	(opennessOf(index).given.has(type.name) && isGivenToMacro(index, trait));
+): boolean {
+	const { given, reached } = opennessOf(index);
+	return (
+		isOpenToAll(index, type) ||
+		((given.has(type.name) || reached.has(type.name)) &&
+			isGivenToMacro(index, trait))
+	);
+}
+
+/** Tells of a macro call whether it may write a method of the name. */
+function writesMethod(
+	index: MethodIndex,
+	method: string,
+): (call: Given) => boolean {
+	const writers = index.aliases.writersOf(method);
+	return ({ macros, words }) =>
+		words.has(method) ||
+		(macros?.some((name) => writers.has(name)) ??
+			isGivenToMacro(index, method));
+}
+
+/** Whether a macro in an `impl` for the trait object of a trait may add a method of the name. */
+export function mayObjectGetMethod(
+	index: MethodIndex,
+	trait: Decl,
+	method: string,
+): boolean {
+	const { names, fills } = opennessOf(index);
+	const name = objectOf(trait.name);
+	const filling = fills.get(name) ?? [];
+	return names.has(name) || filling.some(writesMethod(index, method));
+}
 
 /** Whether a macro may add a method of the name to a type of the repo, and the source does not show it. */
 export function mayGetMethod(
@@ -336,18 +466,28 @@ export function mayGetMethod(
 	method: string,
 ): boolean {
 	if (isOpenToAll(index, type)) return true;
-	const calls = opennessOf(index).given.get(type.name) ?? [];
-	if (calls.length === 0) return false;
+	const { given, fills, doubts, behind, reached, byMethod } = opennessOf(index);
+	const calls = given.get(type.name) ?? [];
+	const isReached = reached.has(type.name);
 	const { aliases } = index;
-	const writers = aliases.writersOf(method);
+	const writes = writesMethod(index, method);
+	const filling = [type.key, type.name].flatMap((of) => fills.get(of) ?? []);
+	if (calls.some(writes) || filling.some(writes)) return true;
+	if (isReached) {
+		let open = byMethod.get(method);
+		if (!open) {
+			const writing = [...doubts].filter(([call]) => writes(call));
+			open = standFor(
+				writing.flatMap(([, names]) => names),
+				behind,
+			);
+			byMethod.set(method, open);
+		}
+		if (open.has(type.name)) return true;
+	}
+	// The body of a trait that a macro writes, for an impl that leaves the method to it.
 	return (
-		calls.some(
-			({ macros, words }) =>
-				words.has(method) ||
-				(macros?.some((name) => writers.has(name)) ??
-					isGivenToMacro(index, method)),
-		) ||
-		// The body of a trait that a macro writes, for an impl that leaves the method to it.
+		(isReached || calls.length > 0) &&
 		[...aliases.traits.keys()].some((trait) =>
 			isDeclaredByMacro(aliases, trait, method),
 		)

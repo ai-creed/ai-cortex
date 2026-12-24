@@ -310,6 +310,99 @@ describe("a type with an impl in a body that a macro may fill", () => {
 	});
 });
 
+describe("a type with an impl that a macro of the repo may fill", () => {
+	const RULES = `macro_rules! own { () => { pub fn other(&self) {} } }
+macro_rules! gen { () => { pub fn go(&self) {} } }
+macro_rules! outer { () => { gen!(); } }
+macro_rules! named { ($n:ident) => { pub fn $n(&self) {} } }
+macro_rules! tts { ($($t:tt)*) => { $($t)* } }
+macro_rules! al { ($a:ident, $t:ty) => { type $a = $t; } }
+macro_rules! imp { ($t:ty) => { impl $t { pub fn go(&self) {} } } }
+macro_rules! oth { ($t:ty) => { impl $t { pub fn other(&self) {} } } }
+macro_rules! size { ($t:ty) => { const _: usize = std::mem::size_of::<$t>(); } }
+macro_rules! items { ($($i:item)*) => { $($i)* } }`;
+	const placesOf = (items: string): string[] => [
+		`${RULES} ${items}`,
+		`${RULES} fn chk() { ${items} }`,
+	];
+
+	it.each(
+		table(`
+		that writes another method | impl K { own!(); }
+		that is given another method | impl K { named!(other); }
+		that hands on another method | impl K { tts! { pub fn other(&self) {} } }
+		in the impl of a trait | impl Mark for K { own!(); }
+		for an alias of the type | type Q = K; impl Q { own!(); }
+		for an alias of a macro | al!(Q, K); impl Q { own!(); }
+		for another type, by an alias of a macro | al!(Q, crate::J); impl Q { gen!(); }
+		for another type, by a generic alias | type Id<X> = X; impl Id<crate::J> { gen!(); }
+		for another type | impl crate::J { gen!(); }
+		for a list of the type | impl Mark for [K; 2] { gen!(); }
+		for a type of std with it inside | impl Mark for Vec<K> { gen!(); }
+		beside an alias of a macro that writes another method for it | al!(Q, K); oth!(Q);
+		beside an alias of a macro that writes no impl for it | al!(Q, K); size!(Q);
+		beside an alias of a macro in items without an impl | al!(Q, K); items! { fn f(_: Q) {} }`),
+	)("gets no method by one %s", async (_n, items) => {
+		for (const placed of placesOf(items))
+			expect(await goBeside(placed)).toEqual(["src/lib.rs::K.go"]);
+	});
+
+	it.each(
+		table(`
+		that writes the method | impl K { gen!(); }
+		that writes it beside another one | impl K { own!(); gen!(); }
+		that writes it by a second macro | impl K { outer!(); }
+		that is given its name | impl K { named!(go); }
+		that is given it | impl K { tts! { pub fn go(&self) {} } }
+		that is given a macro which writes it | impl K { tts! { gen!(); } }
+		that writes it for an alias | type Q = K; impl Q { gen!(); }
+		that writes it for an alias of a macro | al!(Q, K); impl Q { gen!(); }
+		that writes it for a generic alias | type Id<X> = X; impl Id<K> { gen!(); }
+		that writes it for an alias of a generic alias | type Id<X> = X; type Q = Id<K>; impl Q { gen!(); }
+		that writes it for an alias of a macro for an alias | type P = K; al!(Q, P); impl Q { gen!(); }
+		that writes it for an alias of an alias of a macro | al!(Q, K); type R = Q; impl R { gen!(); }
+		that writes it where a cfg picks between an alias and a type | items! { #[cfg(x)] type Q = K; } #[cfg(not(x))] pub struct Q; impl Q { gen!(); }
+		of another crate, for an alias of a macro | al!(Q, K); impl Q { dep::gen!(); }
+		of another crate, for a generic alias | type Id<X> = X; impl Id<K> { dep::gen!(); }
+		that writes it for an alias of a macro that a type elsewhere is called like | al!(Q, K); imp!(Q); mod z { pub struct Q; }
+		that is given an impl of an alias of a macro | al!(Q, K); items! { impl Q { pub fn go(&self) {} } }`),
+	)("may get the method by one %s", async (_n, items) => {
+		for (const placed of placesOf(items))
+			expect(await goBeside(placed)).toEqual(["::go"]);
+	});
+
+	it("gets no method by one for a type of the same name in another module", async () => {
+		const items = `${RULES} mod z { pub struct K; impl K { gen!(); dep::gen!(); } }`;
+		expect(await goBeside(items)).toEqual(["src/lib.rs::K.go"]);
+	});
+
+	it.each(
+		table(`
+		by one that writes it | impl dyn D { gen!(); } | ::go
+		by one of another crate | impl dyn D { dep::gen!(); } | ::go
+		by one in the impl of an alias | type Q = dyn D; impl Q { gen!(); } | ::go
+		but not by one that writes another | impl dyn D { own!(); } | src/lib.rs::D.go
+		but not by one for another trait | impl dyn E { gen!(); } | src/lib.rs::D.go
+		but not by one for a type of the name | mod z { pub struct D; impl D { gen!(); } } | src/lib.rs::D.go`),
+	)("may get the method for a trait object, %s", async (_n, items, row) => {
+		const traits = `pub trait D {} pub trait E {} pub trait U { fn go(&self); } impl U for dyn D { fn go(&self) {} }`;
+		for (const placed of placesOf(items))
+			expect(
+				await run(
+					`${traits} ${placed}`,
+					"let x: &dyn D = make(); x.go();",
+					"go",
+				),
+			).toEqual([row]);
+	});
+
+	it("may get another method of the trait by one", async () => {
+		const items = `${RULES} pub struct K; pub trait T { fn go(&self) {} fn other(&self) {} } impl T for K { own!(); }`;
+		expect(await run(items, "K.go();", "go")).toEqual(["src/lib.rs::T.go"]);
+		expect(await run(items, "K.other();", "other")).toEqual(["::other"]);
+	});
+});
+
 describe("a type that a macro is given whose rules are not read", () => {
 	const OPEN = table(`
 		one of another crate | mod none {} | dep::mk!(K);
