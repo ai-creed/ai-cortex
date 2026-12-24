@@ -552,7 +552,7 @@ function isCertain(path: readonly string[], ns: Namespace): boolean {
 }
 
 /** Whether a target certainly has the name in the namespace, and then hides what comes from further out. */
-const hides = (target: Target, ns: Namespace): boolean =>
+export const hides = (target: Target, ns: Namespace): boolean =>
 	isOurs(target) || (target.kind === "outside" && isCertain(target.path, ns));
 
 /**

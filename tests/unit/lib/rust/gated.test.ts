@@ -398,11 +398,7 @@ mod m { use crate::lib::borrow::Borrow; struct X; impl X { fn go(&self) {} } fn 
 				"crate::i::E::go()",
 			],
 			["a path of a struct", `pub struct E; impl E { ${GO} }`, "E::go()"],
-			[
-				"a method",
-				"pub struct E; impl E { pub fn go(&self) {} }",
-				"E.go()",
-			],
+			["a method", "pub struct E; impl E { pub fn go(&self) {} }", "E.go()"],
 		])("keep what only one of them has: %s", async (_n, types, body) => {
 			expect(await callsOfT(two(types, `${body};`))).toEqual([
 				"src/lib.rs::i.E.go",
@@ -493,6 +489,102 @@ mod m { use crate::lib::borrow::Borrow; struct X; impl X { fn go(&self) {} } fn 
 		expect(
 			await callsIn(`${items} #[cfg(windows)] fn run(n: u8) { n.go(); }`),
 		).toEqual(["util.u8.go"]);
+	});
+});
+
+describe("a name that may hide a trait of a glob", () => {
+	const trait = (module: string): string =>
+		`mod ${module} { pub trait T { fn go(&self); } impl T for crate::K { fn go(&self) {} } }`;
+	// Without the trait, `K.go()` is the method of what `K` dereferences to.
+	const K =
+		"pub struct J; impl J { pub fn go(&self) {} } pub struct K; impl std::ops::Deref for K { type Target = J; fn deref(&self) -> &J { &J } }";
+	const ONE = `${K} ${trait("a")}`;
+	const TWO = `${ONE} ${trait("b")}`;
+	const MACRO =
+		"macro_rules! mk { ($n:ident) => { struct $n; } } macro_rules! mf { ($n:ident) => { fn $n() {} } }";
+
+	/** What the call runs with a `cfg` of the caller that says nothing, with `y` and with `not(y)`. */
+	const under = async (source: string, inBody = ""): Promise<string[]> => {
+		const found: string[] = [];
+		for (const cfg of ["all()", "y", "not(y)"])
+			found.push(
+				...(await callsIn(
+					`${source} #[cfg(${cfg})] fn run() { ${inBody} K.go(); }`,
+				)),
+			);
+		return found;
+	};
+
+	// For an item of a body it is only known that a `cfg` decides, and not which one.
+	it.each([
+		["a use line", TWO, "use b::T;", "b.K.go", "a.K.go"],
+		["a struct", ONE, "struct T;", "J.go", "::go"],
+		["a type alias", ONE, "type T = u8;", "J.go", "::go"],
+		["a module", ONE, "mod T {}", "J.go", "::go"],
+		["a trait", ONE, "trait T {}", "J.go", "::go"],
+	])(
+		"hides it where its cfg holds: %s",
+		async (_n, items, line, hid, leftInBody) => {
+			const lines = `use a::*; #[cfg(y)] ${line}`;
+			expect(await under(`${items} ${lines}`)).toEqual(["::go", hid, "a.K.go"]);
+			expect(await under(items, lines)).toEqual(["::go", hid, leftInBody]);
+			const always = lines.replace("#[cfg(y)]", "");
+			expect(await under(`${items} ${always}`)).toEqual([hid, hid, hid]);
+			expect(await under(items, always)).toEqual([hid, hid, hid]);
+		},
+	);
+
+	it.each([
+		["a function", "fn T() {}"],
+		["a function that a macro writes", "mf!(U);"],
+		["a type of another name", "mk!(U);"],
+		["a struct in another module", "mod o { struct T; }"],
+	])("is none: %s", async (_n, line) => {
+		const all = ["a.K.go", "a.K.go", "a.K.go"];
+		expect(await under(`${MACRO} ${ONE} use a::*; ${line}`)).toEqual(all);
+		expect(await under(`${MACRO} ${ONE}`, `use a::*; ${line}`)).toEqual(all);
+	});
+
+	it.each([
+		["at module scope", "use a::*; mk!(T);", ""],
+		["in a body", "", "use a::*; mk!(T);"],
+		["on the way", "mod m { pub use crate::a::*; mk!(T); } use m::*;", ""],
+	])("may be written by a macro: %s", async (_n, items, inBody) => {
+		const found = await callsIn(
+			`${MACRO} ${ONE} ${items} fn run() { ${inBody} K.go(); }`,
+		);
+		expect(found).toEqual(["::go"]);
+	});
+
+	it.each([
+		["both hide it", "struct T;", "struct T;", ["J.go", "J.go", "J.go"]],
+		["the second does not", "struct T;", "", ["a.K.go", "a.K.go", "a.K.go"]],
+		["the first does not", "", "struct T;", ["a.K.go", "a.K.go", "a.K.go"]],
+		[
+			"cfg decides",
+			"struct T;",
+			"#[cfg(y)] struct T;",
+			["::go", "J.go", "a.K.go"],
+		],
+	])("counts on each way to the trait: %s", async (_n, p, r, want) => {
+		const ways = `mod m { pub use crate::a::*; } mod p { pub use crate::m::*; ${p} } mod r { pub use crate::m::*; ${r} } use p::*; use r::*;`;
+		expect(await under(`${ONE} ${ways}`)).toEqual(want);
+	});
+
+	it("counts on sixteen ways, and leaves more of them open", async () => {
+		/** Only the last way to the trait does not hide it. */
+		const callWith = (count: number): Promise<string[]> => {
+			const ways = Array.from(
+				{ length: count },
+				(_, i) =>
+					`mod p${i} { pub use crate::m::*; struct U${i}; ${i < count - 1 ? "struct T;" : ""} } use p${i}::*;`,
+			);
+			return callsIn(
+				`${ONE} mod m { pub use crate::a::*; } ${ways.join(" ")} fn run() { K.go(); }`,
+			);
+		};
+		expect(await callWith(16)).toEqual(["a.K.go"]);
+		expect(await callWith(17)).toEqual(["::go"]);
 	});
 });
 

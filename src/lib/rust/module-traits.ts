@@ -1,7 +1,15 @@
-import { allHold, type Held, heldAt } from "./conditions.js";
+import {
+	allHold,
+	type Held,
+	heldAt,
+	type Verdict,
+	whether,
+} from "./conditions.js";
 import type { Decl } from "./declarations.js";
 import {
+	addTo,
 	type BodyBlock,
+	type Generated,
 	type Import,
 	type Module,
 	type ModuleGraph,
@@ -13,6 +21,7 @@ import {
 import { localBlocks } from "./module-imports.js";
 import {
 	conditionsFor,
+	hides,
 	isTypeElsewhere,
 	isUnresolved,
 	leftUnder,
@@ -30,6 +39,28 @@ type Brought = { conditional: boolean } & (
 	| { path: readonly string[]; glob: boolean }
 	| { unresolved: true }
 );
+
+/** The names that hide what a glob brings: "maybe" where a `cfg` or a macro decides over it. */
+type Hidden = ReadonlyMap<string, Verdict>;
+
+/** Stands for each name, where a macro may define any. */
+const ANY_NAME = "*";
+
+const isHidden = (by: Hidden, name: string): Verdict =>
+	by.get(name) ?? by.get(ANY_NAME) ?? "no";
+
+function hide(by: Map<string, Verdict>, name: string, verdict: Verdict): void {
+	if (verdict === "yes" || (verdict === "maybe" && by.get(name) !== "yes"))
+		by.set(name, verdict);
+}
+
+function hideMade(by: Map<string, Verdict>, made: Generated | null): void {
+	if (made?.any) hide(by, ANY_NAME, "maybe");
+	for (const name of made?.names ?? []) hide(by, name, "maybe");
+}
+
+// More ways to one module than this leave open what it brings.
+const MOST_WAYS = 16;
 
 /** Whether code in `scope` may name a method or field with this visibility. */
 export function canSee(
@@ -58,16 +89,26 @@ function broughtInto(
 	const gates = (conditions: readonly string[]): boolean =>
 		!allHold(held, conditions);
 	const found: Brought[] = [];
-	let seen = new Set<string>();
+	type Way = { shadowed: Hidden; conditional: boolean };
+	let seen = new Map<string, Way[]>();
 	/** `own`: the names beside the imports, which hide those that a glob brings. */
 	const follow = (
 		imports: readonly Import[],
-		own: ReadonlySet<string>,
+		own: Hidden,
 		at: Module,
 		viewer: Module,
-		shadowed: ReadonlySet<string>,
+		shadowed: Hidden,
 		conditional: boolean,
 	): void => {
+		const names = new Map(shadowed);
+		for (const [name, verdict] of own) hide(names, name, verdict);
+		const ways = new Map<string, (readonly string[])[]>();
+		for (const { name, type, conditions } of imports) {
+			if (!name || !type?.length) continue;
+			if (type.some((t) => hides(t, "type"))) addTo(ways, name, conditions);
+			else hide(names, name, "maybe");
+		}
+		for (const [name, all] of ways) hide(names, name, whether([held], all));
 		for (const imp of imports) {
 			if (at !== scope && !visible(viewer, imp.use.visibility, at)) continue;
 			const under = (target: Target): boolean =>
@@ -92,10 +133,15 @@ function broughtInto(
 						});
 					else if (
 						target.kind === "decl" &&
-						target.decl.kind === "interface" &&
-						!(imp.name && shadowed.has(imp.name))
-					)
-						found.push({ decl: target.decl, conditional: under(target) });
+						target.decl.kind === "interface"
+					) {
+						const hidden = imp.name ? isHidden(shadowed, imp.name) : "no";
+						if (hidden !== "yes")
+							found.push({
+								decl: target.decl,
+								conditional: under(target) || hidden === "maybe",
+							});
+					}
 				}
 				// An outside import has a value half as well, which names the same thing.
 				if (!imp.type?.length)
@@ -110,10 +156,6 @@ function broughtInto(
 			} else {
 				for (const source of types) {
 					if (source.kind === "module") {
-						const names = new Set([...shadowed, ...own]);
-						for (const other of imports) {
-							if (other.name && other.type?.length) names.add(other.name);
-						}
 						walk(source.module, at, names, under(source));
 					} else if (source.kind === "outside") {
 						found.push({
@@ -131,25 +173,41 @@ function broughtInto(
 	const walk = (
 		at: Module,
 		viewer: Module,
-		shadowed: ReadonlySet<string>,
+		shadowed: Hidden,
 		conditional: boolean,
 	): void => {
-		const key = `${at.id}:${viewer.id}:${conditional}`;
-		if (seen.has(key)) return;
-		seen.add(key);
-		const own = new Set<string>();
+		const key = `${at.id}:${viewer.id}`;
+		const before = seen.get(key) ?? [];
+		/** Whether an earlier way brings all that this one does. */
+		const covers = (way: Way): boolean =>
+			(conditional || !way.conditional) &&
+			[...way.shadowed].every(
+				([name, verdict]) =>
+					shadowed.get(name) === "yes" || shadowed.get(name) === verdict,
+			);
+		if (before.some(covers)) return;
+		if (before.length >= MOST_WAYS) {
+			found.push({ unresolved: true, conditional: true });
+			return;
+		}
+		seen.set(key, [...before, { shadowed, conditional }]);
+		const own = new Map<string, Verdict>();
+		hideMade(own, at.generated);
 		for (const [name, entries] of at.items) {
-			if (entries.some((e) => e.type)) own.add(name);
+			const ways = entries.filter((e) => e.type).map((e) => e.conditions);
+			if (ways.length > 0) hide(own, name, whether([held], ways));
+			const hidden = isHidden(shadowed, name);
 			for (const entry of entries) {
 				if (
 					entry.target.kind === "decl" &&
 					entry.target.decl.kind === "interface" &&
-					!shadowed.has(name) &&
+					hidden !== "yes" &&
 					visible(viewer, entry.visibility, at)
 				)
 					found.push({
 						decl: entry.target.decl,
-						conditional: conditional || gates(entry.conditions),
+						conditional:
+							conditional || hidden === "maybe" || gates(entry.conditions),
 					});
 			}
 		}
@@ -165,12 +223,15 @@ function broughtInto(
 	)) {
 		if (generated?.imports)
 			found.push({ unresolved: true, conditional: false });
-		const own = [...items].filter(([, item]) => item.type.length > 0);
-		const names = new Set(own.map(([name]) => name));
-		follow(imports, names, scope, scope, new Set(), false);
-		seen = new Set();
+		const own = new Map<string, Verdict>();
+		hideMade(own, generated);
+		for (const [name, { type }] of items)
+			if (type.length > 0)
+				hide(own, name, type.some((t) => !t.gated) ? "yes" : "maybe");
+		follow(imports, own, scope, scope, new Map(), false);
+		seen = new Map();
 	}
-	walk(scope, scope, new Set(), false);
+	walk(scope, scope, new Map(), false);
 	return found;
 }
 
