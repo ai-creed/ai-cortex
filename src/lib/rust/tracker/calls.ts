@@ -12,6 +12,7 @@ import {
 	stdRefAt,
 	type Surroundings,
 	type TraitRef,
+	unwrapped,
 } from "../methods.js";
 import { mayCall, type Resolution, type Scope } from "../modules.js";
 import { PRIMITIVES, STD_CRATES } from "../prelude.js";
@@ -156,40 +157,59 @@ export function structLiteral(
 			? path.childForFieldName("type")!
 			: path;
 	const name = scoped.childForFieldName("name") ?? scoped;
-	const segments = segmentsOf(walk, path);
-	let outcome: Outcome;
-	if (constructor && "decl" in constructor) {
-		outcome = {
-			kind: "linked",
-			key: constructor.decl.key,
-			candidates: variantsOf(walk, constructor.decl),
-			traitDispatch: false,
-		};
-	} else {
-		const head = segments?.[0] ?? "Self";
-		const local = lookupName(walk, frame, head, "type", context);
-		const isReadable = !local || (local.k === "item" && !isAlias(local));
-		const found =
-			segments && head !== "Self" && isReadable
-				? resolve(walk, segments, "type", frame, context, path)
-				: null;
-		outcome =
-			found?.kind === "outside"
-				? { kind: "outside" }
-				: found?.kind === "body"
-					? { kind: "local" }
-					: {
-							kind: "unproved",
-							names: segments
-								? originalNames(walk, segments, "type", found, frame, context)
-								: [nameOf(walk, name)],
-						};
-	}
+	const outcome: Outcome =
+		constructor && "decl" in constructor
+			? {
+					kind: "linked",
+					key: constructor.decl.key,
+					candidates: variantsOf(walk, constructor.decl),
+					traitDispatch: false,
+				}
+			: (madeAs(walk, path, frame, context) ?? {
+					kind: "unproved",
+					names: [nameOf(walk, name)],
+				});
 	record(walk, name, node, "new", outcome, context);
 	if (constructor && "decl" in constructor) return made(walk, constructor.decl);
 	return path.type === "type_identifier" && nameOf(walk, path) === "Self"
 		? context.self
 		: UNKNOWN;
+}
+
+/** What is known of a struct or a variant whose declaration is not certain; null for a type without a path. */
+function madeAs(
+	walk: Walk,
+	type: Node,
+	frame: Frame,
+	context: Context,
+): Outcome | null {
+	const segments = segmentsOf(walk, type);
+	if (!segments) return null;
+	const [head] = segments;
+	if (head === "Self" && segments.length === 1)
+		return madeBySelf(walk, context);
+	const local = lookupName(walk, frame, head, "type", context);
+	const isReadable = !local || (local.k === "item" && !isAlias(local));
+	const found =
+		head !== "Self" && isReadable
+			? resolve(walk, segments, "type", frame, context, type)
+			: null;
+	if (found?.kind === "outside") return { kind: "outside" };
+	if (found?.kind === "body") return { kind: "local" };
+	return {
+		kind: "unproved",
+		names: originalNames(walk, segments, "type", found, frame, context),
+	};
+}
+
+/** `madeAs` for `Self`, by what the `impl` is written for. */
+function madeBySelf(
+	walk: Walk,
+	{ header, ...context }: Context,
+): Outcome | null {
+	return header
+		? madeAs(walk, unwrapped(header.type), header.frame, context)
+		: null;
 }
 
 const constructors = new WeakMap<FileDecls, Map<string, Decl[]>>();
@@ -480,7 +500,10 @@ export function pathCall(
 						takes: () => [],
 						type: () => context.self,
 					}
-				: unprovedTarget(name);
+				: {
+						...unprovedTarget(name),
+						outcome: madeBySelf(walk, context) ?? unprovedTarget(name).outcome,
+					};
 		return resolved(
 			walk,
 			meantBy(segments, "value"),

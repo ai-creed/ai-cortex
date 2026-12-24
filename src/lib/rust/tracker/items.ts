@@ -281,12 +281,16 @@ function members(
 	callerOf: (member: Node) => Decl | null,
 ): void {
 	let self: Ty = UNKNOWN;
+	let header: Context["header"];
 	let frame: Frame;
 	let traits: readonly TraitName[] = [];
 	if (node.type === "impl_item") {
 		frame = itemFrame(walk, node, around, { ...context, self });
 		const type = node.childForFieldName("type");
-		if (type) self = written(walk, type, frame, { ...context, self });
+		if (type) {
+			self = written(walk, type, frame, { ...context, self });
+			header = { type, frame };
+		}
 		const path = node.childForFieldName("trait");
 		const segments = path && segmentsOf(walk, path);
 		const found =
@@ -312,9 +316,10 @@ function members(
 		frame = itemFrame(walk, node, around, { ...context, self });
 	}
 	const asked = askedBy(walk, node, frame, context);
-	valuesInHeader(walk, node, frame, { ...context, self, traits, asked });
+	const within = { ...context, self, header, traits, asked };
+	valuesInHeader(walk, node, frame, within);
 	for (const member of childrenOf(node.childForFieldName("body"))) {
-		const inner = { ...context, self, traits, asked, from: callerOf(member) };
+		const inner = { ...within, from: callerOf(member) };
 		if (member.type === "function_signature_item")
 			fn(walk, member, frame, inner);
 		else if (member.type === "function_item") {

@@ -1,3 +1,4 @@
+export { unwrapped } from "./methods/aliases.js";
 export { outsideCandidates } from "./methods/dependencies.js";
 export {
 	type Found,

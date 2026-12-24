@@ -492,6 +492,54 @@ mod m { use crate::lib::borrow::Borrow; struct X; impl X { fn go(&self) {} } fn 
 	});
 });
 
+describe("a constructor through Self", () => {
+	const TWO =
+		"mod a { pub struct E(pub u8); } mod b { pub struct E(pub u8); } #[cfg(x)] use a::E; #[cfg(not(x))] use b::E; trait T { fn go() -> Self; }";
+	const NAMED = "#[cfg(x)] use a::E as F; #[cfg(not(x))] use c::G as F;";
+
+	/** What `go` calls. */
+	const rowsOf = async (source: string): Promise<string[]> =>
+		(await analyze({ "Cargo.toml": MANIFEST, "src/lib.rs": source })).calls
+			.filter((c) => /::(?:.*\.)?go$/u.test(c.from))
+			.map((c) => c.to.replace("src/lib.rs::", ""));
+
+	it.each([
+		["a tuple", "impl E { fn go() -> Self { Self(1) } }", ["::E"]],
+		["fields", "impl E { fn go() -> Self { Self { 0: 1 } } }", ["::E"]],
+		["a path", "impl crate::E { fn go() -> Self { Self(1) } }", ["::E"]],
+		["parentheses", "impl T for (E) { fn go() -> Self { Self(1) } }", ["::E"]],
+		["a trait", "impl T for E { fn go() -> Self { Self(1) } }", ["::E"]],
+		[
+			"a type of that name in the function",
+			"impl E { fn go() -> Self { struct E; Self(1) } }",
+			["::E"],
+		],
+		[
+			"an impl in a function",
+			"fn go() { impl T for E { fn go() -> Self { Self(1) } } }",
+			["::E"],
+		],
+		[
+			"another name",
+			`mod c { pub struct G(pub u8); } ${NAMED} impl F { fn go() -> Self { Self(1) } }`,
+			["::E", "::G"],
+		],
+		["a type of one cfg", "impl a::E { fn go() -> Self { Self(1) } }", ["a.E"]],
+		[
+			"a type of std",
+			"impl T for std::num::Wrapping<u8> { fn go() -> Self { Self(1) } }",
+			[],
+		],
+		[
+			"a type of the function",
+			"fn go() { struct E(u8); impl E { fn new() -> Self { Self(1) } } }",
+			[],
+		],
+	])("names the type of the impl: %s", async (_n, items, want) => {
+		expect(await rowsOf(`${TWO} ${items}`)).toEqual(want);
+	});
+});
+
 describe("a name that may hide a trait of a glob", () => {
 	const trait = (module: string): string =>
 		`mod ${module} { pub trait T { fn go(&self); } impl T for crate::K { fn go(&self) {} } }`;
