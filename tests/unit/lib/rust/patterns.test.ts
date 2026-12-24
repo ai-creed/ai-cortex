@@ -178,6 +178,7 @@ pub struct B; impl B { pub fn hit(&self) {} }
 pub struct K<T = A> { a: T, b: u8 }
 pub struct N<const L: usize> { c: u8 }
 pub struct P<T>(T);
+pub enum E<T, U = T> { V { a: T, b: u8 }, W(U) }
 pub mod m { pub struct M<T> { pub a: T } }
 `;
 	const body = (text: string): string =>
@@ -220,6 +221,47 @@ pub mod m { pub struct M<T> { pub a: T } }
 		["an expression", "let x = K::<u8> { a: 1, b: go() as u8 };"],
 	])("leaves the code around it readable: %s", async (_n, text) => {
 		expect(await callsIn(body(text), "go")).toEqual(["src/lib.rs::go"]);
+	});
+
+	it.each([
+		"K::<B>",
+		"K::<u8>",
+		"K::<String>",
+		"K::<Vec<B>>",
+		"K::<Vec::<B>>",
+		"K::<m::M<u8>>",
+		"K::<(B, B)>",
+		"K::<[B; 2]>",
+		"K::<&B>",
+		"K::<fn(B) -> B>",
+		"K::<Box<dyn Fn(B)>>",
+		"K::<_>",
+		"K::<'_>",
+		"K::<B, B>",
+		"K::<Vec<B>, u8>",
+		"N::<1>",
+		"N::<{ 1 }>",
+		"m::M::<u8>",
+		"E::V::<u8>",
+		"E::V::<Vec<B>, u8>",
+		"E::<u8>::V",
+	])("leaves the arms around it readable with %s", async (path) => {
+		for (const text of [
+			`match k { ${path} { b, .. } => { go(); } }`,
+			`match k { ${path} { b, .. } => go(), _ => 1 };`,
+			`match k { ${path} { b, .. } => { go(); } _ => {} }`,
+			`match k { A => {} ${path} { b, .. } => { go(); } _ => {} }`,
+			`match k { ${path} { b, .. } if b > 1 => { go(); } _ => {} }`,
+			`match k { ${path} { b, .. } if go() == 1 => {} _ => {} }`,
+			`match k { ${path} { b: 1, .. } | ${path} { b: 2, .. } => { go(); } _ => {} }`,
+			`match k { &${path} { b, .. } => { go(); } _ => {} }`,
+			`match k { (${path} { b, .. }, 1) => { go(); } _ => {} }`,
+			`match k { all @ ${path} { b, .. } => { go(); } _ => {} }`,
+			`if let ${path} { b, .. } = k { go(); } else { w(); }`,
+			`while let ${path} { b, .. } = k { go(); }`,
+			`if matches!(k, ${path} { b: 1, .. }) { go(); }`,
+		])
+			expect(await callsIn(body(text), "go"), text).toEqual(["src/lib.rs::go"]);
 	});
 
 	it("leaves the code around it readable in a parameter", async () => {

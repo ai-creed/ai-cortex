@@ -755,3 +755,52 @@ it("blanks no type arguments that are in no pattern", () => {
 	const args = text.descendantsOfType("type_arguments").map((n) => n!.text);
 	expect(args).toEqual(["<u16>", "<u32>"]);
 });
+
+it.each([
+	"let x = K::<u16> { a };",
+	"let x = K::<u16> { a }.b;",
+	"let x = K::<u16> { a: K::<u16> { a: 1 } };",
+	"let x = m::K::<u16, [u8; 2]> { a, ..b };",
+	"let x = (K::<u16> { a }, K::<u16> { a });",
+	"let x = [K::<u16> { a }; 2];",
+	"let x = |a| K::<u16> { a };",
+	"let x = |a, b| K::<u16> { a };",
+	"let x = a | K::<u16> { a };",
+	"let x = a || b == K::<u16> { a };",
+	"let x = if a { K::<u16> { a } } else { K::<u16> { b } };",
+	"K::<u16> { a } = k;",
+	"(K::<u16> { a }, b) = k;",
+	"return K::<u16> { a };",
+	"x(&K::<u16> { a }, K::<u16> { a });",
+	"match (K::<u16> { a }) { _ => {} }",
+	"match a { _ => K::<u16> { a }, }",
+	"match a { x if x == (K::<u16> { a }) => K::<u16> { a }, A => b, }",
+	"match a { A | B => K::<u16> { a }, C { a } => K::<u16> { a } }",
+	"if a::<u16>() { b(); }",
+	"if a == b::<u16>() { b(); } else { c::<u16>() }",
+	"if a < b { c(); } if a > b { c(); }",
+	"if a < N::<u16>::B { b(); }",
+	"if a << 1 > b >> 2 { c::<u16>(); }",
+	"while a < b::<u16>() { c(); }",
+	"for x in y::<u16>() { z(); }",
+	"for x in y::<u16> { z(); }",
+	"if a::<u16> { b(); }",
+	"while a::<u16> { b(); }",
+	"match a::<u16> { _ => b(), }",
+	"unsafe { K::<u16> { a } };",
+	"mac!(K::<u32> { a } => K::<u32> { b });",
+])("blanks nothing beside a struct pattern in: %s", (text) => {
+	const argsIn = (source: string): string[] =>
+		parseRust(parser, source)!
+			.rootNode.descendantsOfType("type_arguments")
+			.map((n) => n!.text);
+	const alone = argsIn(`fn f() { ${text} }`);
+	expect(alone.filter((args) => args.startsWith("<u16"))).toHaveLength(
+		text.split("<u16").length - 1,
+	);
+	const pattern = "match k { K::<Vec<u8>> { a, .. } => a, _ => b };";
+	expect(argsIn(`fn f() { ${pattern} ${text} }`)).toEqual(alone);
+	expect(argsIn(`fn f() { ${text} } fn g() { ${pattern} }`)).toEqual(alone);
+	const arm = `match k { K::<Vec<u8>> { a, .. } => { ${text} } _ => {} }`;
+	expect(argsIn(`fn f() { ${arm} }`)).toEqual(alone);
+});

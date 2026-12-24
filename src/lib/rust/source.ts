@@ -536,23 +536,6 @@ export function structArguments(
 	return found;
 }
 
-/**
- * Tells of each of these arguments in turn whether the grammar could not read them. A `let` ends behind them for it,
- * without a `;`, and in any other pattern they are part of an error.
- */
-function refusedIn({ rootNode }: Tree): (args: StructArguments) => boolean {
-	const errors = rootNode.descendantsOfType("ERROR");
-	const lets = rootNode.descendantsOfType("let_declaration");
-	const letEnds = new Set(lets.map((node) => node?.endIndex));
-	let next = 0;
-	let end = 0;
-	return ({ open, to }) => {
-		for (; next < errors.length && errors[next]!.startIndex <= open; next++)
-			end = Math.max(end, errors[next]!.endIndex);
-		return open < end || letEnds.has(to);
-	};
-}
-
 /** Where the braces of all struct patterns open. */
 const patternBraces = (tree: Tree | null): ReadonlySet<number | undefined> =>
 	new Set(
@@ -562,8 +545,8 @@ const patternBraces = (tree: Tree | null): ReadonlySet<number | undefined> =>
 	);
 
 /**
- * Parses masked text. The grammar knows no type arguments in a struct pattern, so those that it could not read are
- * blanked with their `::` where it then reads such a pattern.
+ * Parses masked text. The grammar knows no type arguments in a struct pattern. Its error can start behind them, or far
+ * away, so all that may be such are blanked with their `::`, and those where it then reads no pattern are put back.
  */
 function parsePatterns(
 	parser: Parser,
@@ -571,30 +554,21 @@ function parsePatterns(
 ): ReturnType<typeof parseSeparators> {
 	let read = parseSeparators(parser, masked);
 	if (!read.tree?.rootNode.hasError) return read;
-	let text = masked;
 	const tokens = lexRust(masked);
-	let left = structArguments(tokens, matchingBrackets(tokens));
-	const parseWithout = (hidden: readonly StructArguments[]): string => {
+	const all = structArguments(tokens, matchingBrackets(tokens));
+	const parseWithout = (hidden: readonly StructArguments[]): void => {
 		read.tree?.delete();
-		const out = text.split("");
+		const out = masked.split("");
 		for (const { from, to } of hidden)
 			for (let i = from; i < to; i++)
 				if (out[i] !== "\n" && out[i] !== "\r") out[i] = " ";
-		const next = out.join("");
-		read = parseSeparators(parser, next);
-		return next;
+		read = parseSeparators(parser, out.join(""));
 	};
-	// Each pass can free the pattern in which the next one stands.
-	for (let pass = 0; pass < MAX_PASSES; pass++) {
-		if (!read.tree?.rootNode.hasError) break;
-		const refused = new Set(left.filter(refusedIn(read.tree)));
-		if (refused.size === 0) break;
-		left = left.filter((args) => !refused.has(args));
-		const next = parseWithout([...refused]);
-		const braces = patternBraces(read.tree);
-		const inPattern = [...refused].filter(({ brace }) => braces.has(brace));
-		text = inPattern.length < refused.size ? parseWithout(inPattern) : next;
-	}
+	if (all.length === 0) return read;
+	parseWithout(all);
+	const braces = patternBraces(read.tree);
+	const inPattern = all.filter(({ brace }) => braces.has(brace));
+	if (inPattern.length < all.length) parseWithout(inPattern);
 	return read;
 }
 
