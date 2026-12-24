@@ -88,6 +88,7 @@ export type Call = {
 	macro: string;
 	words: Words;
 	holdsNames: boolean; // its arguments hold metavariables that may be names
+	isForeign?: boolean; // it stands in an `extern` block, where nothing binds a variable
 	from: number; // where its arguments start and end
 	to: number;
 };
@@ -99,7 +100,7 @@ export const sizeOf = ({ names, inPaths, mentioned }: Outcome): number =>
 export function addCall(
 	into: Outcome,
 	from: Outcome,
-	call: Pick<Call, "words" | "holdsNames">,
+	call: Pick<Call, "words" | "holdsNames" | "isForeign">,
 ): boolean {
 	const flags = { ...into };
 	const size = sizeOf(into);
@@ -111,9 +112,9 @@ export function addCall(
 	addAll(into.mentioned, from.mentioned);
 	if (from.given) addNames(into, call.words);
 	if (from.mentions) addUnread(into, call.words);
-	if (from.effect === "every") into.effect = "every";
-	if (call.holdsNames) {
+	if (!call.isForeign && (call.holdsNames || from.effect === "every"))
 		into.effect = stronger(into.effect, from.effect);
+	if (call.holdsNames) {
 		into.given ||= from.given;
 		into.runsGiven ||= from.runsGiven;
 		into.mentions ||= from.mentions;
@@ -270,6 +271,8 @@ type Part = {
 class StatementReader {
 	readonly found: Statements = { ...newOutcome(), calls: [] };
 	private openUntil = 0; // up to here the brackets lie that a macro may take off
+	private foreignUntil = 0; // the end of the last `extern` block
+	private isForeign = false; // what is read stands in it
 	private words = NO_WORDS;
 	private wordsUntil = 0; // the end of the arguments that hold `words`
 	private mentionedUntil = 0; // the end of those that a macro of another crate was given
@@ -283,7 +286,8 @@ class StatementReader {
 	}
 
 	private bind(effect: Effect): void {
-		this.found.effect = stronger(this.found.effect, effect);
+		if (!this.isForeign)
+			this.found.effect = stronger(this.found.effect, effect);
 	}
 
 	private matchedAt(i: number): Matched | undefined {
@@ -333,11 +337,14 @@ class StatementReader {
 		const { tokens, from, to } = this.part;
 		for (let i = from; i < to; i++) {
 			const text = tokens.text(i);
+			this.isForeign = i < this.foreignUntil;
 			if (OPENERS.has(text)) {
 				const end = tokens.closers.get(i) ?? this.giveUp();
 				// A repetition writes what it holds as statements.
 				const isRead = i < this.openUntil || tokens.text(i - 1) === "$";
-				if (!isRead && !tokens.opensExtern(i)) i = end;
+				const isExtern = tokens.opensExtern(i);
+				if (isExtern) this.foreignUntil = Math.max(this.foreignUntil, end);
+				if (!isRead && !isExtern) i = end;
 			} else if (text === "$") {
 				if (tokens.text(i + 2) === "!" && OPENERS.has(tokens.text(i + 3)))
 					i = this.givenMacro(i);
@@ -462,6 +469,7 @@ class StatementReader {
 				macro,
 				words: this.words,
 				holdsNames,
+				isForeign: this.isForeign,
 				from: at + 3,
 				to: end,
 			});

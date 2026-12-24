@@ -373,4 +373,38 @@ describe("a macro that hands names on", () => {
 		const rows = await probe(`macro_rules! m { ${rules} }`, body, "hit");
 		expect(rows.at(-1)).toBe(at("A.hit"));
 	});
+
+	/** What `x.hit()` runs behind `m!`, which writes `written` and is given the names of a function and of `x`. */
+	const behind = (written: string): Promise<string[]> => {
+		const one = "macro_rules! one { ($i:item) => { $i } }";
+		const m = `macro_rules! m { ($n:ident $p:ident) => { ${written} } }`;
+		const body = "let x = A; m!(free x); x.hit();";
+		return probe(`${DEFINES} ${one} ${m}`, body, "hit");
+	};
+
+	it.each([
+		["an item", 'extern "C" { one! { fn $n($p: u8); } }'],
+		["tokens", 'extern "C" { tokens! { fn $n($p: u8); } }'],
+		["a third macro", 'extern "C" { tokens! { one! { fn $n($p: u8); } } }'],
+		["a macro of another crate", 'extern "C" { dep::m! { fn $n($p: u8); } }'],
+	])(
+		"binds no parameter of an extern block through %s",
+		async (_n, written) => {
+			expect(await behind(written)).toEqual([at("A.hit")]);
+		},
+	);
+
+	it.each([
+		["behind an extern block", 'extern "C" { one! { fn $n(); } } let $p = B;'],
+		[
+			"through a macro behind one",
+			'extern "C" { one! { fn $n(); } } tokens! { let $p = B; }',
+		],
+		[
+			"through a macro in front of one",
+			'tokens! { let $p = B; } extern "C" { one! { fn $n(); } }',
+		],
+	])("may bind a variable %s", async (_n, written) => {
+		expect(await behind(written)).toEqual(["::hit"]);
+	});
 });
