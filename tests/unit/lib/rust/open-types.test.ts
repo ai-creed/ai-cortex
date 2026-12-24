@@ -525,6 +525,11 @@ describe("a type that a macro is given whose rules are not read", () => {
 		one that is given it with a trait | mod none {} | dep::mk!(dep::T for K);
 		one that is given it with a trait and arguments | mod none {} | dep::mk!(dep::T<u8> for crate::K<u8> { x });
 		one that is given it with a trait and a bound | mod none {} | dep::mk!(dep::T for K where u8: Copy);
+		one that is given a reference to it behind for | mod none {} | dep::mk!(dep::T for &K);
+		one that is given a mutable one behind for | mod none {} | dep::mk!(dep::T for &mut crate::K<u8>, u8);
+		one that is given one with a lifetime behind for | mod none {} | dep::mk!(<'a> dep::T for &'a K);
+		one that is given a mutable one with a lifetime behind for | mod none {} | dep::mk!(dep::T for &'static mut K where u8: Copy);
+		one that is given a reference to one behind for | mod none {} | dep::mk!(dep::T for &&K);
 		one that is given a header of it | mod none {} | dep::mk! { impl K { dep::gen!(); } }
 		one that is given a header of a trait for it | mod none {} | dep::mk! { impl<X> dep::Tr<X> for K { dep::gen!(); } }
 		one as an expression | mod none {} | let _ = dep::mk!(K);
@@ -567,6 +572,8 @@ describe("a type that a macro is given whose rules are not read", () => {
 		only a type of a variable | dep::show!(x: K, y: K<u8>);
 		only a path that goes on behind its arguments | dep::show!(K::<u8>::A, K::<u8>::new());
 		only a loop over it | dep::show!(for x in K {}, for _ in K<u8> {});
+		only a loop over a reference to it | dep::show!(for x in &K {}, for _ in &mut K {});
+		only a bound for each lifetime | dep::show!(where for<'a> &'a K: Copy);
 		only comparisons with it | dep::show!(K < 1, 2 > K, K << 1, K >> 1);
 		only a match on it | dep::show!(match x { K<1 => 2, _ => 3 });
 		only a type argument | dep::show!(size_of::<K>(), "1".parse::<K>());
