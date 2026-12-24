@@ -105,6 +105,10 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   and the new kind `value` from section 4.
 - Struct literals and tuple-struct or variant constructors are recorded with
   kind `new`, in `refs` and in `calls` **(my call)**.
+- The grammar knows no type arguments in a struct pattern, as in
+  `let K::<{ size() }> { a } = k;`. They are hidden from it, so the code around is
+  read as usual. A call inside them is unproved, a function named there keeps its
+  `value` row, and a type named there has no `type` row.
 
 ### 2. Modules and imports
 
@@ -147,7 +151,8 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   Past them, what comes that way is a doubt.
 - Where globs bring several traits of one name to a module or block, rustc keeps one
   of them in scope and gives no error. Each of them is a doubt, also where one is a
-  trait of `std`, as with `use std::fmt::*;` beside a repo trait `Write`. A glob that
+  trait of `std`, as with `use std::fmt::*;` beside a repo trait `Write`, or one of a
+  dependency whose traits are known, such as `anyhow::Context`. A glob that
   the asking module may not see is not compared: with
   `mod m { use a::*; pub use b::*; }`, a trait of `b` counts as certain behind
   `use m::*;`, also where `a` has one of its name.
@@ -168,7 +173,12 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   function under one of them does not count as such code.
 - An import may bring a type or module, a function and a macro of one name. Each
   is judged on its own: that a line certainly brings a module does not tell that
-  it brings no function.
+  it brings no function. The `cfg` of what the path leads to counts as well as that
+  of the line. Where `b::f` is a function under one `cfg` and a type under another,
+  `use b::f;` hides the `f` of a glob only under the first.
+- A `use` line in a body that brings a name from outside the repo settles it there.
+  Globs from outside and macros without the name in the module around leave no
+  doubt, however many of them there are.
 - A variable or an item of a body under a `cfg` hides what the name means outside
   the body only where the `cfg` holds. A call is unproved beside it, unless nothing
   outside the body has the name.
@@ -244,14 +254,18 @@ that an unproved call through an alias can have several, as described below:
   which methods may have a default body.
 - A macro may add methods to a type or trait that it is given, also under an alias,
   or that its own rules name, and to the type of an `impl` that it stands in, also
-  of one in a function body. For a macro of the repo the rules tell whether it may
-  write an `impl` and which methods that may have, those of a trait that it may
-  implement included. Only a call of such a method is unproved. A macro of another
-  crate may add any method to what it is given.
+  of one in a function body. The header of that `impl` may name the type by an
+  alias, also by one with parameters (`type Id<X> = X;`) or one that a macro writes.
+  For a macro of the repo the rules and the arguments tell whether it may write an
+  `impl` and which methods it may write, those of a trait that it may implement
+  included. Only a call of such a method is unproved. A macro of another crate may
+  add any method to what it is given and to the `impl` that it stands in.
 - In a function body most macros of other crates are given values or code. A type
   counts there only where its name stands alone between two separators of the call,
-  as in `mk!(K)` and `mk!(a::K, u8)`, or where the call holds an `impl`. In
-  `mk!(Vec<K>)`, `mk!(x: K)` and `mk!(K::A)` it does not.
+  as in `mk!(K)` and `mk!(a::K, u8)`, where it stands behind `for` as in the header
+  of an `impl` (`mk!(Tr for K)`), or where the call holds an `impl`. Type arguments
+  behind the name, and `pub` or an attribute in front of it, change nothing. In
+  `mk!(Vec<K>)`, `mk!(x: K)` and `mk!(K::A)` the type does not count.
 - An alias that a macro of the repo writes is not followed. Where a macro may write a
   `type` or `use` line, each name in its call may stand for each type in it.
 - A `cfg` on a method, on its `impl` or trait, and on the modules around them
@@ -311,7 +325,10 @@ order, and the first one that certainly fits tells which names the call may defi
 or bind. Where an earlier rule may fit and that cannot be told, each name in the
 arguments counts, and so does each name that one of the rules may write. When
 several macros of the repo have the name, each of them that takes the call counts.
-For the rule that is taken:
+A macro may also define another one under a name that it is given, with
+`macro_rules! $name` in its rules. What such a definition may write counts for each
+name that the macro may be given, beside other macros of that name and also where
+the name is one of `std`, such as `println`. For the rule that is taken:
 
 - An item, such as a `fn`, `mod`, `struct`, `const` or `use`, holds in the whole
   block or module of the call, also before the call. Each name that the rule may
@@ -347,13 +364,16 @@ The rules of macros from outside the repo are not read, only what the call gives
 them:
 
 - In a function body the place of a name in the arguments decides: behind `let` or
-  `fn`, in the parameters of a closure, or alone between two separators. A function
-  or a variable counts from the call on. A type, a module or a trait counts only
-  where it stands alone, but in the whole block, unless a `use` line of the block
-  names it. A call without braces that is the value of its block defines nothing,
-  since rustc takes no items there. A name that such a macro defines without being
-  given it is not seen, and neither is a function that only the rules of a repo
-  macro hand to it.
+  `fn`, in the parameters of a closure, or alone between two separators, also with
+  `pub` or an attribute in front of it. A function or a variable counts from the call
+  on. A type, a module or a trait counts only where it stands alone, but in the whole
+  block, and so does the constructor of a struct when the name starts with a capital
+  letter. It does not count where a `use` line of the block brings something of the
+  same kind under the name: rustc takes no two types of one name, but it takes a
+  function beside a module. A call without braces that is the value of its block
+  defines nothing, since rustc takes no items there. A name that such a macro
+  defines without being given it is not seen, and neither is a function that only
+  the rules of a repo macro hand to it.
 - At module scope, beside such a macro, a name is unknown that only a glob brings
   or that is there only under a `cfg`. An import and an item without a `cfg` are
   certain, since rustc rejects a second one of the same name.
