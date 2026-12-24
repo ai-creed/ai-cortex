@@ -18,6 +18,7 @@ import {
 	forAll,
 	isAbsent,
 	isLikelyAbsent,
+	isOnlyValue,
 	isOutsideModule,
 	leftUnder,
 	resolveSegments,
@@ -151,6 +152,24 @@ function hasNameOfItsCrate(
 	return target.path[0] === (crate?.path[0] ?? name);
 }
 
+/**
+ * The same for a crate of the repo, as in `use app::{app, go}`, where the crate has a function `app` and a macro whose
+ * rules are not read.
+ */
+function hasNameOfItsLibrary(
+	graph: ModuleGraph,
+	module: Module,
+	{ name, use }: Import,
+): boolean {
+	const [head, ...rest] = use.path.filter((segment) => segment !== "");
+	if (name === null || use.onlyType || head !== name || rest.join() !== name)
+		return false;
+	const crate = crateNamed(graph, module.crate, name);
+	return (
+		crate?.kind === "module" && isOnlyValue(graph, crate.module, name, module)
+	);
+}
+
 /** What an import brings into a namespace in which its path means `targets`. */
 function broughtBy(
 	graph: ModuleGraph,
@@ -169,7 +188,9 @@ function broughtBy(
 	const types = brought.filter(
 		(t) => !hasNameOfItsCrate(graph, module, imp, t),
 	);
-	imp.mayBeType = types.length < brought.length;
+	imp.mayBeType =
+		types.length < brought.length ||
+		(isNothing && hasNameOfItsLibrary(graph, module, imp));
 	return types;
 }
 

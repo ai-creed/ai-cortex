@@ -340,6 +340,48 @@ describe("two crates of one name", () => {
 	});
 });
 
+describe("a crate that has the name of a function of its own", () => {
+	const pkg = (name: string, rest = ""): string =>
+		`[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\ndep = "1"\n${rest}`;
+	const repo = (library: string, source: string): Files => ({
+		"Cargo.toml": '[workspace]\nmembers = ["app", "util"]\n',
+		"app/Cargo.toml": pkg("app", 'util = { path = "../util" }\n'),
+		"util/Cargo.toml": pkg("util"),
+		"util/src/lib.rs": library,
+		"app/src/lib.rs": source,
+	});
+	const BOTH = "use util::{util, go}; pub fn run() { util(); go(); }";
+	const OWN = `pub fn util() {} ${GO}`;
+	const goOf = (library: string, source: string): Promise<string[]> =>
+		callsOf(repo(library, source), "app/src/lib.rs::run", "go");
+
+	it.each([
+		["one line", BOTH],
+		["two lines", "use util::util; use util::go; pub fn run() { go(); }"],
+		["the other order", "use util::go; use util::util; pub fn run() { go(); }"],
+		["a glob", "use util::*; use util::util; pub fn run() { go(); }"],
+		["lines in the body", "pub fn run() { use util::util; use util::go; go(); }"],
+	])("is seen beside an import of the function: %s", async (_n, source) => {
+		for (const macro of ["", "#[cfg(test)] dep::check! { fn a(b: u8) {} }"]) {
+			const found = await goOf(`${macro} ${OWN}`, source);
+			expect(found).toEqual(["util/src/lib.rs::go"]);
+		}
+	});
+
+	it.each([
+		["a macro that is given the name", `dep::make! { util } ${OWN}`],
+		[
+			"a macro that writes a module",
+			`macro_rules! mk { () => { pub mod util { ${GO} } } } mk!(); ${OWN}`,
+		],
+		["a function under cfg", `dep::make!(); #[cfg(x)] pub fn util() {} ${GO}`],
+		["no function", `dep::make!(); ${GO}`],
+		["a module that is not there", `pub mod gone; pub use gone::*; ${OWN}`],
+	])("may be hidden with %s", async (_n, library) => {
+		expect(await goOf(library, BOTH)).toEqual(["::go"]);
+	});
+});
+
 describe("what is outside the repo under every cfg", () => {
 	const OWN = "pub struct Own; impl Own { pub fn new() {} }";
 	const CORE = "#[cfg(not(x))] extern crate core as std;";

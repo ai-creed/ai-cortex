@@ -461,6 +461,29 @@ function lookup(
 	return result;
 }
 
+/**
+ * Whether a module certainly has a value of the name, and may have a type or a module of it only from a macro that does
+ * not hold the name.
+ */
+export function isOnlyValue(
+	graph: ModuleGraph,
+	module: Module,
+	name: string,
+	viewer: Module,
+): boolean {
+	const type = lookup(graph, module, name, "type", viewer);
+	const value = lookup(graph, module, name, "value", viewer);
+	return (
+		value.found.some(isOurs) &&
+		!value.gated &&
+		type.found.length === 0 &&
+		type.outside.length === 0 &&
+		type.macros !== null &&
+		!type.macros.has(name) &&
+		!isOpen({ ...type, macros: null })
+	);
+}
+
 /** Whether nothing in the module can give the name of an attribute of std to another macro. */
 export function isAttributeOfStd(
 	graph: ModuleGraph,
