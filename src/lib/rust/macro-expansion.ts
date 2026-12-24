@@ -7,8 +7,7 @@ import { words } from "./std-table.js";
 
 /** One `matcher => body` of a macro. */
 export type Rule = {
-	tokens: Tokens; // of its file
-	matcher: readonly [from: number, to: number];
+	matcher: Tokens; // with the brackets around it
 	body: Tokens; // without what is in the braces of functions and the like
 	repeated: ReadonlyMap<number, ReadonlySet<string>>; // the metavariables in each repetition of the body
 };
@@ -55,10 +54,10 @@ const BASE = 2 ** 31;
 const MOST_BASES = 2 ** 20;
 let bases = 0;
 
-/** Reads the rule whose matcher and body are between the given places; null where it is nested too deeply. */
+/** Reads the rule whose body is between the given places of `tokens`; null where it is nested too deeply. */
 export function ruleOf(
+	matcher: Tokens,
 	tokens: Tokens,
-	matcher: Rule["matcher"],
 	[from, to]: readonly [number, number],
 ): Rule | null {
 	bases = (bases % MOST_BASES) + 1;
@@ -92,7 +91,7 @@ export function ruleOf(
 			tokens.text(i - 2) === "!";
 		if (text === "{" && !isKept) skippedUntil = close;
 	}
-	return { tokens, matcher, body: new Tokens(list), repeated };
+	return { matcher, body: new Tokens(list), repeated };
 }
 
 /** The repetition whose `$` is at `i`. */
@@ -324,10 +323,10 @@ class Matcher {
 		);
 	}
 
-	fit(from: number, matcher: Rule["matcher"]): Bindings | "no" | "maybe" {
+	fit(from: number): Bindings | "no" | "maybe" {
 		const found: Bindings = new Map();
-		const [at, to] = matcher;
-		const expected = { at, to, repeats: null, up: null };
+		const to = this.rule.list.length - 1;
+		const expected = { at: 1, to, repeats: null, up: null };
 		const end = this.read(expected, from, this.to, found);
 		if (typeof end === "string") return end;
 		return end === this.to ? found : "no";
@@ -422,8 +421,7 @@ export function expand(
 	budget: Budget,
 ): Tokens | null {
 	for (const rule of rules) {
-		const matcher = new Matcher(rule.tokens, args, to, budget);
-		const found = matcher.fit(from, rule.matcher);
+		const found = new Matcher(rule.matcher, args, to, budget).fit(from);
 		if (found === "maybe") return null;
 		if (found === "no") continue;
 		const text = new Transcriber(rule, args, budget);

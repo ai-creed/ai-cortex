@@ -18,7 +18,32 @@ export type Opaque = { end: number; kind: string };
 
 const NONE: ReadonlyMap<number, Opaque> = new Map();
 
-/** The tokens of a text that macros read, literals among them, and the bracket that belongs to each. */
+// `///`, `//!`, `/**` and `/*!`, but no line of slashes and no `/**/`.
+const DOCUMENTATION = /^(?:\/\/(?:\/(?!\/)|!)|\/\*(?:\*(?![*/])|!))/u;
+
+/** The attribute that a macro sees in place of a comment, `#[doc = "..."]`; nothing for one without documentation. */
+function attributeOf({ start, end, text }: Token): Token[] {
+	if (!DOCUMENTATION.test(text)) return [];
+	const behind = start + "doc".length;
+	const mark = (at: number, sign: string): Token => ({
+		start: at,
+		end: at,
+		text: sign,
+	});
+	return [
+		mark(start, "#"),
+		...(text[2] === "!" ? [mark(start, "!")] : []),
+		mark(start, "["),
+		{ start, end: behind, text: "doc" },
+		mark(behind, "="),
+		{ start: behind, end, text: LITERAL + text },
+		mark(end, "]"),
+	];
+}
+
+/**
+ * The tokens of a text that macros read, literals and documentation among them, and the bracket that belongs to each.
+ */
 export class Tokens {
 	readonly closers: ReadonlyMap<number, number>;
 	private openersByEnd: ReadonlyMap<number, number> | null = null;
@@ -32,12 +57,26 @@ export class Tokens {
 
 	static of(source: string): Tokens {
 		const literals: Token[] = [];
-		const tokens = lexRust(source, literals);
+		const comments: Token[] = [];
+		const tokens = lexRust(source, literals, undefined, comments);
 		const others = literals.map((literal) => ({
 			...literal,
 			text: LITERAL + literal.text,
 		}));
-		return new Tokens([...tokens, ...others].sort((a, b) => a.start - b.start));
+		// The attributes come first, since what follows can start where a comment ends.
+		const all = [...comments.flatMap(attributeOf), ...tokens, ...others];
+		return new Tokens(all.sort((a, b) => a.start - b.start));
+	}
+
+	/** The tokens from `from` to `to` without documentation, which rustc leaves out of the matcher of a rule. */
+	withoutComments(from: number, to: number): Tokens {
+		const list: Token[] = [];
+		for (let i = from; i < to; i++) {
+			const { start, end, text } = this.list[i];
+			if (text !== "#" || start < end) list.push(this.list[i]);
+			else i = this.closers.get(this.text(i + 1) === "!" ? i + 2 : i + 1) ?? to;
+		}
+		return new Tokens(list);
 	}
 
 	text(i: number): string {

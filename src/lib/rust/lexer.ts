@@ -107,15 +107,30 @@ const PARTS = 3;
  * quote, so that it cannot be taken for an identifier. `literals` gets the strings and chars, when a list is given.
  *
  * `size` counts at least as many tokens as the parser will make, which are what its memory goes to.
+ *
+ * With a list for the comments the text is read as the arguments of a macro: `a.0.1` ends with one number there, and
+ * a word that touches a string belongs to it.
  */
 export function lexRust(
 	source: string,
 	literals?: Token[],
 	size: LexedSize = { tokens: 0, most: Infinity },
+	comments?: Token[],
 ): Token[] {
 	const tokens: Token[] = [];
 	let i = 0;
 	let macroDepth = 0;
+	const comment = (end: number): void => {
+		comments?.push({ start: i, end, text: source.slice(i, end) });
+		size.tokens += PARTS;
+		i = end;
+	};
+	const literal = (to: number): void => {
+		const hasSuffix = comments && matchAt(IDENTIFIER, source, to);
+		const end = hasSuffix ? IDENTIFIER.lastIndex : to;
+		literals?.push({ start: i, end, text: source.slice(i, end) });
+		i = end;
+	};
 	// In a macro the parser takes about twice the memory for each token.
 	const countOne = (): void => {
 		size.tokens += macroDepth > 0 ? 2 : 1;
@@ -136,25 +151,20 @@ export function lexRust(
 			i = SPACE.lastIndex;
 		} else if (source.startsWith("//", i)) {
 			const newline = source.indexOf("\n", i);
-			i = newline < 0 ? source.length : newline;
-			size.tokens += PARTS;
+			comment(newline < 0 ? source.length : newline);
 		} else if (source.startsWith("/*", i)) {
-			i = blockCommentEnd(source, i);
-			size.tokens += PARTS;
+			comment(blockCommentEnd(source, i));
 		} else if ((match = matchAt(STRING_OPEN, source, i))) {
 			const { end, escapes } = readString(
 				source,
 				STRING_OPEN.lastIndex,
 				match[1],
 			);
-			literals?.push({ start: i, end, text: source.slice(i, end) });
 			// Behind a quote that never closes the parser reads the rest as code. Text can follow each escape.
 			size.tokens += end > source.length ? end - i : PARTS + 2 * escapes;
-			i = end;
+			literal(end);
 		} else if (matchAt(CHAR, source, i)) {
-			const end = CHAR.lastIndex;
-			literals?.push({ start: i, end, text: source.slice(i, end) });
-			i = end;
+			literal(CHAR.lastIndex);
 			countOne();
 		} else if (source[i] === "'") {
 			const name = matchAt(IDENTIFIER, source, i + 1);
@@ -162,6 +172,7 @@ export function lexRust(
 			if (name) push(IDENTIFIER.lastIndex, name[0]);
 			else i++;
 		} else if (
+			!comments &&
 			tokens[tokens.length - 1]?.text === "." &&
 			matchAt(TUPLE_INDEX, source, i)
 		) {

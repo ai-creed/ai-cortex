@@ -64,14 +64,10 @@ const NO_WORDS_END = words("( [ { , ; =>");
 const NOT_MATCHED: ReadonlyMap<string, Matched> = new Map();
 const NO_CALL = { words: NO_WORDS, holdsNames: false };
 
-/** What each metavariable of the matcher from `from` to `to` stands for. */
-function matchedIn(
-	tokens: Tokens,
-	from: number,
-	to: number,
-): Map<string, Matched> {
+/** What each metavariable of a matcher stands for. */
+function matchedIn(tokens: Tokens): Map<string, Matched> {
 	const found = new Map<string, Matched>();
-	for (let i = from; i < to; i++) {
+	for (let i = 0; i < tokens.list.length; i++) {
 		if (tokens.text(i) !== "$" || tokens.text(i + 2) !== ":") continue;
 		const isRun =
 			tokens.repetitionTo(i + 4) === i - 1 &&
@@ -109,11 +105,10 @@ function mayMatchSeparator(tokens: Tokens, at: number): boolean {
 }
 
 /**
- * Whether a metavariable of the matcher from `from` to `to` can take a name out of a path. What `$($t:tt)*` or `$e:expr`
- * takes stays together.
+ * Whether a metavariable of a matcher can take a name out of a path. What `$($t:tt)*` or `$e:expr` takes stays together.
  */
-function maySplit(tokens: Tokens, from: number, to: number): boolean {
-	for (let i = from; i < to; i++) {
+function maySplit(tokens: Tokens): boolean {
+	for (let i = 0; i < tokens.list.length; i++) {
 		if (tokens.text(i) !== "$" || tokens.text(i + 2) !== ":") continue;
 		const kind = tokens.text(i + 3);
 		if (kind !== "ident" && kind !== "tt") continue;
@@ -137,23 +132,21 @@ function isFirst(tokens: Tokens, i: number): boolean {
 	return NO_WORDS_END.has(tokens.text(close + 1)) && isFirst(tokens, i - 2);
 }
 
-type Range = readonly [from: number, to: number];
+/** One rule: its matcher with the brackets around it, and where its body stands. */
+type RuleText = { matcher: Tokens; body: readonly [from: number, to: number] };
 
-/** Where the matcher and the body of each rule stand; null when they cannot be read. */
-function rangesOf({
-	tokens,
-	open,
-}: Definition): { matcher: Range; body: Range }[] | null {
+/** The rules of a macro; null when they cannot be read. */
+function textsOf({ tokens, open }: Definition): RuleText[] | null {
 	const end = tokens.closers.get(open);
 	if (end === undefined) return null;
-	const found: { matcher: Range; body: Range }[] = [];
+	const found: RuleText[] = [];
 	for (let i = open + 1; i < end; i++) {
 		if (tokens.text(i) === ";") continue;
-		const matcher = tokens.closers.get(i) ?? end;
-		const from = matcher + 2;
-		const to = tokens.closers.get(from);
-		if (to === undefined || tokens.text(matcher + 1) !== "=>") return null;
-		found.push({ matcher: [i + 1, matcher], body: [from + 1, to] });
+		const arrow = (tokens.closers.get(i) ?? end) + 1;
+		const to = tokens.closers.get(arrow + 1);
+		if (to === undefined || tokens.text(arrow) !== "=>") return null;
+		const matcher = tokens.withoutComments(i, arrow);
+		found.push({ matcher, body: [arrow + 2, to] });
 		i = to;
 	}
 	return found;
@@ -162,8 +155,8 @@ function rangesOf({
 /** What each rule of a macro does. */
 function statementsOf(definition: Definition, known: Known): Statements[] {
 	const { tokens, isNested } = definition;
-	const ranges = rangesOf(definition);
-	if (!ranges)
+	const rules = textsOf(definition);
+	if (!rules)
 		return [
 			{
 				...newOutcome(),
@@ -177,14 +170,13 @@ function statementsOf(definition: Definition, known: Known): Statements[] {
 				calls: [],
 			},
 		];
-	return ranges.map(({ matcher, body }) => {
-		const matched = matchedIn(tokens, ...matcher);
-		const part = { tokens, from: body[0], to: body[1], matched, isNested };
+	return rules.map(({ matcher, body: [from, to] }) => {
+		const part = { tokens, from, to, matched: matchedIn(matcher), isNested };
 		const rule = readStatements(
 			{ ...part, isOpen: false, isExpanded: false },
 			known,
 		);
-		rule.splits ||= isNested || maySplit(tokens, ...matcher);
+		rule.splits ||= isNested || maySplit(matcher);
 		return rule;
 	});
 }
@@ -193,8 +185,8 @@ function rulesOf(definition: Definition): readonly Rule[] | null {
 	if (definition.rules === undefined) {
 		const rules = definition.isNested
 			? [null]
-			: (rangesOf(definition) ?? [null]).map(
-					(at) => at && ruleOf(definition.tokens, at.matcher, at.body),
+			: (textsOf(definition) ?? [null]).map(
+					(text) => text && ruleOf(text.matcher, definition.tokens, text.body),
 				);
 		const read = rules.filter((rule) => rule !== null);
 		definition.rules = read.length === rules.length ? read : null;

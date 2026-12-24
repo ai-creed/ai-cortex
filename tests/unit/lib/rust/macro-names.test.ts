@@ -274,6 +274,118 @@ fn t(x: X) { x.go(); }`;
 	});
 });
 
+describe("a comment in the arguments of a macro", () => {
+	const REST = "($($t:tt)*) => {}";
+	const OUTER = `($i:ident) => {}; ($(#[$m:meta])* $i:ident) => { fn $i() {} }; ${REST}`;
+	const INNER = `($i:ident) => {}; ($(#![$m:meta])* $i:ident) => { fn $i() {} }; ${REST}`;
+	const STEP =
+		"(@a $i:ident) => {}; (@a $(#[$m:meta])* $i:ident) => { fn $i() {} }";
+	const FROM_GLOB = "src/lib.rs::m.go";
+
+	const beside = (rules: string, call: string): Promise<string[]> =>
+		besideGlob(`macro_rules! mk { ${rules} } ${call}`);
+
+	it.each([
+		["a line", OUTER, "mk! { /// x\ngo }"],
+		["a line without text", OUTER, "mk! { ///\ngo }"],
+		["a line with a bracket", OUTER, "mk! { /// {\ngo }"],
+		["a block", OUTER, "mk! { /** x */ go }"],
+		["a block that touches the name", OUTER, "mk! { /** x */go }"],
+		["a block in a block", OUTER, "mk! { /** x /* y */ z */ go }"],
+		["two that touch", OUTER, "mk! { /** x *//** y */ go }"],
+		["a line about what is around", INNER, "mk! { //! x\ngo }"],
+		["a block about what is around", INNER, "mk! { /*! x */ go }"],
+		[
+			"one in brackets",
+			"({ $i:ident }) => {}; ({ #[$m:meta] $i:ident }) => { fn $i() {} }",
+			"mk!({ /** x */ go });",
+		],
+		[
+			"one that counts as two",
+			`($a:tt $i:ident) => {}; ($a:tt $b:tt $i:ident) => { fn $i() {} }; ${REST}`,
+			"mk!(/** x */ go);",
+		],
+		[
+			"one that counts as three",
+			`($a:tt $b:tt $i:ident) => {}; ($a:tt $b:tt $c:tt $i:ident) => { fn $i() {} }; ${REST}`,
+			"mk!(/*! x */ go);",
+		],
+		[
+			"one that is handed on",
+			`${STEP}; ($($t:tt)*) => { mk!(@a $($t)*); }`,
+			"mk!(/** x */ go);",
+		],
+		[
+			"one that the macro writes",
+			`${STEP}; ($i:ident) => { mk!(@a /** x */ $i); }`,
+			"mk!(go);",
+		],
+	])("is an attribute: %s", async (_n, rules, call) => {
+		expect(await beside(rules, call)).toEqual(["::go"]);
+	});
+
+	it.each([
+		["a line", OUTER, "mk! { // x\ngo }"],
+		["a line with four slashes", OUTER, "mk! { //// x\ngo }"],
+		["a block", OUTER, "mk! { /* x */ go }"],
+		["a block with three stars", OUTER, "mk! { /*** x */ go }"],
+		["an empty block", OUTER, "mk! { /**/ go }"],
+		["a block of stars", OUTER, "mk! { /***/ go }"],
+		["one of the other kind", OUTER, "mk! { //! x\ngo }"],
+		["one of the first kind", INNER, "mk! { /// x\ngo }"],
+		[
+			"one that is handed on",
+			`${STEP}; ($($t:tt)*) => { mk!(@a $($t)*); }`,
+			"mk!(/* x */ go);",
+		],
+		[
+			"one that holds the name",
+			"($(#[$m:meta])* $n:ident) => { $(#[$m])* struct $n; }",
+			"mk!(/** go */ W);",
+		],
+	])("changes nothing: %s", async (_n, rules, call) => {
+		expect(await beside(rules, call)).toEqual([FROM_GLOB]);
+	});
+
+	it.each([
+		["in front", "/** x */ $i:ident", "go", "/** x */ go"],
+		["between", "$a:ident /** x */ $i:ident", "x go", "x /** x */ go"],
+		["behind", "$i:ident /** x */", "go", "go /** x */"],
+		["in brackets", "[/** x */] $i:ident", "[] go", "[/** x */] go"],
+	])("is nothing in a rule: %s", async (_n, matcher, fitting, other) => {
+		const rules = `(${matcher}) => { fn $i() {} }; ${REST}`;
+		expect(await beside(rules, `mk!(${fitting});`)).toEqual(["::go"]);
+		expect(await beside(rules, `mk!(${other});`)).toEqual([FROM_GLOB]);
+	});
+});
+
+describe("what a macro takes as one token", () => {
+	/** The outcome of `go()` when the macro defines `go` behind `count` tokens and nothing otherwise. */
+	const behind = (count: number, tokens: string): Promise<string[]> => {
+		const taken = rep(count, (i) => `$t${i}:tt `);
+		const rules = `(${taken} $i:ident) => { fn $i() {} }; ($($t:tt)*) => {}`;
+		return besideGlob(`macro_rules! mk { ${rules} } mk!(${tokens} go);`);
+	};
+
+	it.each([
+		["a.0.1", 3],
+		["a.0.1.2", 5],
+		["a.0 .1", 5],
+		["a.0.b", 5],
+		["a..0.1", 3],
+		['"a"b', 1],
+		["'a'b", 1],
+		["'a 'b", 2],
+		["a>>=b", 3],
+		["a> >b", 4],
+		["a::b", 3],
+		["(a b)", 1],
+	])("counts %s as rustc does", async (tokens, count) => {
+		expect(await behind(count, tokens)).toEqual(["::go"]);
+		expect(await behind(count + 1, tokens)).toEqual(["src/lib.rs::m.go"]);
+	});
+});
+
 describe("an import of a name with a half that a macro may define", () => {
 	const RULES = `macro_rules! func { ($n:ident) => { pub fn $n() {} } }
 macro_rules! typed { ($n:ident) => { pub struct $n { a: u8 } } }
