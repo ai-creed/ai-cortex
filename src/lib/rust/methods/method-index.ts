@@ -77,6 +77,7 @@ export type ImplHeader = {
 export type InherentImpl = ImplHeader & { methods: Map<string, Method[]> };
 
 export type TraitImpl = ImplHeader & {
+	item: ImplDecl;
 	trait: TraitRef;
 	plain: boolean; // its trait has no arguments, so two such impls of one trait cannot cover one type
 	written: Map<string, Method[]>;
@@ -354,19 +355,20 @@ const hasTraitArgs = (trait: Node): boolean =>
 			(arg) => arg?.type !== "lifetime" && !arg?.type.includes("comment"),
 		) ?? false;
 
+export function listImpl(to: ImplsOfTrait, impl: TraitImpl): void {
+	to.all.push(impl);
+	addTo(to.byTarget, targetKey(impl.target) ?? "*", impl);
+}
+
 function addTraitImpl(index: MethodIndex, impl: TraitImpl): void {
-	const add = (to: ImplsOfTrait) => {
-		to.all.push(impl);
-		addTo(to.byTarget, targetKey(impl.target) ?? "*", impl);
-	};
-	add(index.traitImpls);
-	if (impl.trait.k === "unknown") add(index.unnamed);
+	listImpl(index.traitImpls, impl);
+	if (impl.trait.k === "unknown") listImpl(index.unnamed, impl);
 	let own = index.traitImpls.byTrait.get(impl.trait.id);
 	if (!own) {
 		own = { all: [], byTarget: new Map() };
 		index.traitImpls.byTrait.set(impl.trait.id, own);
 	}
-	add(own);
+	listImpl(own, impl);
 }
 
 export function nameTrait(
@@ -450,6 +452,7 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 			.map((node) => typeOf(node, scope, header.target, generics, graph));
 		const own = {
 			...header,
+			item: impl,
 			plain: !hasTraitArgs(impl.trait),
 			written: byName,
 			writtenWays: header.ways,

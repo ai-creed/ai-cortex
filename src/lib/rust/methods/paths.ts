@@ -5,6 +5,7 @@ import {
 	boundMethods,
 	type Candidate,
 	dependencies,
+	filledCandidates,
 	fromImport,
 	inherentOf,
 	looseCandidates,
@@ -121,6 +122,7 @@ function candidatesOf(query: Query, type: Ty): Candidate[] {
 		...traits,
 		...derived(query, type),
 		...unnamedCandidates(query, type),
+		...filledCandidates(query, type, true),
 		...openTraitCandidates(query, type),
 		...looseCandidates(query, type),
 	);

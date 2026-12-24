@@ -31,7 +31,13 @@ import {
 	type TraitImpl,
 	UNKNOWN,
 } from "./method-index.js";
-import { isGivenToMacro, mayGetMethod, mayObjectGetMethod } from "./open.js";
+import {
+	filledOutside,
+	isGivenToMacro,
+	mayBeFilled,
+	mayGetMethod,
+	mayObjectGetMethod,
+} from "./open.js";
 import {
 	lastName,
 	repoTrait,
@@ -561,7 +567,10 @@ type Run = {
 	ways: Ways;
 };
 
-/** What an impl of a trait may run for the method: its own, and the default where `cfg` may leave its own out. */
+/**
+ * What an impl of a trait may run for the method: its own, and where `cfg` may leave its own out, that of a macro in it
+ * or the default.
+ */
 function runsOf(
 	query: Query,
 	trait: TraitRef,
@@ -584,21 +593,24 @@ function runsOf(
 		ways: ways ?? [],
 	};
 	const isWhole = methods.some(({ ways }) => ways === impl.writtenWays);
-	if (isWhole || (methods.length > 0 && !hasDefault(env.index, trait, name)))
-		return [own];
+	if (isWhole) return [own];
+	const isFilled = mayBeFilled(env.index, impl, name);
 	if (methods.length > 0) {
+		if (!isFilled && !hasDefault(env.index, trait, name)) return [own];
 		const noImpl = [opposite(eitherOf(impl.ways))];
 		const all = [...methods.flatMap(({ ways }) => ways), noImpl];
 		if (under(env, all) === "yes") return [own];
 	}
-	const { target, isThere } = traitMethod(query, trait, shape, true);
-	const byDefault: Run = {
+	const { target, isThere } = isFilled
+		? { target: "unknown" as const, isThere: false }
+		: traitMethod(query, trait, shape, true);
+	const left: Run = {
 		target,
-		isDefault: true,
+		isDefault: !isFilled,
 		isSure: isThere && methods.length === 0,
 		ways: impl.ways,
 	};
-	return methods.length > 0 ? [own, byDefault] : [byDefault];
+	return methods.length > 0 ? [own, left] : [left];
 }
 
 /**
@@ -791,6 +803,33 @@ export function unnamedCandidates(query: Query, type: Ty): Candidate[] {
 		);
 }
 
+/** The method that a macro in an impl may write for a trait which is not known to have it. */
+export function filledCandidates(
+	query: Query,
+	type: Ty,
+	isPath: boolean,
+): Candidate[] {
+	const { env, name } = query;
+	return implsAmong(filledOutside(env.index), type)
+		.filter(
+			(impl) =>
+				// Of the traits of std, only the functions without `self` are in no table.
+				(impl.trait.k !== "std" || isPath) &&
+				mayBeFilled(env.index, impl, name) &&
+				declaredForms(query, impl.trait) === null &&
+				inScope(query, impl.trait) !== "out" &&
+				fits(env, impl, type) !== "no",
+		)
+		.map(({ trait }) =>
+			candidate(type, {
+				target: "unknown",
+				inherent: false,
+				trait: trait.id,
+				unseen: "macro",
+			}),
+		);
+}
+
 /** What the impls of bodies and of types without a name may add to the type. */
 export function looseCandidates(query: Query, type: Ty): Candidate[] {
 	const { env, name } = query;
@@ -893,6 +932,7 @@ export function candidatesAt(query: Query, place: Ty): Candidate[] {
 		),
 		...unseen(query, type, depth),
 		...unnamedCandidates(query, type),
+		...filledCandidates(query, type, false),
 		...openTraitCandidates(query, type),
 		...ownUnseen(query, type, shape),
 	]);
@@ -917,6 +957,7 @@ export function deepCandidates(query: Query, base: Ty): Candidate["target"][] {
 			targets.push(traitMethod(query, trait, null, true).target);
 	}
 	targets.push(...unnamedCandidates(query, deep).map((c) => c.target));
+	targets.push(...filledCandidates(query, deep, false).map((c) => c.target));
 	targets.push(...openTraitCandidates(query, deep).map((c) => c.target));
 	targets.push(...looseCandidates(query, base).map((c) => c.target));
 	if (dependencies(query).open) targets.push("outside");

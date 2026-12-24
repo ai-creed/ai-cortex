@@ -22,7 +22,12 @@ import { implTypes } from "../module-lookup.js";
 import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
 import { isDeclaredByMacro, isTypeAlias, unwrapped } from "./aliases.js";
-import type { MethodIndex } from "./method-index.js";
+import {
+	type ImplsOfTrait,
+	listImpl,
+	type MethodIndex,
+	type TraitImpl,
+} from "./method-index.js";
 
 // Macros of std that add no `impl` whatever they are given.
 export const PLAIN_MACROS = words(
@@ -43,7 +48,8 @@ type Openness = {
 	keys: Set<string>;
 	names: Set<string>;
 	given: Map<string, Given[]>;
-	fills: Map<string, Given[]>; // the calls in each `impl` of a type, by its key or else by its name
+	filled: Map<ImplDecl, Given[] | null>; // the calls in each `impl` of a trait, null for any method
+	fills: Map<string, Given[]>; // those in each other `impl` of a type, by its key or else by its name
 	headers: Map<string, (Given | null)[]>; // those by the name in the header where the key is known, null for any method
 	rules: Map<string, ReadonlySet<string>[]>; // the words in the rules of each macro that may write an `impl`
 	renamed: Renamed[];
@@ -83,13 +89,12 @@ const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>
 		attributesIn(textIn(file.source, a)).some(runsMacro),
 	);
 
-/** The macro calls among the items of an `impl`; null where one of them, or an attribute, may add any method. */
+/** The macro calls among the items of an `impl`; null where one of them may add any method. */
 function fillsOf(
 	graph: ModuleGraph,
 	file: FileDecls,
 	impl: Node,
 ): Given[] | null {
-	if (hasMacroAttribute(file, impl)) return null;
 	const fills: Given[] = [];
 	for (const item of impl.childForFieldName("body")?.namedChildren ?? []) {
 		const call = [item, item?.namedChildren[0]].find(
@@ -135,7 +140,10 @@ function nameOf(type: Node, source: string): string | undefined {
 
 const objectOf = (trait: string): string => `dyn ${trait}`;
 
-/** Adds what the macros in an `impl` may write to its type. `impl`: not there for one in a body, which is known by name. */
+/**
+ * Adds what the macros in an `impl` may write to its type, or keeps it with the `impl` of a trait, whose items are those
+ * of the trait. `impl`: not there for one in a body, which is known by name.
+ */
 function addFills(
 	index: MethodIndex,
 	originals: Originals,
@@ -146,8 +154,13 @@ function addFills(
 ): void {
 	const { graph } = index;
 	const header = node.childForFieldName("type");
-	const fills = header && fillsOf(graph, file, node);
+	const isRewritten = hasMacroAttribute(file, node);
+	const fills = header && !isRewritten ? fillsOf(graph, file, node) : null;
 	if (!header || fills?.length === 0) return;
+	if (impl?.trait && !isRewritten) {
+		into.filled.set(impl, fills);
+		return;
+	}
 	const types = impl ? implTypes(graph, file, impl) : [];
 	const names = headerNames(index, originals, file, header);
 	for (const fill of fills ?? [null]) {
@@ -253,6 +266,7 @@ function read(index: MethodIndex): Openness {
 		keys: new Set(),
 		names: new Set(),
 		given: new Map(),
+		filled: new Map(),
 		fills: new Map(),
 		headers: new Map(),
 		rules: new Map(),
@@ -449,6 +463,30 @@ function writesMethod(
 		words.has(method) ||
 		(macros?.some((name) => writers.has(name)) ??
 			isGivenToMacro(index, method));
+}
+
+/** Whether a macro among the items of an `impl` of a trait may write the method. */
+export function mayBeFilled(
+	index: MethodIndex,
+	{ item }: TraitImpl,
+	method: string,
+): boolean {
+	const calls = opennessOf(index).filled.get(item);
+	return calls === null || (calls?.some(writesMethod(index, method)) ?? false);
+}
+
+/** The impls of traits from outside the repo that a macro may fill. */
+export function filledOutside(index: MethodIndex): ImplsOfTrait {
+	let found = index.cache.get("filled") as ImplsOfTrait | undefined;
+	if (!found) {
+		const { filled } = opennessOf(index);
+		found = { all: [], byTarget: new Map() };
+		for (const impl of index.traitImpls.all)
+			if (impl.trait.k !== "repo" && filled.has(impl.item))
+				listImpl(found, impl);
+		index.cache.set("filled", found);
+	}
+	return found;
 }
 
 /** Whether a macro in an `impl` for the trait object of a trait may add a method of the name. */

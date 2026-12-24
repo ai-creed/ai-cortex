@@ -404,6 +404,95 @@ macro_rules! items { ($($i:item)*) => { $($i)* } }`;
 	});
 });
 
+describe("an impl of a trait that a macro may fill", () => {
+	const ITEMS = `pub struct X; impl X { pub fn go(&self) {} pub fn new() {} }
+pub struct Y; pub trait U { fn go(&self) {} fn hit(&self) {} fn new() {} } impl U for Y {}
+pub struct R<A>(A); pub struct D<A> { a: A } impl<A> D<R<A>> { pub fn go(&self) {} pub fn mk(a: A) {} }
+pub trait T { fn go(&self); fn more(&self) {} }
+pub trait V: Sized { fn go(self); }
+pub trait N { fn new(); }
+pub trait O {} pub trait P { fn go(&self) {} } impl P for dyn O {}
+macro_rules! own { () => { fn go(&self) {} } }
+macro_rules! own_more { () => { fn go(&self) {} fn more(&self) {} } }`;
+	const D_GO = "let d = D { a: R(1u8) }; d.go();";
+	const D_OF_R = "let d: D<R<u8>> = make(); d.go();";
+	const OBJECT = "let o: &dyn O = make(); o.go();";
+	const D_OF_U8 = "let mut d = D { a: 1u8 }; (&mut d).go();";
+
+	it.each<[string, string, string]>([
+		["impl<A> dep::T for &mut D<A> { dep::gen!(); }", "D::mk(1u8);", "D.mk"],
+		["impl<A> dep::T for D<A> { dep::gen!(); }", "D::mk(1u8);", "D.mk"],
+		["impl<A> T for &mut D<A> { dep::gen!(); }", "D::mk(1u8);", "D.mk"],
+		["impl<A> T for D<A> { dep::gen!(); }", "D::mk(1u8);", "D.mk"],
+		["impl<A> dep::T for &mut D<A> { dep::gen!(); }", D_GO, "D.go"],
+		["impl<A> T for D<A> { dep::gen!(); }", D_OF_R, "D.go"],
+		["impl T for X { dep::gen!(); }", "X.go();", "X.go"],
+		["impl T for &X { dep::gen!(); }", "(&mut X).go();", "X.go"],
+		["impl V for &X { dep::gen!(); }", "X.go();", "X.go"],
+		["impl N for X { dep::gen!(); }", "X::new();", "X.new"],
+		["impl dep::T for Y { dep::gen!(); }", "Y.go();", "U.go"],
+		["impl N for &Y { dep::gen!(); }", "Y::new();", "U.new"],
+		["impl N for Y { dep::gen!(); }", "Y.go();", "U.go"],
+		["impl T for Y { dep::gen!(); }", "Y.hit();", "U.hit"],
+		["impl Iterator for Y { dep::gen!(); }", "Y.hit();", "U.hit"],
+		["impl T for Y { fn go(&self) {} dep::gen!(); }", "T::go(&Y);", "Y.go"],
+		["impl T for u8 { own!(); }", "1u8.more();", "T.more"],
+		["impl T for X { own!(); }", "X.more();", "T.more"],
+		["impl N for dyn O { dep::gen!(); }", OBJECT, "P.go"],
+	])(
+		"leaves the type what it has without it: %s %s",
+		async (impl, call, to) => {
+			const name = to.split(".")[1];
+			expect(await run(`${ITEMS} ${impl}`, call, name)).toEqual([
+				`src/lib.rs::${to}`,
+			]);
+		},
+	);
+
+	it.each<[string, string, string]>([
+		["impl T for u8 { dep::gen!(); }", "1u8.go();", "go"],
+		["impl T for u8 { dep::gen!(); }", "1u8.more();", "more"],
+		["impl T for u8 { own_more!(); }", "1u8.more();", "more"],
+		["impl T for Vec<u8> { dep::gen!(); }", "vec![1u8].more();", "more"],
+		["impl<A> T for A { dep::gen!(); }", "1u8.more();", "more"],
+		["impl T for X { dep::gen!(); }", "X.more();", "more"],
+		["impl T for X { dep::gen!(); }", "<X as T>::more(&X);", "more"],
+		["impl T for X { own_more!(); }", "X.more();", "more"],
+		["impl T for X { fn go(&self) {} dep::gen!(); }", "X.more();", "more"],
+		// rustc takes a method on the value itself in front of one on a reference to it.
+		["impl V for X { dep::gen!(); }", "X.go();", "go"],
+		["impl V for &mut X { dep::gen!(); }", "(&mut X).go();", "go"],
+		["impl T for &mut X { dep::gen!(); }", "(&mut X).go();", "go"],
+		["impl<A> T for D<A> { dep::gen!(); }", D_OF_U8, "go"],
+		["impl<A> T for &mut D<A> { dep::gen!(); }", D_OF_U8, "go"],
+		["type Q = X; impl V for Q { dep::gen!(); }", "X.go();", "go"],
+		[
+			"impl T for dyn O { dep::gen!(); }",
+			"let o: &dyn O = make(); o.more();",
+			"more",
+		],
+		["trait S { dep::gen!(); } impl S for Y { dep::gen!(); }", "Y.go();", "go"],
+		["impl Iterator for X { dep::gen!(); }", "X.next();", "next"],
+		["impl Default for Y { dep::gen!(); }", "Y::default();", "default"],
+		["use dep::*; impl dep::T for Y { dep::gen!(); }", "Y.go();", "go"],
+		["use dep::W; impl W for X { dep::gen!(); }", "X.other();", "other"],
+	])(
+		"may bring what it leaves to the trait: %s %s",
+		async (impl, call, name) => {
+			const functions =
+				"pub trait Z { fn next(&self) {} fn default() {} fn other(&self) {} }";
+			expect(await run(`${ITEMS} ${functions} ${impl}`, call, name)).toEqual([
+				`::${name}`,
+			]);
+		},
+	);
+
+	it("may bring the target of a Deref", async () => {
+		const items = `${ITEMS} pub struct K; impl std::ops::Deref for K { dep::gen!(); }`;
+		expect(await run(items, "K.go();", "go")).toEqual(["::go"]);
+	});
+});
+
 describe("a type that a macro is given whose rules are not read", () => {
 	const OPEN = table(`
 		one of another crate | mod none {} | dep::mk!(K);
