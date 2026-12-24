@@ -107,6 +107,7 @@ In Rust:
 - A type of more than 256 parts, such as a tuple of 300 fields, is not followed. Method calls on it are unproved, and so are calls that only an `impl` for such a type can answer.
 - A struct pattern with type arguments, such as `let K::<2> { a } = k;`, does not parse. All calls of the function around it are unproved.
 - Code that stands in more than 128 blocks or lists of type arguments is not read. Calls in it are unproved, and what it declares is not in the index.
+- A call in a file without `.rs` that `include!` reads, such as `include!("table.in")`, is not seen, so its caller appears in no list.
 - A file that one crate includes as more than 64 modules, through `#[path]`, is not followed out of the file through its parent module. Calls by such a path are unproved.
 - A repo above the [size limits](./language-support.md#rust) gets no Rust analysis. A query on a Rust target then answers with empty lists and `partial`.
 
