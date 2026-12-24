@@ -62,13 +62,13 @@ async function answersFor(
 
 const twice = (list: string[]): string[] => list.flatMap((t) => [t, t]);
 
-/** The answer for one call that may reach each of \`definitions\`. */
+/** The answer for one call that may reach each of `definitions`. */
 const unproved = (name: string, ...definitions: string[]): Answer => ({
 	rows: [`::${name}`],
 	blast: twice(definitions.map((d) => `${d}: 0 proved, 1 unproved, partial`)),
 });
 
-/** The answer for one call of \`target\`, and none of \`others\`. */
+/** The answer for one call of `target`, and none of `others`. */
 const proved = (target: string, ...others: string[]): Answer => ({
 	rows: [target],
 	blast: twice([
@@ -92,23 +92,31 @@ describe("an impl whose header is too large to read", () => {
 		["a repo type", `W<${BIG}>`, `W(${VALUE})`, "W"],
 	];
 
-	it.each(shapes)(
+	const calls = shapes.flatMap(([name, type, value, owner]) =>
+		[
+			["a method call", `${value}.hit()`],
+			["a call by the trait", `A::hit(${value})`],
+		].flatMap(([how, call]) =>
+			[
+				["", ""],
+				[" beside a blanket impl", "use crate::z::B; "],
+			].map(([beside, use]) => [
+				`${name}: ${how}${beside}`,
+				type,
+				`${use}${call}`,
+				owner,
+			]),
+		),
+	);
+
+	it.each(calls)(
 		"is not proved to be the one called for %s",
-		async (_name, type, value, owner) => {
-			const body = `mod z;\n${W}${A}impl A for ${type} { fn hit(self) {} }\n`;
-			for (const call of [`${value}.hit()`, `A::hit(${value})`])
-				for (const use of ["", "use crate::z::B; "]) {
-					const source = `${body}pub fn call() { ${use}${call} }\n`;
-					expect([
-						call.slice(0, 3),
-						use,
-						await answersFor({ [LIB]: source, "src/z.rs": BLANKET }),
-					]).toEqual([
-						call.slice(0, 3),
-						use,
-						unproved("hit", "A.hit", `${owner}.hit`),
-					]);
-				}
+		async (_name, type, call, owner) => {
+			const source = `mod z;\n${W}${A}impl A for ${type} { fn hit(self) {} }
+pub fn call() { ${call} }\n`;
+			expect(await answersFor({ [LIB]: source, "src/z.rs": BLANKET })).toEqual(
+				unproved("hit", "A.hit", `${owner}.hit`),
+			);
 		},
 	);
 
@@ -137,38 +145,52 @@ pub fn call() { [${VALUE}].hit() }`;
 		expect(await answersFor(source)).toEqual(unproved("hit", "A.hit"));
 	});
 
-	it("is not proved to give a trait that a blanket impl asks for", async () => {
-		const items = `${P}impl P for [${BIG}; 1] {}\npub trait A { fn hit(&self); }\n`;
-		for (const [impl, value] of [
-			["impl<X: P> A for X", `[${VALUE}]`],
-			["impl<X: P> A for X", "[1u8]"],
-			[`impl<X> A for X where [${BIG}; 1]: P`, "1u8"],
-		]) {
-			const source = `${items}${impl} { fn hit(&self) {} }\npub fn call() { ${value}.hit() }`;
-			expect([impl.slice(0, 20), await answersFor(source)]).toEqual([
-				impl.slice(0, 20),
-				unproved("hit", "A.hit", "X.hit"),
-			]);
-		}
-	});
-
 	it.each([
+		["its own type", "impl<X: P> A for X", `[${VALUE}]`],
+		["a smaller type", "impl<X: P> A for X", "[1u8]"],
+		["a type beside it", `impl<X> A for X where [${BIG}; 1]: P`, "1u8"],
+	])(
+		"is not proved to give a trait that a blanket impl asks for: %s",
+		async (_name, impl, value) => {
+			const source = `${P}impl P for [${BIG}; 1] {}\npub trait A { fn hit(&self); }
+${impl} { fn hit(&self) {} }\npub fn call() { ${value}.hit() }`;
+			expect(await answersFor(source)).toEqual(
+				unproved("hit", "A.hit", "X.hit"),
+			);
+		},
+	);
+
+	const objectCall = (type: string, receiver: string): string =>
+		`pub trait A { fn hit(&self); }
+impl A for Box<dyn ${type}> { fn hit(&self) {} }
+pub fn call(b: Box<dyn ${receiver}>) { b.hit() }`;
+	const objects = [
 		["arguments", `Fn(${many("u8")})`, "Fn(u8)"],
 		["parts of an argument", `Fn(${BIG})`, "Fn(u8)"],
 		["parts of what it returns", `Fn(u8) -> ${BIG}`, "Fn(u8) -> u8"],
 		["parts of a type argument", `PartialEq<${BIG}>`, "PartialEq<u8>"],
-	])(
+	];
+
+	it.each(
+		objects.flatMap(([name, type, small]) => [
+			[`${name}: itself`, type, type],
+			[`${name}: a smaller one`, type, small],
+		]),
+	)(
 		"is not proved for a trait object with too many %s",
-		async (_name, type, small) => {
-			const answer = (type: string, receiver: string) =>
-				answersFor(`pub trait A { fn hit(&self); }
-impl A for Box<dyn ${type}> { fn hit(&self) {} }
-pub fn call(b: Box<dyn ${receiver}>) { b.hit() }`);
-			for (const receiver of [type, small])
-				expect(await answer(type, receiver)).toEqual(
-					unproved("hit", "A.hit", "Box.hit"),
-				);
-			expect(await answer(small, small)).toEqual(proved("Box.hit", "A.hit"));
+		async (_name, type, receiver) => {
+			expect(await answersFor(objectCall(type, receiver))).toEqual(
+				unproved("hit", "A.hit", "Box.hit"),
+			);
+		},
+	);
+
+	it.each(objects)(
+		"is proved for a trait object with few %s",
+		async (_name, _type, small) => {
+			expect(await answersFor(objectCall(small, small))).toEqual(
+				proved("Box.hit", "A.hit"),
+			);
 		},
 	);
 
