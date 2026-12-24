@@ -5,12 +5,16 @@ import { words } from "./std-table.js";
 
 // The words that rustc reads as such in an expression though they are no keywords in each edition.
 const SOFT_KEYWORDS = words("async await box builtin do gen try yield");
+// Reserved in each edition, though none has a use for most of them.
+const RESERVED = words(
+	"abstract become box do final macro override priv typeof unsized virtual yield",
+);
 const PATH_WORDS = words("self Self super crate");
 const EXPRESSION_KEYWORDS = words(
-	"break const continue false for if let loop match move return static true unsafe while self Self super crate",
+	"box break const continue do false for if let loop match move return static true unsafe while yield self Self super crate",
 );
 const TYPE_KEYWORDS = words(
-	"dyn extern fn for impl unsafe self Self super crate",
+	"dyn extern fn for impl typeof unsafe self Self super crate",
 );
 const BEFORE_EXPRESSION = words("( [ { ! - * | & .. ... ..= < :: #");
 const BEFORE_TYPE = words("( [ ! * & ? < ::");
@@ -77,24 +81,23 @@ export class Fragments {
 		const isWord = this.isWord(i) || text === "$";
 		const isLifetime = this.tokens.isLifetime(i);
 		const canBe = (keywords: ReadonlySet<string>): boolean =>
-			!KEYWORDS.has(text) || keywords.has(text);
+			keywords.has(text) || !(KEYWORDS.has(text) || RESERVED.has(text));
 		switch (kind) {
 			case "ident":
 				return isWord && text !== "_";
 			case "lifetime":
 				return isLifetime;
 			case "literal":
-				return (
-					this.isLiteral(i) || (text === "-" && /^\d/u.test(this.text(i + 1)))
-				);
+				return this.isLiteral(i) || text === "-";
 			case "block":
 				return text === "{";
 			case "path":
 			case "meta":
-				return isWord || text === "::" || text === "<";
+				return isWord || text === "::";
 			case "expr":
 			case "expr_2021":
-				if (isWord) return text !== "_" && canBe(EXPRESSION_KEYWORDS);
+				if (text === "_") return kind === "expr";
+				if (isWord) return canBe(EXPRESSION_KEYWORDS);
 				return BEFORE_EXPRESSION.has(text) || this.isLiteral(i) || isLifetime;
 			case "ty":
 				if (isWord) return canBe(TYPE_KEYWORDS);
@@ -120,15 +123,18 @@ export class Fragments {
 				return this.text(i) === "$" ? i + 2 : i + 1;
 			case "lifetime":
 				return i + 1;
-			case "literal":
-				return this.text(i) === "-" ? i + 2 : i + 1;
+			case "literal": {
+				const at = this.text(i) === "-" ? i + 1 : i;
+				return this.isLiteral(at) ? at + 1 : null;
+			}
 			case "block":
 				return this.group(i);
 			case "vis":
 				return this.visibility(i);
 			case "expr":
 			case "expr_2021":
-				return this.expression(i);
+				// Up to the edition 2021 the next rule is tried for `_`.
+				return this.text(i) === "_" ? null : this.expression(i);
 			case "ty":
 				return this.type(i);
 			case "path":
@@ -251,6 +257,7 @@ export class Fragments {
 					: end;
 			}
 			default: {
+				if (SOFT_KEYWORDS.has(this.text(i))) return null;
 				const end = this.path(i, true);
 				return end === null ? null : this.macroCall(end);
 			}

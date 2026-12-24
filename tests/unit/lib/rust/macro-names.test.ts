@@ -386,6 +386,71 @@ describe("what a macro takes as one token", () => {
 	});
 });
 
+describe("a rule for one kind of argument", () => {
+	const DEFINES = "{ fn go() {} }";
+	const REST = "($($t:tt)*) =>";
+	const FROM_GLOB = "src/lib.rs::m.go";
+	/** The outcome of `go()` where only the rule for `kind` defines it, and where only the rule for the rest does. */
+	const byRule = async (kind: string, given: string): Promise<string[][]> => {
+		const of = (rules: string): Promise<string[]> =>
+			besideGlob(`macro_rules! mk { ${rules} } mk!(${given});`);
+		return [
+			await of(`($a:${kind}) => ${DEFINES}; ${REST} {}`),
+			await of(`($a:${kind}) => {}; ${REST} ${DEFINES}`),
+		];
+	};
+
+	it.each([
+		["path", "a::b::<u8>"],
+		["path", "crate::a"],
+		["meta", "a(b, c)"],
+		["literal", "-1"],
+		["literal", "-true"],
+		["expr", "a::b"],
+		["expr", "<a>::b"],
+		["expr", "self.a"],
+		["expr_2021", "a + 1"],
+		["ty", "a::B"],
+		["ty", "<A as B>::C"],
+		["ty", "_"],
+		["pat", "_"],
+	])("takes, as $%s, %s", async (kind, given) => {
+		expect(await byRule(kind, given)).toEqual([["::go"], [FROM_GLOB]]);
+	});
+
+	it.each([
+		["path", "<a>::b"],
+		["path", "<A as B>::C"],
+		["meta", "<a>::b"],
+		["literal", "a"],
+		["expr", "macro"],
+		["expr", "final a"],
+		["expr", "typeof(a)"],
+		["expr", "fn"],
+		["expr_2021", "virtual"],
+		["expr_2021", "_"],
+		["ty", "macro"],
+		["ty", "box"],
+		["ty", "do"],
+		["ty", "yield"],
+		["ty", "struct"],
+		["block", "a"],
+	])("leaves to the next rule, as $%s, %s", async (kind, given) => {
+		expect(await byRule(kind, given)).toEqual([[FROM_GLOB], ["::go"]]);
+	});
+
+	// The edition of the macro decides.
+	it.each([
+		["expr", "_"],
+		["expr", "const { 1 }"],
+		["ty", "async"],
+		["ty", "try"],
+		["ty", "gen"],
+	])("may take, as $%s, %s", async (kind, given) => {
+		expect(await byRule(kind, given)).toEqual([["::go"], ["::go"]]);
+	});
+});
+
 describe("an import of a name with a half that a macro may define", () => {
 	const RULES = `macro_rules! func { ($n:ident) => { pub fn $n() {} } }
 macro_rules! typed { ($n:ident) => { pub struct $n { a: u8 } } }
