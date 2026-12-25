@@ -28,6 +28,7 @@ import {
 	type Visibility,
 	segmentsIn,
 } from "./module-graph.js";
+import { mayBringUnseen } from "./module-unseen.js";
 import {
 	BUILT_IN_CRATES,
 	PRELUDE,
@@ -42,6 +43,7 @@ const noDoubt = (): Doubt => ({
 	hidden: false,
 	veiled: false,
 	macros: null,
+	unseen: false,
 	outside: [],
 });
 
@@ -49,6 +51,7 @@ function addDoubt(to: Doubt, from: Doubt): void {
 	to.unresolved ||= from.unresolved;
 	to.hidden ||= from.hidden;
 	to.veiled ||= from.veiled;
+	to.unseen ||= from.unseen;
 	if (from.macros) to.macros = new Set([...(to.macros ?? []), ...from.macros]);
 	to.outside.push(...from.outside);
 }
@@ -399,6 +402,7 @@ function lookup(
 		if (isHere || at.unread)
 			result.macros = new Set([...(result.macros ?? []), ...(at.unread ?? [])]);
 		if (at.generated?.names.has(name)) result.macros!.add(name);
+		result.unseen ||= mayBringUnseen(graph, name, ns, at.unseen, at.unread);
 		isNamed ||= isHere || at.unread?.has(name) === true;
 		for (const imp of at.globs) {
 			if (imp === exclude || !visible(from, imp.use.visibility, at)) continue;
@@ -440,10 +444,10 @@ function lookup(
 			}
 		}
 	}
+	// rustc takes no two types of one name in a module, but an import may bring no value.
+	const isOnly = ns === "type" && result.found.length === ofModule;
 	const isBrought =
-		!result.gated &&
-		result.found.length === ofModule &&
-		leavesRepo(result.found);
+		!result.gated && leavesRepo(result.found) && (isOnly || !result.unseen);
 	// Hardly any macro defines a `Vec`, or what an import from outside brings, without a word of it.
 	const isLikely = (ns === "macro" || !PRELUDE[ns].has(name)) && !isBrought;
 	// A macro may define the name, and then it wins over what a glob brings, and is there where `cfg` leaves out the rest.
@@ -642,6 +646,8 @@ function* ranksOf(
 			add([UNKNOWN], imp.conditions);
 	// Where nothing that is written there has the name for certain, a macro may have defined it.
 	rank.unresolved ||= mayGenerate(block, name, ns);
+	const { mentioned } = block.generated ?? {};
+	rank.unseen ||= mayBringUnseen(graph, name, ns, false, mentioned);
 	yield rank;
 
 	rank = start();
@@ -893,12 +899,18 @@ export function resolveFirst(
 	if (mayMeanCrate(found)) return [UNKNOWN];
 
 	const inModule = lookup(graph, module, name, ns, module, exclude);
+	const isUnseen = (doubt.unseen ||= inModule.unseen) && ns !== "type";
+	/** An import from outside may bring no value, and then a macro counts that may bring one without a word of it. */
+	const settled = (targets: Target[]): Target[] =>
+		isUnseen && targets.every((t) => mayBeOther(t, ns)) ? [UNKNOWN] : targets;
 	if (inModule.found.length > 0) {
 		if (outranked() || mayMeanCrate(inModule.found) || isVeiled(inModule.found))
 			return [UNKNOWN];
-		return join(
-			orElsewhere(module, inModule, () =>
-				beyond(graph, module, name, ns, exclude),
+		return settled(
+			join(
+				orElsewhere(module, inModule, () =>
+					beyond(graph, module, name, ns, exclude),
+				),
 			),
 		);
 	}
@@ -918,7 +930,8 @@ export function resolveFirst(
 		found.length === 0 &&
 		(first.length > 1 ||
 			(inUse && ns === "type" && isNothingElse(graph, module, blocks, first)));
-	return join(beyondModule(graph, module, first, doubt, mayBeCrate));
+	const further = join(beyondModule(graph, module, first, doubt, mayBeCrate));
+	return found.length > 0 ? settled(further) : further;
 }
 
 /** Whether a name in a `use` line has no meaning as a value or a macro. */

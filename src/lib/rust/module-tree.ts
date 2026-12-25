@@ -259,6 +259,7 @@ class Builder {
 			named: new Map(),
 			globs: [],
 			unread: block?.unparsed ?? null,
+			unseen: Boolean(block?.unparsed),
 			generated: null,
 			testsOfStd: new Set(),
 		};

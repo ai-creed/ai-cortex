@@ -31,6 +31,7 @@ export type Outcome = {
 	mentioned: Set<string>; // the names that such a macro is given
 	alone: Set<string>; // those of them that stand alone
 	mentions: boolean; // and it may be given those of the arguments
+	unseen: boolean; // it may bring what no name shows that it is given: the items of a file, or those behind a glob
 };
 
 export const newOutcome = (): Outcome => ({
@@ -46,22 +47,25 @@ export const newOutcome = (): Outcome => ({
 	mentioned: new Set(),
 	alone: new Set(),
 	mentions: false,
+	unseen: false,
 });
 
 /**
  * The names in the arguments of a macro. `inPaths`: those that stand in a path, such as `a` and `b` in `a::b`. `alone`:
- * those of both that `isAlone` holds for.
+ * those of both that `isAlone` holds for. `leads`: see `mayLead`.
  */
 export type Words = Readonly<{
 	names: ReadonlySet<string>;
 	inPaths: ReadonlySet<string>;
 	alone: ReadonlySet<string>;
+	leads: boolean;
 }>;
 
 export const NO_WORDS: Words = {
 	names: new Set(),
 	inPaths: new Set(),
 	alone: new Set(),
+	leads: false,
 };
 
 const BEFORE_ARGUMENT = words("( [ { } , ; =>");
@@ -105,25 +109,50 @@ export function isAlone(tokens: Tokens, i: number, inHeader = false): boolean {
 	);
 }
 
+const TEXT = /^"(?:r#*)?"/u;
+
+/** Whether what stands at `i` may be the name of a file, or lead to a module without its name: `crate` or `super::*`. */
+function mayLead(tokens: Tokens, i: number): boolean {
+	const text = tokens.text(i);
+	if (text === "*") {
+		const before = tokens.text(i - 1);
+		if (before === "::") return tokens.name(i - 2) === undefined;
+		if (!["}", ","].includes(tokens.text(i + 1))) return false;
+		const isOfName =
+			tokens.text(i - 2) === "::" && tokens.name(i - 3) !== undefined;
+		return before === "," || (before === "{" && !isOfName);
+	}
+	if (text === "crate" || text === "super")
+		return (
+			BEHIND_ARGUMENT.has(tokens.text(i + 1)) && tokens.text(i - 2) !== "pub"
+		);
+	return TEXT.test(text);
+}
+
 export function wordsAt(tokens: Tokens, from: number, to: number): Words {
 	const names = new Set<string>();
 	const inPaths = new Set<string>();
 	const alone = new Set<string>();
+	let leads = false;
 	for (let i = from; i < to; i++) {
+		leads ||= mayLead(tokens, i);
 		const name = tokens.name(i);
 		if (name === undefined) continue;
 		const isInPath = tokens.text(i - 1) === "::" || tokens.text(i + 1) === "::";
 		(isInPath ? inPaths : names).add(name);
 		if (isAlone(tokens, i)) alone.add(name);
 	}
-	return { names, inPaths, alone };
+	return { names, inPaths, alone, leads };
 }
 
 const addAll = (to: Set<string>, from: Iterable<string>): void => {
 	for (const name of from) to.add(name);
 };
 
-function addNames(into: Outcome, { names, inPaths }: Words): void {
+function addNames(
+	into: Outcome,
+	{ names, inPaths }: Pick<Words, "names" | "inPaths">,
+): void {
 	if (into.any) return;
 	addAll(into.names, names);
 	addAll(into.inPaths, inPaths);
@@ -132,9 +161,10 @@ function addNames(into: Outcome, { names, inPaths }: Words): void {
 /** Counts the words that a macro of another crate is given. */
 export function addUnread(
 	into: Outcome,
-	{ names, inPaths, alone }: Words,
+	{ names, inPaths, alone, leads }: Words,
 ): void {
 	into.unread = true;
+	into.unseen ||= leads;
 	addAll(into.mentioned, names);
 	addAll(into.mentioned, inPaths);
 	addAll(into.alone, alone);
@@ -165,6 +195,7 @@ export function addCall(
 	into.imports ||= from.imports;
 	into.splits ||= from.splits;
 	into.unread ||= from.unread;
+	into.unseen ||= from.unseen;
 	addNames(into, from);
 	addAll(into.mentioned, from.mentioned);
 	addAll(into.alone, from.alone);
@@ -277,6 +308,12 @@ export type Meanings = {
 	isUnread: boolean; // one that is not read
 	isThreadLocal: boolean; // the one of std, which defines the `static` items in its arguments and nothing else
 };
+
+/** Whether the macro at `path` may be `include!`. Its file may be named by another macro, such as `env!`. */
+export const mayInclude = (
+	{ aliases }: Known,
+	path: readonly string[],
+): boolean => namesBehind(aliases, path.at(-1)!).has("include");
 
 /** What the macro at `path` may be. One that only reads its arguments, such as `assert!`, is none of these. */
 export function meaningsOf(known: Known, path: readonly string[]): Meanings {
@@ -537,9 +574,12 @@ class StatementReader {
 				to: end,
 			});
 		if (!isUnread) return part.isExpanded ? end : at + 2;
+		found.unseen ||= mayInclude(known, path);
 		// Those of a call in the arguments of another one are known.
-		if (end > this.mentionedUntil)
+		if (end > this.mentionedUntil) {
 			addUnread(found, wordsAt(tokens, at + 3, end));
+			for (let i = at + 3; i < end; i++) found.unseen ||= tokens.isVariable(i);
+		}
 		this.mentionedUntil = Math.max(this.mentionedUntil, end);
 		// `cfg_if!` takes the braces off that it is given. In `(...)` a macro is given expressions, and what is in the braces
 		// of those stays there.

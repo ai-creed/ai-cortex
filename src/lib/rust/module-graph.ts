@@ -34,6 +34,7 @@ export type Generated = {
 	names: ReadonlySet<string>;
 	alone?: ReadonlySet<string>; // of a block: what a macro of another crate is given alone, for types and modules only
 	any: boolean; // any name
+	mentioned?: ReadonlySet<string>; // of a block: what macros whose rules are not read are given
 	imports: boolean; // through a `use` line, which may bring a trait
 };
 
@@ -161,6 +162,7 @@ export type Module = {
 	// Code here that is not read, such as a macro of another crate, may define any name and import anything: the words
 	// that it is given. Null when there is none.
 	unread: ReadonlySet<string> | null;
+	unseen: boolean; // it, or a macro whose rules are read, may bring what no name shows that it holds, as `include!` does
 	generated: Generated | null; // by the macros whose rules are read
 	testsOfStd: ReadonlySet<string>; // which of `test` and `bench` are certainly the attributes of std here
 };
@@ -227,6 +229,7 @@ export type Doubt = {
 	hidden: boolean; // the name is there, but private
 	veiled: boolean; // an import may bring it as a type, and then hides it further out
 	macros: Set<string> | null; // item macros that may define it, by the words they were given
+	unseen: boolean; // a macro may bring it that does not hold it, from a file or through a glob
 	outside: (readonly string[])[]; // globs from outside the repo
 };
 

@@ -21,6 +21,7 @@ import {
 	type Known,
 	MOST_STEPS,
 	type Matched,
+	mayInclude,
 	mayLeave,
 	meaningsOf,
 	namesBehind,
@@ -269,10 +270,10 @@ function addGiven(into: Outcome, { own }: Known, given: Words): boolean {
 	const isOwn = (name: string): boolean => own.has(name);
 	if ([...given.names].every(isOwn) && [...given.inPaths].every(isOwn))
 		return false;
-	const { unread } = into;
+	const { unread, unseen } = into;
 	const size = sizeOf(into);
 	addUnread(into, given);
-	return !unread || sizeOf(into) > size;
+	return !unread || into.unseen !== unseen || sizeOf(into) > size;
 }
 
 // How many names the macros of a repo may hand on, all in all. Far more than in real code.
@@ -811,7 +812,10 @@ function addDefined(
 	const reader = new CallReader(all, known, into, handedOn, to);
 	for (const macro of own) reader.add({ macro, tokens, from: 1, to });
 	if (!isUnread && !isThreadLocal) return;
-	if (isUnread) addUnread(outcome, wordsAt(tokens, 1, to));
+	if (isUnread) {
+		addUnread(outcome, wordsAt(tokens, 1, to));
+		outcome.unseen ||= !path || mayInclude(known, path);
+	}
 	const isOpen = isThreadLocal || tokens.text(0) === "{";
 	for (const call of reader.read(tokens, 1, to, isOpen)) reader.add(call);
 }
@@ -875,8 +879,8 @@ export function readGenerated(graph: ModuleGraph): void {
 		if (outcome.splits)
 			for (const name of outcome.inPaths) outcome.names.add(name);
 		if (node.type === "block") {
-			const { names, alone, any, imports } = outcome;
-			if (names.size > 0 || alone.size > 0 || any || imports)
+			const { names, mentioned, any, imports } = outcome;
+			if (names.size > 0 || mentioned.size > 0 || any || imports)
 				generated.get(file)!.set(node.startIndex, outcome);
 			continue;
 		}
@@ -889,6 +893,7 @@ export function readGenerated(graph: ModuleGraph): void {
 				any: outcome.any || before?.any === true,
 				imports: outcome.imports || before?.imports === true,
 			};
+			module.unseen ||= outcome.any || outcome.unseen;
 			if (outcome.unread)
 				module.unread = new Set([
 					...(module.unread ?? []),

@@ -444,111 +444,146 @@ const UNPROVED = [0, 1, "partial"];
 // The type has the key of the function, and the uses of a type are not all listed.
 const NO_CALLER = [0, 0, "partial"];
 
-it.each<[string, Record<string, string>, string, (number | string)[]]>([
+const STYLE2 = (items: string) => ({
+	"Cargo.toml": `${MANIFEST}[dependencies]\ndep = "1"\n`,
+	"src/gen.rs": "pub fn style2() {}\n",
+	[LIB]: `mod local { pub fn style2() {} }\nuse dep::style2;\n${items}\npub fn t() { style2(); }\n`,
+});
+
+it.each<[string, Record<string, string>, string, (number | string)[], string?]>(
 	[
-		"a function that an import hides under some cfg",
-		{ [LIB]: `${GATED}pub fn run() { f(); }\n` },
-		"a.f",
-		UNPROVED,
+		[
+			"a function that an import hides under some cfg",
+			{ [LIB]: `${GATED}pub fn run() { f(); }\n` },
+			"a.f",
+			UNPROVED,
+		],
+		[
+			"a function that an import does not hide where the call stands",
+			{ [LIB]: `${GATED}#[cfg(not(y))]\npub fn run() { f(); }\n` },
+			"a.f",
+			PROVED,
+		],
+		[
+			"a function that is a type where the call stands",
+			{ [LIB]: `${GATED}#[cfg(not(y))]\npub fn run() { f(); }\n` },
+			"b.f",
+			NO_CALLER,
+		],
+		[
+			"a trait beside one of a dependency",
+			{ ...LOCK, [LIB]: `use anyhow::*;\n${RIVAL}` },
+			"a.K.go",
+			UNPROVED,
+		],
+		["a trait of one glob", { ...LOCK, [LIB]: RIVAL }, "a.K.go", PROVED],
+		[
+			"a method beside a macro in the impl of a trait that has no such method",
+			{
+				...locked("serde", "1.0.228"),
+				[LIB]:
+					"use serde::Deserializer;\npub struct V(u8);\nimpl V { pub fn see(&self) {} }\nimpl<'de> Deserializer<'de> for V { serde::forward_to_deserialize_any! { bool } }\npub fn run() { let v = V(1); v.see(); }\n",
+			},
+			"V.see",
+			PROVED,
+		],
+		[
+			"a method beside an impl for the alias of a macro",
+			{ [LIB]: `${ALIAS}al!(Q, K);\nimpl Q { gen!(); }\n` },
+			"K.go",
+			UNPROVED,
+		],
+		[
+			"a method beside an impl for an alias with parameters",
+			{ [LIB]: `${ALIAS}type Id<X> = X;\nimpl Id<K> { gen!(); }\n` },
+			"K.go",
+			UNPROVED,
+		],
+		[
+			"a method beside an impl of a macro for an alias that is a type elsewhere",
+			{ [LIB]: `${ALIAS}mod z { pub struct Q; }\nal!(Q, K);\nimp!(Q);\n` },
+			"K.go",
+			UNPROVED,
+		],
+		[
+			"a method beside an impl in the arguments of a macro",
+			{
+				[LIB]: `${ALIAS}al!(Q, K);\nitems! { impl Q { pub fn go(&self) {} } }\n`,
+			},
+			"K.go",
+			UNPROVED,
+		],
+		[
+			"a method beside a macro that writes another one",
+			{ [LIB]: `${ALIAS}fn c() { impl K { own!(); } }\n` },
+			"K.go",
+			PROVED,
+		],
+		[
+			"a function beside a macro that another one writes",
+			{
+				[LIB]: `${MAKES}pub fn run() { mk!(made); made!(); helper(); }\nmod unrelated { macro_rules! made { () => {} } }\n`,
+			},
+			"helper",
+			UNPROVED,
+		],
+		[
+			"a function beside a macro with the name of one of std",
+			{
+				[LIB]: `${MAKES}pub fn run() { mk!(println); println!(); helper(); }\n`,
+			},
+			"helper",
+			UNPROVED,
+		],
+		[
+			"a function beside macros that write nothing",
+			{ [LIB]: `${MAKES}mk!(made);\npub fn run() { println!(); helper(); }\n` },
+			"helper",
+			PROVED,
+		],
+		[
+			"a function with the name of an import from outside",
+			OUTSIDE("dep::none!(z);"),
+			"local.style",
+			[0, 0, "full"],
+		],
+		[
+			"a function with a name that a macro may define",
+			OUTSIDE("dep::none!(style);"),
+			"local.style",
+			UNPROVED,
+		],
+		[
+			"a function that include! brings beside an import from outside",
+			STYLE2('include!("gen.rs");'),
+			"style2",
+			UNPROVED,
+			"src/gen.rs",
+		],
+		[
+			"a function that a macro brings through a glob beside an import from outside",
+			STYLE2("macro_rules! f { () => { use crate::local::*; } }\nf!();"),
+			"local.style2",
+			UNPROVED,
+		],
+		[
+			"a function that a macro is given a glob of beside an import from outside",
+			STYLE2("dep::tts! { use crate::local::*; }"),
+			"local.style2",
+			UNPROVED,
+		],
+		[
+			"a function beside an import from outside and a macro that is not given it",
+			STYLE2("dep::tts!(z);"),
+			"local.style2",
+			[0, 0, "full"],
+		],
 	],
-	[
-		"a function that an import does not hide where the call stands",
-		{ [LIB]: `${GATED}#[cfg(not(y))]\npub fn run() { f(); }\n` },
-		"a.f",
-		PROVED,
-	],
-	[
-		"a function that is a type where the call stands",
-		{ [LIB]: `${GATED}#[cfg(not(y))]\npub fn run() { f(); }\n` },
-		"b.f",
-		NO_CALLER,
-	],
-	[
-		"a trait beside one of a dependency",
-		{ ...LOCK, [LIB]: `use anyhow::*;\n${RIVAL}` },
-		"a.K.go",
-		UNPROVED,
-	],
-	["a trait of one glob", { ...LOCK, [LIB]: RIVAL }, "a.K.go", PROVED],
-	[
-		"a method beside a macro in the impl of a trait that has no such method",
-		{
-			...locked("serde", "1.0.228"),
-			[LIB]:
-				"use serde::Deserializer;\npub struct V(u8);\nimpl V { pub fn see(&self) {} }\nimpl<'de> Deserializer<'de> for V { serde::forward_to_deserialize_any! { bool } }\npub fn run() { let v = V(1); v.see(); }\n",
-		},
-		"V.see",
-		PROVED,
-	],
-	[
-		"a method beside an impl for the alias of a macro",
-		{ [LIB]: `${ALIAS}al!(Q, K);\nimpl Q { gen!(); }\n` },
-		"K.go",
-		UNPROVED,
-	],
-	[
-		"a method beside an impl for an alias with parameters",
-		{ [LIB]: `${ALIAS}type Id<X> = X;\nimpl Id<K> { gen!(); }\n` },
-		"K.go",
-		UNPROVED,
-	],
-	[
-		"a method beside an impl of a macro for an alias that is a type elsewhere",
-		{ [LIB]: `${ALIAS}mod z { pub struct Q; }\nal!(Q, K);\nimp!(Q);\n` },
-		"K.go",
-		UNPROVED,
-	],
-	[
-		"a method beside an impl in the arguments of a macro",
-		{
-			[LIB]: `${ALIAS}al!(Q, K);\nitems! { impl Q { pub fn go(&self) {} } }\n`,
-		},
-		"K.go",
-		UNPROVED,
-	],
-	[
-		"a method beside a macro that writes another one",
-		{ [LIB]: `${ALIAS}fn c() { impl K { own!(); } }\n` },
-		"K.go",
-		PROVED,
-	],
-	[
-		"a function beside a macro that another one writes",
-		{
-			[LIB]: `${MAKES}pub fn run() { mk!(made); made!(); helper(); }\nmod unrelated { macro_rules! made { () => {} } }\n`,
-		},
-		"helper",
-		UNPROVED,
-	],
-	[
-		"a function beside a macro with the name of one of std",
-		{ [LIB]: `${MAKES}pub fn run() { mk!(println); println!(); helper(); }\n` },
-		"helper",
-		UNPROVED,
-	],
-	[
-		"a function beside macros that write nothing",
-		{ [LIB]: `${MAKES}mk!(made);\npub fn run() { println!(); helper(); }\n` },
-		"helper",
-		PROVED,
-	],
-	[
-		"a function with the name of an import from outside",
-		OUTSIDE("dep::none!(z);"),
-		"local.style",
-		[0, 0, "full"],
-	],
-	[
-		"a function with a name that a macro may define",
-		OUTSIDE("dep::none!(style);"),
-		"local.style",
-		UNPROVED,
-	],
-])("counts the callers of %s", async (_, files, target, want) => {
+)("counts the callers of %s", async (_, files, target, want, file) => {
 	const { blast, inMemory } = await indexed(files);
 	for (const { totalAffected, unprovedCallers, confidence } of [
-		blast(target),
-		inMemory(target),
+		blast(target, file),
+		inMemory(target, file),
 	])
 		expect([totalAffected, unprovedCallers!.total, confidence]).toEqual(want);
 });

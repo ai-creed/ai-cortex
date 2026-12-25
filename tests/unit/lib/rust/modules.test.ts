@@ -1357,9 +1357,26 @@ describe("an import from outside in a body", () => {
 		["a function of the module", `${GLOBS} dep::m!(z); fn style() {}`],
 		["a use line of the module", `${GLOBS} dep::m!(z); use local::style;`],
 		["a glob of the repo", `${GLOBS} dep::m!(z); use local::*;`],
+		["include!", 'include!("gen.rs");'],
+		["a macro that is given the module", "dep::m!(local);"],
+		["a macro that is given a glob", "dep::m! { use crate::local::*; }"],
+		["a macro that is given the glob of its parent", "dep::m!(crate::*);"],
 	])("does not stand in front of %s", async (_n, items) => {
 		expect(await called(items)).toEqual(["::style"]);
 	});
+
+	// A file that is included in a body brings no items there.
+	it.each([
+		["the name of a file", 'dep::m!("gen.rs");', ["none"]],
+		["another module", "dep::m!(other);", ["none"]],
+		["the module", "dep::m!(crate::local);", ["::style"]],
+	])(
+		"knows what a macro in the body brings that is given %s",
+		async (_n, call, want) => {
+			const body = `use ::dep::style; ${call} style();`;
+			expect(await called("mod other { pub fn f() {} }", body)).toEqual(want);
+		},
+	);
 
 	it("is needed to stand in front of them", async () => {
 		const items = `${GLOBS} dep::m!(z);`;
@@ -1375,13 +1392,19 @@ describe("an import from outside in a body", () => {
 });
 
 describe("an import from outside in a module", () => {
-	const called = async (items: string): Promise<string[]> => {
+	const called = async (
+		items: string,
+		caller = "g",
+		name = "style",
+	): Promise<string[]> => {
 		const a = await analyze({
 			"Cargo.toml": pkg("app", '[dependencies]\ndep = "1"\n'),
-			"src/lib.rs": `mod local { pub fn style() {} } mod other { pub fn f() {} } ${items} fn g() { style(); }`,
+			"src/gen.rs": "pub fn style() {}",
+			"src/lib.rs": `mod local { pub fn style() {} } mod other { pub fn f() {} } pub enum E { style } ${items} fn g() { ${name}(); }`,
 		});
-		return targets(a, "src/lib.rs::g", "style");
+		return targets(a, `src/lib.rs::${caller}`, name);
 	};
+	const OWN = (rule: string) => `macro_rules! own { ${rule} } use dep::style;`;
 
 	it.each([
 		["a macro", "use dep::style; dep::m!(z);"],
@@ -1396,9 +1419,37 @@ describe("an import from outside in a module", () => {
 			"a macro of the repo that hands on",
 			"macro_rules! own { ($($t:tt)*) => { dep::m!($($t)*); } } use dep::style; own!(z);",
 		],
+		[
+			"a macro when only a glob brings it",
+			"mod m { pub use dep::style; } use m::*; dep::m!(z);",
+		],
+		["a macro that is given another module", "use dep::style; dep::m!(other);"],
+		[
+			"a macro that is given documentation",
+			'use dep::style; dep::m! { /// see "gen.rs"\n z }',
+		],
 	])("stands in front of %s", async (_n, items) => {
 		expect(await called(items)).toEqual(["none"]);
 	});
+
+	it("stands in front of any macro for a name that the repo does not have", async () => {
+		const items =
+			'use dep::gone; include!("gen.rs"); dep::m!(crate::local::*);';
+		expect(await called(items, "g", "gone")).toEqual(["none"]);
+	});
+
+	it.each([
+		["the macro there", "dep::m!(z);", "", ["none"]],
+		["the macro in the module below", "", "dep::m!(z);", ["none"]],
+		["a macro with a file", "", 'include!("gen.rs");', ["::style"]],
+		["a macro given a module", "", "dep::m!(crate::local);", ["::style"]],
+	])(
+		"counts in the module below through a glob, with %s",
+		async (_n, above, below, want) => {
+			const items = `use dep::style; ${above} mod tests { use super::*; ${below} fn t() { style(); } }`;
+			expect(await called(items, "tests.t")).toEqual(want);
+		},
+	);
 
 	it.each([
 		["a macro that is given the name", "use dep::style; dep::m!(style);"],
@@ -1415,10 +1466,60 @@ describe("an import from outside in a module", () => {
 			"#[cfg(x)] use dep::style; #[cfg(not(x))] use local::style; dep::m!(z);",
 		],
 		["a glob of the repo", "use dep::style; use local::*; dep::m!(z);"],
+		["include!", 'use dep::style; include!("gen.rs");'],
+		["include! of std", 'use dep::style; std::include!("gen.rs");'],
 		[
-			"a macro when only a glob brings it",
-			"mod m { pub use dep::style; } use m::*; dep::m!(z);",
+			"include! by another name",
+			'use dep::style; use std::include as inc; inc!("gen.rs");',
 		],
+		["include! in a rule", `${OWN('() => { include!("gen.rs"); }')} own!();`],
+		[
+			"include! of a rule for the name of a file",
+			`${OWN("($f:literal) => { include!($f); }")} own!("gen.rs");`,
+		],
+		[
+			"a macro that is given the name of a file",
+			'use dep::style; dep::m!("gen.rs");',
+		],
+		[
+			"a macro that is given a raw text",
+			'use dep::style; dep::m!(r#"gen.rs"#);',
+		],
+		[
+			"a rule that hands on the name of a file",
+			`${OWN("($f:literal) => { dep::m!($f); }")} own!("gen.rs");`,
+		],
+		["a glob in a rule", `${OWN("() => { use crate::local::*; }")} own!();`],
+		[
+			"a glob in a rule for the module",
+			`${OWN("($m:ident) => { use crate::$m::*; }")} own!(local);`,
+		],
+		[
+			"a rule that hands on the module",
+			`${OWN("($m:ident) => { dep::m!($m); }")} own!(local);`,
+		],
+		[
+			"a macro that is given a glob",
+			"use dep::style; dep::m! { use crate::local::*; }",
+		],
+		[
+			"a macro that is given a glob in a list",
+			"use dep::style; dep::m! { use crate::{local::{*}, other as o}; }",
+		],
+		["a macro that is given the module", "use dep::style; dep::m!(local);"],
+		[
+			"a macro that is given the other name of the module",
+			"use dep::style; use crate::local as l; dep::m!(l);",
+		],
+		[
+			"a macro that is given a module which hands it on",
+			"mod api { pub use crate::local::style; } use dep::style; dep::m!(api);",
+		],
+		[
+			"a macro that is given a module with a glob",
+			"mod api { pub use crate::local::*; } use dep::style; dep::m!(api);",
+		],
+		["a macro that is given the enum", "use dep::style; dep::m!(use E::*;);"],
 	])("does not stand in front of %s", async (_n, items) => {
 		expect(await called(items)).toEqual(["::style"]);
 	});
