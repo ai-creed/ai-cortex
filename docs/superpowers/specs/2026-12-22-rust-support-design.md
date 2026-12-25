@@ -304,7 +304,8 @@ that an unproved call through an alias can have several, as described below:
 - A place that is read neither as items nor as a call may hold such a call too: the
   guard of a `matches!`, the arguments of an attribute of another crate, code that
   does not parse. If it names a macro that may write an `impl`, that macro may run.
-  Where the repo may have a file that is not read, each of them may.
+  Where the repo has code that is not read, each of them may, and each word in the
+  rules of one may be given to another one.
 - The rules of a macro of another crate are not read. What it is given counts as it
   stands: `mk!(dyn D)` may add methods to the object, and `mk!(Tr for Box<dyn D>)` only
   to the pointer. One that writes `dyn` itself or takes the type apart is not seen.
@@ -411,11 +412,15 @@ every macro that the repo does not define, those of `std` and `log` included, an
 an attribute of another crate. A macro in the rules of another one counts where a call
 writes it, or where a call that is not matched may run the other one.
 
-Code that is not read may run every macro of the repo. So where the repo may have some,
-each macro in the rules of another one counts, and each name that these rules may give
-to one. That is where `include!` brings a file that is not one of the `.rs` files of
-the repo, or that its argument does not name, and where the repo does not have the file
-of a `mod` line. What such a file defines itself, and what it gives to a macro, is not
+Code that is not read may run every macro of the repo. So where the repo has some, each
+macro in the rules of another one counts, and each name that these rules may give to
+one. It has some where a `mod` line or an `include!` leads to a file that is not one of
+its `.rs` files, or an `include!` has an argument that names no file. The file of a
+`mod` line is the one that the module tree of section 2 finds, with `#[path]`, inline
+modules and `mod.rs`. Lines that a macro call holds or writes count too, and where such
+a call cannot be written out, it may lead to such a file. `include_str!`,
+`include_bytes!` and a field, function or attribute with the name `include` bring no
+code. What a file that is not read defines itself, and what it gives to a macro, is not
 seen.
 
 The new macro may have the name of one of `core`, such as `assert`. A call by the bare

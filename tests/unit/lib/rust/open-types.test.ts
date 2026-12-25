@@ -626,6 +626,21 @@ macro_rules! mk { () => { impl dyn D { fn go(&self) {} } } } include!("t.in"); p
 		expect(await callsOf(files, "src/lib.rs::run", "go")).toEqual(["::go"]);
 	});
 
+	it.each(
+		table(`
+		the word dyn by a second one | macro_rules! mk { ($d:ident) => { impl $d D # } } macro_rules! mk0 { () => { mk!(dyn); } } | ::go
+		the word dyn by a second one, beside another crate | macro_rules! mk { ($d:ident) => { dep::none!(); impl $d D # } } macro_rules! mk0 { () => { mk!(dyn); } } | ::go
+		the object by a second one, beside another crate | macro_rules! mk { ($t:ty) => { dep::none!(); impl $t # } } macro_rules! mk0 { () => { mk!(dyn D); } } | ::go
+		both words by two others, beside another crate | macro_rules! mk { ($d:ident $t:ident) => { dep::none!(); impl $d $t # } } macro_rules! a { ($d:ident) => { mk!($d D); } } macro_rules! mk0 { () => { a!(dyn); } } | ::go
+		the word dyn by one that is given its name | macro_rules! mk { ($d:ident) => { dep::none!(); impl $d D # } } macro_rules! mk0 { ($m:ident) => { $m!(dyn); } } | ::go
+		the word dyn for another trait, beside another crate | trait E {} macro_rules! mk { ($d:ident) => { dep::none!(); impl $d E # } } macro_rules! mk0 { () => { mk!(dyn); } } | src/lib.rs::D.go`),
+	)(
+		"beside a file that is not read, where a macro is given %s",
+		async (_n, items, row) => {
+			expect(await goBesideObject(`${items} include!("t.in");`)).toEqual([row]);
+		},
+	);
+
 	const HELD = "macro_rules! mk { () => {{ impl dyn D # true }} }";
 	const HELD_BY_WORD =
 		"macro_rules! mk { ($d:ident) => {{ impl $d D # true }} }";

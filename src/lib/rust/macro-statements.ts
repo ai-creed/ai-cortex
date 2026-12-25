@@ -77,7 +77,7 @@ const BEHIND_ARGUMENT = words(") ] } , ; => {");
 const REFERENCE = words("& mut");
 
 /** Where the attributes and the visibility in front of `i` start. */
-function modifiersTo(tokens: Tokens, i: number): number {
+export function modifiersTo(tokens: Tokens, i: number): number {
 	let start = i;
 	for (;;) {
 		const last = tokens.text(start - 1);
@@ -136,6 +136,10 @@ function mayLead(tokens: Tokens, i: number): boolean {
 /** Whether the word at `i` may be the name of a macro that is handed over, and is no field or start of a path. */
 export const mayBeHanded = (tokens: Tokens, i: number): boolean =>
 	tokens.text(i - 1) !== "." && ![".", "::"].includes(tokens.text(i + 1));
+
+/** The same without the word in front of a `:`, `(`, `<` or `=`, which is a field, a function or a variable. */
+export const mayBeRun = (tokens: Tokens, i: number): boolean =>
+	mayBeHanded(tokens, i) && !/^[:(<=]$/u.test(tokens.text(i + 1));
 
 /** `read`: where the arguments of the calls start that are read as calls, so that their names are not handed over. */
 export function wordsAt(

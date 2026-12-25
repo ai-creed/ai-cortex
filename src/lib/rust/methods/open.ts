@@ -22,7 +22,7 @@ import { isAlone } from "../macro-statements.js";
 import { Tokens } from "../macro-tokens.js";
 import { addTo, type ModuleGraph, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
-import { dynBefore, nodesOf } from "../nodes.js";
+import { dynBefore, nodesOf, unparsedIn } from "../nodes.js";
 import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
 import {
@@ -66,8 +66,8 @@ type Openness = {
 	fills: Map<string, Given[]>; // those in each other `impl` of a type, by its key or else by its name
 	headers: Map<string, (Given | null)[]>; // those by the name in the header where the key is known, null for any method
 	rules: Map<string, ReadonlySet<string>[]>; // the words in the rules of each macro
-	definitions: string[]; // the text of each macro that runs no other than those whose rules are read
-	isWritten: boolean; // whether each call of those shows for which objects it writes an `impl`
+	definitions: { name: string; text: string }[]; // the macros
+	isWritten: boolean; // whether each call of one shows for which objects it writes an `impl`
 	renamed: Renamed[];
 	doubts: Map<Given, string[]>; // the names that a macro may make aliases, by the calls that add to them
 	behind: ReadonlyMap<string, readonly string[]>; // what a name may stand for
@@ -250,15 +250,37 @@ const isInFunction = (node: Node): boolean => {
 	return false;
 };
 
-/** The regions of a file that did not parse. */
-function unparsed(node: Node): Node[] {
-	if (node.type === "ERROR") return [node];
-	if (!node.hasError) return [];
-	return node.children.flatMap((child) => (child ? unparsed(child) : []));
-}
-
 function listGiven({ given }: Openness, call: Given): void {
 	for (const word of call.words) addTo(given, word, call);
+}
+
+function listNames(
+	into: Openness,
+	names: ReadonlySet<string>,
+	isImplementing: boolean,
+): void {
+	for (const name of names) {
+		into.names.add(name);
+		if (isImplementing) into.implementing.add(name);
+	}
+}
+
+/** Adds what the rules of the macros hold, once all calls are read. */
+function addRules(index: MethodIndex, into: Openness): void {
+	const { graph } = index;
+	for (const { name, text } of into.definitions) {
+		if (isRead(graph, name)) {
+			const words = into.isWritten
+				? new Set(plainNamesOf(lexRust(text)))
+				: anyIn(text);
+			listGiven(into, { macros: null, words });
+		} else {
+			const names = into.isWritten
+				? namesInRules(index, text, isMakingObjects(graph, name))
+				: anyIn(text);
+			listNames(into, names, writesImpl(graph, name));
+		}
+	}
 }
 
 /** Adds the names that macros and unparsed regions of a file are given, and what macros may write in its impls. */
@@ -276,15 +298,8 @@ function addGiven(
 		if (!objects) return anyIn(text);
 		return new Set([...plainNamesOf(lexRust(text)), ...objects]);
 	};
-	const addNames = (
-		names: ReadonlySet<string>,
-		isImplementing: boolean,
-	): void => {
-		for (const name of names) {
-			into.names.add(name);
-			if (isImplementing) into.implementing.add(name);
-		}
-	};
+	const addNames = (names: ReadonlySet<string>, isImplementing: boolean) =>
+		listNames(into, names, isImplementing);
 	const addShown = (given: Given): void => listGiven(into, given);
 	/** Adds what may get an `impl` from a text that is read neither as items nor as a macro call. */
 	const addText = (from: number, to: number): void => {
@@ -295,7 +310,7 @@ function addGiven(
 			addNames(names, true);
 	};
 	for (const { startIndex, endIndex } of [
-		...unparsed(file.tree.rootNode),
+		...unparsedIn(file.tree.rootNode),
 		...nodesOf(file.tree, "attribute_item", "inner_attribute_item"),
 	])
 		addText(startIndex, endIndex);
@@ -319,12 +334,7 @@ function addGiven(
 			for (const name of wordsIn(node.childForFieldName("name"))) {
 				const text = textIn(file.source, node);
 				addTo(into.rules, name, new Set(plainNamesOf(lexRust(text))));
-				if (isRead(graph, name)) into.definitions.push(text);
-				else
-					addNames(
-						namesInRules(index, text, isMakingObjects(graph, name)),
-						writesImpl(graph, name),
-					);
+				into.definitions.push({ name, text });
 			}
 			continue;
 		}
@@ -391,12 +401,7 @@ function read(index: MethodIndex): Openness {
 				keys.add(decl.key);
 	}
 	for (const [key, trait] of index.traits) if (trait.anyMethod) keys.add(key);
-	for (const text of open.definitions) {
-		const words = open.isWritten
-			? new Set(plainNamesOf(lexRust(text)))
-			: anyIn(text);
-		listGiven(open, { macros: null, words });
-	}
+	addRules(index, open);
 	// A macro may be given another name of what it adds to.
 	for (const calls of [given, fills])
 		for (const [word, own] of [...calls]) {

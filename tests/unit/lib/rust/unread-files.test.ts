@@ -1,0 +1,266 @@
+import { describe, expect, it } from "vitest";
+import { callsOf } from "../../../helpers/rust-analyze.js";
+
+type Files = Record<string, string>;
+
+/** The outcomes of the calls to `helper` in `run`, which `bail!` drops where the rules of `mk` were run. */
+const helpersIn = (items: string, more: Files = {}): Promise<string[]> => {
+	const source = `macro_rules! mk { () => { macro_rules! bail { ($e:expr) => {} } } } fn helper() {} ${items} fn run(){bail!(helper());}`;
+	return callsOf(
+		{ "src/lib.rs": source, ...more },
+		"src/lib.rs::run",
+		"helper",
+	);
+};
+
+const LINKED = ["src/lib.rs::helper"];
+const UNPROVED = ["::helper"];
+
+const T_IN = '#[macro_use] #[path="t.in"] mod t;';
+const NAMED = "macro_rules! mods { ($n:ident) => { #[macro_use] mod $n; } }";
+const GIVEN = "macro_rules! code { ($($i:item)*) => { $($i)* } }";
+const INCLUDES = "macro_rules! inc { ($f:literal) => { include!($f); } }";
+
+describe("code that is not read", () => {
+	it.each<[string, string, Files]>([
+		["a file without .rs", T_IN, { "src/t.in": "mk!();" }],
+		[
+			"a file without .rs beside another one of the name of the module",
+			T_IN,
+			{ "src/t.in": "mk!();", "src/t.rs": "" },
+		],
+		[
+			"a file without .rs that a cfg_attr names",
+			'#[macro_use] #[cfg_attr(unix, path = "t.in")] mod t;',
+			{ "src/t.in": "mk!();", "src/t.rs": "" },
+		],
+		[
+			"a missing file beside one of the name in the folder around it",
+			"#[macro_use] mod a;",
+			{ "src/a.rs": "#[macro_use] mod gen;", "src/gen.rs": "" },
+		],
+		[
+			"a missing file of an inline module",
+			"#[macro_use] mod outer { #[macro_use] mod gen; }",
+			{ "src/gen.rs": "" },
+		],
+		[
+			"a missing file of an inline module with a path",
+			'#[path = "x"] #[macro_use] mod outer { #[macro_use] mod gen; }',
+			{ "src/outer/gen.rs": "" },
+		],
+		["a missing file that a macro names", `${NAMED} mods!(gen);`, {}],
+		[
+			"a missing file of an inline module in a macro",
+			`${GIVEN} code! { #[macro_use] mod outer { #[macro_use] mod gen; } }`,
+			{ "src/gen.rs": "" },
+		],
+		[
+			"a file without .rs in a macro",
+			`${GIVEN} code! { ${T_IN} }`,
+			{ "src/t.in": "mk!();", "src/t.rs": "" },
+		],
+		[
+			"a file without .rs in a macro of another crate",
+			`dep::code! { ${T_IN} }`,
+			{ "src/t.in": "mk!();", "src/t.rs": "" },
+		],
+		[
+			"a missing file behind one that a macro names",
+			`${NAMED} mods!(a);`,
+			{ "src/a.rs": "#[macro_use] mod gen;", "src/gen.rs": "" },
+		],
+		[
+			"a macro of another crate that is given one with a file",
+			`${NAMED} dep::run!(mods, gen);`,
+			{ "src/gen.rs": "" },
+		],
+		[
+			"a file that a macro of another crate includes by the name it is given",
+			'dep::run!(include, "t.in");',
+			{ "src/t.in": "mk!();" },
+		],
+		[
+			"a file in the folder of the call and not in that of the macro",
+			"#[macro_use] mod inc; #[macro_use] mod a;",
+			{
+				"src/inc.rs": 'macro_rules! inc { () => { include!("x.rs"); } }',
+				"src/x.rs": "",
+				"src/a/mod.rs": "inc!();",
+			},
+		],
+		[
+			"a file that is included in a body",
+			'fn other() { let _ = include!("t.in"); }',
+			{ "src/t.in": "{ mk!(); }" },
+		],
+		[
+			"a file that is included in an argument",
+			'fn other() { println!("{}", include!("t.in")); }',
+			{ "src/t.in": "{ mk!(); 1 }" },
+		],
+		[
+			"an included file beside code with an error",
+			"#[macro_use] mod a;",
+			{ "src/a.rs": 'include!("t.in"); fn broken( {', "src/t.in": "mk!();" },
+		],
+	])("is there by %s", async (_n, items, more) => {
+		expect(await helpersIn(items, more)).toEqual(UNPROVED);
+	});
+
+	it.each<[string, string, Files]>([
+		["a function `include`", "fn include(){}", {}],
+		[
+			"a path to an empty file",
+			'#[path="other.rs"] mod t;',
+			{ "src/other.rs": "" },
+		],
+		["a field", "pub struct Config { pub include: Vec<String> }", {}],
+		[
+			"a method",
+			"pub struct B; impl B { pub fn include(&self) {} } pub fn b() { B.include(); }",
+			{},
+		],
+		[
+			"an attribute",
+			'#[cfg_attr(any(), include = "*.hbs")] pub struct Assets;',
+			{},
+		],
+		[
+			"a segment of a path",
+			"mod include { pub fn f() {} } pub fn b() { include::f(); }",
+			{},
+		],
+		[
+			"a field in a macro",
+			"pub struct C { include: u8 } pub fn b() -> Vec<C> { vec![C { include: 1 }] }",
+			{},
+		],
+		[
+			"include_str!",
+			'pub const T: &str = include_str!("t.in");',
+			{ "src/t.in": "mk!();" },
+		],
+		[
+			"include_bytes!",
+			'pub const T: &[u8] = include_bytes!("t.in");',
+			{ "src/t.in": "mk!();" },
+		],
+		[
+			"a macro that includes and that nothing calls",
+			INCLUDES,
+			{ "src/t.in": "mk!();" },
+		],
+		[
+			"a macro that includes a file of Rust",
+			`${INCLUDES} inc!("in/t.rs");`,
+			{ "src/in/t.rs": "" },
+		],
+		[
+			"a module in an inline one",
+			"pub mod outer { pub mod sub; }",
+			{ "src/outer/sub.rs": "" },
+		],
+		[
+			"a module in an inline one with a path",
+			'#[path = "x"] pub mod outer { pub mod sub; }',
+			{ "src/x/sub.rs": "" },
+		],
+		[
+			"a module of a file that a path names",
+			'#[path = "x/y.rs"] pub mod outer;',
+			{ "src/x/y.rs": "pub mod sub;", "src/x/sub.rs": "" },
+		],
+		[
+			"a path for each platform",
+			'#[cfg_attr(unix, path = "a.rs")] #[cfg_attr(not(unix), path = "b.rs")] mod imp;',
+			{ "src/a.rs": "", "src/b.rs": "" },
+		],
+		[
+			"a module that a macro names",
+			`${NAMED} mods!(gen);`,
+			{ "src/gen.rs": "" },
+		],
+		[
+			"a module with a path in a macro",
+			`${GIVEN} code! { #[path = "other.rs"] mod t; pub mod outer { pub mod sub; } }`,
+			{ "src/other.rs": "", "src/outer/sub.rs": "" },
+		],
+		[
+			"a module with a path in a macro of another crate",
+			'dep::cfg_if! { if #[cfg(unix)] { #[path = "other.rs"] mod t; } else { mod t; } }',
+			{ "src/other.rs": "", "src/t.rs": "" },
+		],
+		[
+			"a module of one that a macro names",
+			`${NAMED} mods!(a);`,
+			{ "src/a.rs": "mod b;", "src/a/b.rs": "" },
+		],
+		[
+			"a module of an included file",
+			'include!("in/t.rs");',
+			{ "src/in/t.rs": "mod b;", "src/in/b.rs": "" },
+		],
+		[
+			"a module of a file that nothing names",
+			"",
+			{ "ui/t.rs": "mod b;", "ui/b.rs": "mod c;", "ui/b/c.rs": "" },
+		],
+		[
+			"a module in the folder of a file that nothing names",
+			"",
+			{ "src/io.rs": "mod sys { mod vfs; }", "src/io/sys/vfs.rs": "" },
+		],
+	])("is not there by %s", async (_n, items, more) => {
+		expect(await helpersIn(items, more)).toEqual(LINKED);
+	});
+
+	// `K` derives `Debug` in real code, which adds nothing to it here.
+	const LOGS =
+		'pub struct K; impl K { pub fn save(&self) {} } pub fn run() { let k = &K; info!("saving {:?}", k); k.save(); }';
+	const MANIFEST =
+		'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nlog = "0.4"\n';
+	it.each<[string, string, Files]>([
+		["a field `include`", "pub struct Config { pub include: Vec<String> }", {}],
+		[
+			"a module with a path",
+			'#[path = "unix.rs"] pub mod imp;',
+			{ "src/unix.rs": "" },
+		],
+		[
+			"a module in an inline one",
+			"pub mod outer { pub mod sub; }",
+			{ "src/outer/sub.rs": "" },
+		],
+		[
+			"a method `include`",
+			"pub struct B; impl B { pub fn include(&self) {} } pub fn b() { B.include(); }",
+			{},
+		],
+	])("leaves a logging macro what it is beside %s", async (_n, items, more) => {
+		const files = {
+			"Cargo.toml": MANIFEST,
+			"src/lib.rs": `#[macro_use] extern crate log; ${items} ${LOGS}`,
+			...more,
+		};
+		expect(await callsOf(files, "src/lib.rs::run", "save")).toEqual([
+			"src/lib.rs::K.save",
+		]);
+	});
+
+	it.each<[string, string, Files]>([
+		["a field `include`", "pub struct Config { pub include: Vec<String> }", {}],
+		[
+			"a module with a path",
+			'#[path = "unix.rs"] pub mod imp;',
+			{ "src/unix.rs": "" },
+		],
+	])(
+		"leaves a macro that another one names what it is beside %s",
+		async (_n, items, more) => {
+			const source = `macro_rules! def { ($n:ident, $e:expr) => { macro_rules! $n { () => { vec![$e] } } } } def!(ones, 1u8); ${items} fn helper() -> u8 { 1 } fn run() { let _ = ones!(); let _ = vec![helper()]; }`;
+			const files = { "src/lib.rs": source, ...more };
+			expect(await callsOf(files, "src/lib.rs::run", "helper")).toEqual(LINKED);
+		},
+	);
+});

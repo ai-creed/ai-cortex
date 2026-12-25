@@ -230,6 +230,27 @@ export class Tokens {
 		return this.text(at) === "extern";
 	}
 
+	/**
+	 * The module whose `mod` stands at `i`. `name`: where it is written. `open`: the brace of an inline one. `isFile`: it
+	 * may read a file, which in the rules of a macro is also so where a metavariable follows.
+	 */
+	moduleAt(
+		i: number,
+	): { name?: string; open?: number; isFile: boolean } | undefined {
+		if (this.text(i) !== "mod" || !this.isWord(i)) return undefined;
+		const name = this.name(i + 1);
+		const close = this.closers.get(i + 1); // of `[<a _b>]`
+		const last = this.isVariable(i + 1) ? i + 2 : (close ?? i + 1);
+		const behind = this.text(last + 1);
+		return {
+			name,
+			open: behind === "{" ? last + 1 : undefined,
+			isFile:
+				(last > i + 1 || name !== undefined) &&
+				(behind === ";" || behind === "$"),
+		};
+	}
+
 	/** The operator at `i` as rustc reads it; "" for what is none. */
 	operatorAt(i: number): string {
 		let text = "";

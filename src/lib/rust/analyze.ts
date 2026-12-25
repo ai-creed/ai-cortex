@@ -9,11 +9,10 @@ import { listedMacrosMade } from "./macro-calls.js";
 import { buildMethodIndex, type Outcome, traitImplRows } from "./methods.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
 import { dropNodes } from "./nodes.js";
-import { maskRust, parseRust } from "./source.js";
+import { maskRust, parseRust, type RepoMacros } from "./source.js";
 import { syntaxRefs } from "./refs.js";
 import { sweepCalls } from "./sweep.js";
 import { type TrackedCall, trackFile } from "./tracker.js";
-import { hasUnreadFiles } from "./unread-files.js";
 import { sweepValues } from "./values.js";
 
 type NumberOf = ReturnType<typeof definitionNumbers>;
@@ -79,18 +78,22 @@ export function analyzeRust(
 ): RepoAnalysis {
 	const lexed = lexFiles(contents);
 	if (lexed.length === 0) return emptyAnalysis();
-	const hasUnread = hasUnreadFiles(lexed);
 	const crates = readCrates(contents, new Set(contents.keys()));
-	// A repo macro with a listed name switches masking off everywhere, so all names come before the first mask.
-	const repoMacros = listedMacrosMade(lexed, crates, hasUnread);
 
 	const trees: Tree[] = [];
-	const files: FileDecls[] = [];
+	let files: FileDecls[] = [];
 	const maskedOf = new Map<
 		string,
 		Pick<ReturnType<typeof maskRust>, "macros" | "patterns">
 	>();
-	try {
+	const freeTrees = (): void => {
+		for (const tree of trees.splice(0)) tree.delete();
+	};
+	// A repo macro with a listed name switches masking off everywhere, so all names come before the first mask.
+	const readFiles = (repoMacros: RepoMacros, hasUnread: boolean) => {
+		// Two trees of each file at once may not fit in the parser's memory.
+		freeTrees();
+		files = [];
 		for (const { file, source, tokens } of lexed) {
 			try {
 				const masked = maskRust(source, tokens, repoMacros);
@@ -104,11 +107,17 @@ export function analyzeRust(
 				continue;
 			}
 		}
-		const graph = buildModules(
-			crates,
-			new Map(files.map((f) => [f.file, f])),
-			hasUnread,
-		);
+		const byName = new Map(files.map((f) => [f.file, f]));
+		return buildModules(crates, byName, hasUnread);
+	};
+	try {
+		const shown = listedMacrosMade(lexed, crates);
+		let graph = readFiles(shown, false);
+		if (graph.hasUnread) {
+			// Only the modules tell whether all code is read. What is not read may give more macros a listed name.
+			const all = listedMacrosMade(lexed, crates, true);
+			if (!areSameMacros(all, shown)) graph = readFiles(all, true);
+		}
 		setContainers(graph);
 		const index = buildMethodIndex(graph.files, graph);
 		const symbols = files.flatMap((f) => f.decls.map((decl) => decl.symbol));
@@ -174,9 +183,16 @@ export function analyzeRust(
 			traitImpls: traitImplRows(index),
 		};
 	} finally {
-		for (const tree of trees) tree.delete();
+		freeTrees();
 	}
 }
+
+const areSameMacros = (a: RepoMacros, b: RepoMacros): boolean =>
+	(["everywhere", "imported", "stdCrates"] as const).every(
+		(kind) =>
+			a[kind].size === b[kind].size &&
+			[...a[kind]].every((name) => b[kind].has(name)),
+	);
 
 /**
  * A position has one ref: that of the call before any other. Only a value without a target has one for each original name

@@ -58,6 +58,13 @@ export function nodesOf(tree: Tree, ...types: NodeType[]): readonly Node[] {
 /** Frees the memory of the nodes of a tree that is not expected to be asked again. */
 export const dropNodes = (tree: Tree): boolean => listed.delete(tree);
 
+/** The regions in a node that did not parse. */
+export function unparsedIn(node: Node): Node[] {
+	if (node.type === "ERROR") return [node];
+	if (!node.hasError) return [];
+	return node.children.flatMap((child) => (child ? unparsedIn(child) : []));
+}
+
 /** The name that a node writes. `r#go` and `go` are one name. */
 export const nameIn = (source: string, node: Node): string =>
 	source.slice(node.startIndex, node.endIndex).replace(/^r#/u, "");

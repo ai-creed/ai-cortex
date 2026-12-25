@@ -24,6 +24,7 @@ import {
 	type Known,
 	MOST_STEPS,
 	type Matched,
+	mayBeRun,
 	mayInclude,
 	mayLeave,
 	type Meanings,
@@ -62,10 +63,12 @@ import { hasLoneDyn, objectsOf, type Pointers } from "./trait-objects.js";
 
 type Source = Pick<FileDecls, "file" | "source">;
 
-type Macros = Known & {
+export type Macros = Known & {
+	hasUnread: boolean; // that of the graph for which they were read
 	loggingAt: LoggingAt;
 	definitions: Definitions;
 	outcomes: ReadonlyMap<string, Outcome>;
+	bringing: ReadonlySet<string>; // those that may write a `mod` line or an `include!`
 	implementing: ReadonlySet<string>; // those that may write an `impl`
 	making: ReadonlySet<string>; // those with a `dyn` in their rules
 	opaque: ReadonlySet<string>; // those that may run a macro whose rules are not read
@@ -537,13 +540,17 @@ function renamingOf(all: Map<string, Renaming>, macro: string): Renaming {
 }
 
 /**
- * The macros with an `impl`, a `dyn` or an alias in their text, and those that may run one whose rules are not read. Each
- * with those that name or write one of them.
+ * The macros with a `mod`, an `include!`, an `impl`, a `dyn` or an alias in their text, and those that may run one whose
+ * rules are not read. Each with those that name or write one of them.
  */
 function textsRead(
 	known: Known,
 	definitions: ReadonlyMap<string, readonly Definition[]>,
-): Pick<Macros, "implementing" | "making" | "opaque" | "renaming"> {
+): Pick<
+	Macros,
+	"bringing" | "implementing" | "making" | "opaque" | "renaming"
+> {
+	const bringing = new Set<string>();
 	const implementing = new Set<string>();
 	const making = new Set<string>();
 	const opaque = new Set<string>();
@@ -551,6 +558,7 @@ function textsRead(
 	const calls = new Map<string, InnerCall[]>();
 	const names = new Map<string, Set<string>>();
 	const naming = new Map<string, string[]>();
+	const running = new Map<string, string[]>(); // `naming` without the names that no macro can have there
 	const byFile = new Map<Tokens, Definition[]>();
 	const attributes = new Map<string, Set<string>>();
 	const macrosNamed = (word: string): string[] => {
@@ -577,6 +585,7 @@ function textsRead(
 			if (by !== undefined) {
 				if (isImpl(tokens, i)) implementing.add(by);
 				if (tokens.text(i) === "dyn") making.add(by);
+				if (tokens.moduleAt(i)?.isFile) bringing.add(by);
 				if (mayRunUnread(known, tokens, i, attributes.get(by)!)) opaque.add(by);
 				if (alias !== undefined) renamingOf(renaming, by).aliases.add(alias);
 				const word = tokens.name(i);
@@ -584,8 +593,12 @@ function textsRead(
 					names.set(by, (names.get(by) ?? new Set()).add(word));
 				if (name !== undefined) addTo(naming, name, by);
 				const given = tokens.givenBehind(i + 1);
+				const isRun = given !== undefined || mayBeRun(tokens, i);
+				if (isRun && word !== undefined && mayInclude(known, [word]))
+					bringing.add(by);
 				for (const macro of word === undefined ? [] : macrosNamed(word)) {
 					addTo(naming, macro, by);
+					if (isRun) addTo(running, macro, by);
 					if (!given || i < (readTo.get(macro) ?? 0)) continue;
 					addTo(calls, macro, { by, tokens, from: given.from, to: given.to });
 					readTo.set(macro, given.to);
@@ -599,13 +612,15 @@ function textsRead(
 		}
 	}
 	// The sets grow while they are read.
+	for (const name of bringing)
+		for (const by of running.get(name) ?? []) bringing.add(by);
 	for (const macros of [implementing, making, opaque])
 		for (const name of macros)
 			for (const by of naming.get(name) ?? []) macros.add(by);
 	addRenaming(renaming, calls);
 	for (const [name, found] of renaming)
 		found.names = names.get(name) ?? new Set();
-	return { implementing, making, opaque, renaming };
+	return { bringing, implementing, making, opaque, renaming };
 }
 
 function rootsOf(graph: ModuleGraph): Roots {
@@ -663,9 +678,9 @@ function aliasesIn(
 	return aliases;
 }
 
-function macrosOf(graph: ModuleGraph): Macros {
+export function macrosOf(graph: ModuleGraph): Macros {
 	const done = macros.get(graph);
-	if (done) return done;
+	if (done?.hasUnread === graph.hasUnread) return done;
 	const files = [...graph.files.values()];
 	const source = definitionsOf(files);
 	const roots = rootsOf(graph);
@@ -701,6 +716,7 @@ function macrosOf(graph: ModuleGraph): Macros {
 	if (handedOn.isFull) for (const found of outcomes.values()) found.any = true;
 	const found = {
 		...known,
+		hasUnread: graph.hasUnread,
 		loggingAt,
 		definitions,
 		outcomes,
@@ -729,7 +745,7 @@ function broughtTo(file: FileDecls, roots: Roots): FromOutside {
 }
 
 /** What is known of the macros that the code of a file calls at an offset. */
-function knownAt(all: Macros, file: FileDecls, at: number): Known {
+export function knownAt(all: Macros, file: FileDecls, at: number): Known {
 	const { names, hasGlob } = broughtTo(file, all.roots);
 	const isSeen = (name: string): boolean =>
 		all.definitions
@@ -1152,6 +1168,32 @@ export const isMakingObjects = (graph: ModuleGraph, macro: string): boolean =>
 	macrosOf(graph).making.has(macro);
 
 /**
+ * All that macros of the repo called `own` may write for the arguments from `from` to `to`; null where that is open. More
+ * than one text comes where there are several of a name.
+ */
+export function writtenBy(
+	{ definitions }: Macros,
+	own: readonly string[],
+	args: Tokens,
+	{ from, to }: { from: number; to: number },
+	budget: Budget,
+): Tokens[] | null {
+	const written = own
+		.flatMap((name) => definitions.get(name) ?? [])
+		.map((definition) => {
+			const rules = rulesOf(definition);
+			return rules && expand(rules, args, from, to, budget, "all");
+		});
+	const found: Tokens[] = [];
+	for (const text of written) {
+		if (!text) return null;
+		// rustc rejects such a call, so it is another one of the name that is called.
+		if (text !== "no") found.push(text);
+	}
+	return found.length > 0 ? found : null;
+}
+
+/**
  * The trait objects for which the macro call at `node` may write an `impl`, read from what it becomes once every macro of
  * the repo in it is written out. A macro of another crate is taken to write what it is given as it is. Null where the
  * call cannot be written out, or where another crate may take its arguments apart: then any name in them may be the one of
@@ -1173,27 +1215,19 @@ export function objectsWritten(
 	const writeOut = (
 		own: readonly string[],
 		args: Tokens,
-		from: number,
-		to: number,
+		given: { from: number; to: number },
 	): boolean => {
-		const definitions = own.flatMap((name) => all.definitions.get(name) ?? []);
-		const written = definitions.map((definition) => {
-			const rules = rulesOf(definition);
-			return rules && expand(rules, args, from, to, budget, "all");
-		});
-		for (const text of written) {
-			if (!text) return false;
-			// rustc rejects such a call, so it is another one of the name that is called.
-			if (text !== "no") texts.push(text);
-		}
-		return written.some((text) => text !== "no");
+		const written = writtenBy(all, own, args, given, budget);
+		texts.push(...(written ?? []));
+		return written !== null;
 	};
 	const mayTakeApart = (args: Tokens, from: number, to: number): boolean =>
 		macrosIn(known, wordsAt(args, from, to, known)).length > 0 ||
 		hasLoneDyn(args.list.slice(from, to));
 	const { own, isUnread } = meanings;
 	const end = tokens.closers.get(0) ?? tokens.list.length;
-	if (own.length > 0 && !writeOut(own, tokens, 1, end)) return null;
+	if (own.length > 0 && !writeOut(own, tokens, { from: 1, to: end }))
+		return null;
 	if (isUnread && mayTakeApart(tokens, 1, end)) return null;
 	if (own.length === 0 || isUnread) texts.push(tokens);
 	const objects: string[] = [];
@@ -1205,8 +1239,7 @@ export function objectsWritten(
 			const given = text.isWord(i) ? text.givenBehind(i + 1) : undefined;
 			if (!given) continue;
 			const { own, isUnread } = meaningsOf(known, pathTo(text, i).path);
-			if (own.length > 0 && !writeOut(own, text, given.from, given.to))
-				return null;
+			if (own.length > 0 && !writeOut(own, text, given)) return null;
 			if (isUnread && mayTakeApart(text, given.from, given.to)) return null;
 			if (own.length > 0 && !isUnread) i = given.last;
 		}

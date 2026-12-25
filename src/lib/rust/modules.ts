@@ -28,6 +28,7 @@ import {
 	unique,
 } from "./module-lookup.js";
 import { buildTree } from "./module-tree.js";
+import { hasUnreadFiles } from "./unread-files.js";
 
 export type { Brings } from "./module-lookup.js";
 export { importEdges, setContainers } from "./module-edges.js";
@@ -52,7 +53,8 @@ export function buildModules(
 	files: ReadonlyMap<string, FileDecls>,
 	hasUnread = false,
 ): ModuleGraph {
-	const graph = buildTree(crates, files, hasUnread);
+	const graph = buildTree(crates, files);
+	graph.hasUnread = hasUnread || hasUnreadFiles(graph, crates);
 	readGenerated(graph);
 	resolveImports(graph);
 	graph.frozen = true;
