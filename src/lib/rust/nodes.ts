@@ -30,7 +30,7 @@ export const NODE_TYPES = [
 export type NodeType = (typeof NODE_TYPES)[number];
 
 type Listed = {
-	all: readonly Node[];
+	all: readonly { node: Node; type: string }[]; // a node asks the parser for its type each time
 	parts: Map<string, readonly Node[]>; // by the types that were asked for
 };
 
@@ -43,15 +43,19 @@ const listed = new WeakMap<Tree, Listed>();
 export function nodesOf(tree: Tree, ...types: NodeType[]): readonly Node[] {
 	let found = listed.get(tree);
 	if (!found) {
-		const all = tree.rootNode.descendantsOfType([...NODE_TYPES]);
-		found = { all: all.filter((node) => node !== null), parts: new Map() };
+		const all = tree.rootNode
+			.descendantsOfType([...NODE_TYPES])
+			.flatMap((node) => (node ? [{ node, type: node.type }] : []));
+		found = { all, parts: new Map() };
 		listed.set(tree, found);
 	}
 	const key = types.join();
 	let part = found.parts.get(key);
 	if (!part) {
 		const wanted = new Set<string>(types);
-		part = found.all.filter((node) => wanted.has(node.type));
+		part = found.all
+			.filter(({ type }) => wanted.has(type))
+			.map(({ node }) => node);
 		found.parts.set(key, part);
 	}
 	return part;
