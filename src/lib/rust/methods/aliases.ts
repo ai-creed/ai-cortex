@@ -2,6 +2,8 @@ import type { Node } from "web-tree-sitter";
 import type { SymbolKind } from "../../models.js";
 import type { Decl, FileDecls } from "../declarations.js";
 import { LOGGING } from "../macro-bindings.js";
+import { macrosBehind } from "../macro-calls.js";
+import { MOST_STEPS } from "../macro-statements.js";
 import { Tokens } from "../macro-tokens.js";
 import {
 	addTo,
@@ -55,14 +57,66 @@ type Named = {
 const nameAt = (tokens: Tokens, i: number): string | undefined =>
 	tokens.text(i) === "$" ? "$" : tokens.name(i);
 
-/** Whether the name at `i` stands behind `fn`, or behind something that a macro is given, which may be the `fn`. */
-function mayBeFunction(tokens: Tokens, i: number): boolean {
-	if (tokens.text(i - 1) === "fn") return true;
-	if (!/^[(<]$/u.test(tokens.text(i + 1))) return false;
-	const isRepeated = [i - 1, i - 2].some(
-		(at) => tokens.repetitionTo(at) !== undefined,
-	);
-	return isRepeated || tokens.isVariable(i - 2);
+/** Tells of the names in the text of a macro whether they stand behind `fn`, or behind what may be the `fn`. */
+class FunctionNames {
+	private readonly words = new Set<string>(); // the metavariables that may be `fn` or a name
+	private readonly others = new Set<string>();
+	private readonly apart = new Set<string>(); // those of `$($x:tt),*`
+
+	constructor(private readonly tokens: Tokens) {
+		for (let i = 0; i < tokens.list.length; i++) {
+			if (!tokens.isVariable(i) || tokens.text(i + 2) !== ":") continue;
+			const [name, kind] = [tokens.text(i + 1), tokens.text(i + 3)];
+			(/^(?:tt|ident)$/u.test(kind) ? this.words : this.others).add(name);
+			if (tokens.text(i + 4) === ")" && !/^[*+?]$/u.test(tokens.text(i + 5)))
+				this.apart.add(name);
+		}
+	}
+
+	has(i: number): boolean {
+		const { tokens } = this;
+		if (tokens.text(i - 1) === "fn") return true;
+		const isVariable = tokens.isVariable(i);
+		if (isVariable ? !this.mayBeWord(i) : tokens.text(i) === "$") return false;
+		const isInFront = /^[(<$)]$/u.test(tokens.text(isVariable ? i + 2 : i + 1));
+		return isInFront && this.endsInFn(i - 1);
+	}
+
+	private mayBeWord(i: number): boolean {
+		const name = this.tokens.text(i + 1);
+		return this.words.has(name) || !this.others.has(name);
+	}
+
+	/** Whether what ends at `at` may end in `fn`. */
+	private endsInFn(at: number): boolean {
+		const { tokens } = this;
+		const places = new Set([at]);
+		// The set grows while it is read.
+		for (const i of places) {
+			const text = tokens.text(i);
+			if (places.size > MOST_STEPS || text === "fn") return true;
+			if (tokens.isVariable(i - 1)) {
+				if (this.mayBeWord(i - 1)) return true;
+			} else if (text === "(" && tokens.text(i - 1) === "$") {
+				places.add(i - 2);
+				const close = tokens.closers.get(i) ?? i;
+				// `$($x)*` leaves the arguments as they are.
+				const isAsGiven =
+					tokens.isVariable(i + 1) &&
+					close === i + 3 &&
+					!this.apart.has(tokens.text(i + 2));
+				if (!isAsGiven) places.add(close - 1);
+			} else if (/^[*+?]$/u.test(text)) {
+				const close = [i - 1, i - 2, i - 3].find(
+					(end) => tokens.repetitionTo(end) !== undefined,
+				);
+				if (close === undefined) continue;
+				places.add(close - 1);
+				if (text !== "+") places.add(tokens.repetitionTo(close)! - 2);
+			}
+		}
+		return false;
+	}
 }
 
 /** The `{` of the trait whose `trait` stands at `at`, or a place without one. */
@@ -122,6 +176,7 @@ function namedIn(text: string, traits: Map<string, Body>): Named {
 	const aliases = new Set<string>();
 	const called = new Set<string>();
 	const functions = new Set<string>();
+	const functionNames = new FunctionNames(tokens);
 	let calledTo = 0;
 	const defined: { name: string; text: string }[] = [];
 	let definedTo = 0;
@@ -131,7 +186,7 @@ function namedIn(text: string, traits: Map<string, Body>): Named {
 		const word = tokens.text(i);
 		const name = nameAt(tokens, i);
 		if (name) all.add(name);
-		const isFunction = name !== undefined && mayBeFunction(tokens, i);
+		const isFunction = name !== undefined && functionNames.has(i);
 		if (name && (i < calledTo || isFunction)) functions.add(name);
 		if (name === "$" && isFunction) functions.add(GIVEN_FUNCTION);
 		if (word === ";") isImport = false;
@@ -197,6 +252,7 @@ function withCallers(
 }
 
 function generatedIn(
+	graph: ModuleGraph,
 	files: readonly FileDecls[],
 ): Omit<Aliases, "written" | "hidden"> {
 	const traits = new Map<string, Body>();
@@ -214,7 +270,8 @@ function generatedIn(
 		if (named.aliases.has("$")) naming.push(name);
 		if (named.types.has("$")) defining.push(name);
 		for (const called of named.called) {
-			addTo(callers, called, name);
+			for (const macro of macrosBehind(graph, called))
+				addTo(callers, macro, name);
 			// The rules may hand on names of their own.
 			calls.push({ name: called, named, atModule: true });
 		}
@@ -311,7 +368,7 @@ export function aliasesOf(graph: ModuleGraph): Aliases {
 	]);
 	return {
 		written: new Set(written),
-		...generatedIn(all),
+		...generatedIn(graph, all),
 		hidden: hasHidden(graph),
 	};
 }

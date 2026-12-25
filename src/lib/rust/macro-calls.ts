@@ -930,6 +930,12 @@ export function macrosRun(
 		: macros;
 }
 
+/** The names that a macro may have been defined by which is called `name`. */
+export const macrosBehind = (
+	graph: ModuleGraph,
+	name: string,
+): ReadonlySet<string> => namesBehind(macrosOf(graph).aliases, name);
+
 /** Whether a macro of the repo runs no other than those whose rules are read. */
 export function isRead(graph: ModuleGraph, macro: string): boolean {
 	const { definitions, opaque } = macrosOf(graph);

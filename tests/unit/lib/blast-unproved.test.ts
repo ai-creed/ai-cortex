@@ -488,6 +488,25 @@ it.each<[string, Record<string, string>, string, (number | string)[], string?]>(
 			PROVED,
 		],
 		[
+			"a method beside a macro that is given fn and the name apart",
+			{
+				[LIB]:
+					"pub struct J;\nimpl J { pub fn go(&self) {} }\npub struct K;\nimpl std::ops::Deref for K { type Target = J; fn deref(&self) -> &J { &J } }\nmacro_rules! mk { ($k:tt $n:ident(&$s:ident) { $r:ident.$m:ident() }) => { pub $k $m(&self) {} } }\nimpl K { mk!(fn a(&self) { J.go() }); }\npub fn run() { K.go(); }\n",
+			},
+			"J.go",
+			// The call in the arguments counts too.
+			[0, 2, "partial"],
+		],
+		[
+			"a method that a function in the arguments of a macro calls",
+			{
+				[LIB]:
+					"pub trait T { fn go(&self); fn more(&self) {} }\npub fn more() {}\nmacro_rules! pass { ($i:item) => { $i } }\nimpl T for u8 { pass! { fn go(&self) { more(); } } }\npub fn run() { 1u8.more(); }\n",
+			},
+			"T.more",
+			[1, 1, "partial"],
+		],
+		[
 			"a method beside an impl for the alias of a macro",
 			{ [LIB]: `${ALIAS}al!(Q, K);\nimpl Q { gen!(); }\n` },
 			"K.go",

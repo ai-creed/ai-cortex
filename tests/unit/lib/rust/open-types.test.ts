@@ -577,11 +577,15 @@ macro_rules! own_more { () => { fn go(&self) {} fn more(&self) {} } }`;
 			"fn go(&self) { if b { c.more::<u8>(1); } } fn d();",
 			"src/lib.rs::T.more",
 		],
+		["fn go(&self) { more(); }", "src/lib.rs::T.more"],
+		["fn go(&self) { crate::more(); }", "src/lib.rs::T.more"],
+		["fn go(&self) { let f = more; f(); }", "src/lib.rs::T.more"],
+		["fn go(&self) { cfg!(more); }", "src/lib.rs::T.more"],
+		["fn go(&self); self.x.more()", "src/lib.rs::T.more"],
+		["self.more() => { self.more() }", "src/lib.rs::T.more"],
+		["fn(self) { self.more() }", "src/lib.rs::T.more"],
 		["fn go(&self) { self.x.more(); } fn more(&self) {}", "::more"],
-		["fn go(&self) { cfg!(more); }", "::more"],
-		["fn go(&self); self.x.more()", "::more"],
-		["self.more() => { self.more() }", "::more"],
-		["fn(self) { self.more() }", "::more"],
+		["fn go(&self) {} fn /* it */ r#more(&self) {}", "::more"],
 	])(
 		"may bring what it is given, but not what a function there calls: %s",
 		async (given, to) => {
@@ -617,6 +621,46 @@ macro_rules! own_more { () => { fn go(&self) {} fn more(&self) {} } }`;
 			expect(await run(items, "1u8.more();", "more")).toEqual([to]);
 		},
 	);
+
+	const DEREF =
+		"pub struct J; impl J { pub fn go(&self) {} } pub struct K; impl std::ops::Deref for K { type Target = J; fn deref(&self) -> &J { &J } }";
+	const WRITE = "macro_rules! w { ($m:ident) => { pub fn $m(&self) {} } }";
+	const RENAMED = `mod q { ${WRITE} pub(crate) use w; pub(crate) use w as v; }`;
+
+	it.each(
+		table(`
+		fn and a call on a value | ($k:tt $n:ident(&$s:ident) { $r:ident.$m:ident() }) => { pub $k $m(&self) {} } | fn a(&self) { J.go() }
+		fn as a name | ($k:ident $r:ident.$m:ident) => { pub $k $m(&self) {} } | fn J.go
+		fn and the parameters | ($k:tt $p:tt $r:ident.$m:ident) => { pub $k $m $p {} } | fn (&self) J.go
+		fn and type arguments | ($k:tt $r:ident.$m:ident) => { pub $k $m<A: Copy>(&self) {} } | fn J.go
+		fn and all behind the name | ($k:tt $r:ident.$m:ident $($p:tt)*) => { pub $k $m $($p)* } | fn J.go (&self) {}
+		the tokens in front of the name | ([$($k:tt)*] $r:ident.$m:ident) => { $($k)* $m(&self) {} } | [pub fn] J.go
+		what may stand between | ($k:tt $($x:literal)? ; $m:tt) => { pub $k $($x)? $m(&self) {} } | fn; go
+		many names | ($k:tt $($r:ident.$m:ident),*) => { $(pub $k $m(&self) {})* } | fn J.go, J.other
+		pairs | ($($k:tt = $m:tt),*) => { $($k $m)* } | fn = go, (&self) = {}
+		a list | ($($k:tt),*) => { $($k)* } | pub, fn, go, (&self), {}
+		the name in front | ($m:tt $k:tt $($r:tt)*) => { pub $k $m $($r)* } | go fn (&self) {}
+		two groups | ([$($a:tt)*] [$($b:tt)*]) => { $($a)* $($b)* } | [pub fn] [go(&self) {}]
+		one that hands it on | ($r:ident.$m:ident) => { q::w!($m); } | J.go
+		one that hands it on to a renamed macro | ($r:ident.$m:ident) => { q::v!($m); } | J.go`),
+	)("may name a method by %s", async (_n, rule, given) => {
+		const items = `${DEREF} ${RENAMED} macro_rules! mk { ${rule} } impl K { mk!(${given}); }`;
+		expect(await run(items, "K.go();", "go")).toEqual(["::go"]);
+	});
+
+	it.each(
+		table(`
+		in an expression | ($e:expr) => { fn a(&self) { $e; } } | go()
+		in a block | ($b:block) => { fn a(&self) $b } | { go(); }
+		with the visibility | ($v:vis $b:block) => { $v fn a(&self) $b } | pub { go(); }
+		behind a type | ($r:ty, $e:expr) => { fn a(&self) { let x: $r = $e; } } | (), go()
+		behind an attribute | ($(#[$m:meta])* $e:expr) => { $(#[$m])* fn a(&self) { $e } } | #[inline] go()
+		in what is handed on | ($($t:tt)*) => { inner!($($t)*); } | fn a(&self) { go(); }`),
+	)("names no method by a call %s", async (_n, rule, given) => {
+		const inner = "macro_rules! inner { ($i:item) => { $i } }";
+		const items = `${DEREF} ${RENAMED} ${inner} macro_rules! mk { ${rule} } impl K { mk!(${given}); }`;
+		expect(await run(items, "K.go();", "go")).toEqual(["src/lib.rs::J.go"]);
+	});
 
 	const READ = "1.0.228";
 	const TAKER = "serde::Deserializer";

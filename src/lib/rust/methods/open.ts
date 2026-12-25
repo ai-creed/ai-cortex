@@ -6,12 +6,7 @@ import {
 	type FileDecls,
 	type ImplDecl,
 } from "../declarations.js";
-import {
-	isIdentifier,
-	lexRust,
-	matchingBrackets,
-	type Token,
-} from "../lexer.js";
+import { isIdentifier, lexRust, type Token } from "../lexer.js";
 import {
 	aliasesGiven,
 	isRead,
@@ -99,27 +94,6 @@ function isPointedTo(tokens: readonly Token[], i: number): boolean {
 	return isLifetime || ["&", "mut", "const"].includes(last.text);
 }
 
-/** The tokens of items without the names that a function there calls, as `go` in `fn a(&self) { self.x.go() }`. */
-function withoutCalled(tokens: readonly Token[]): Token[] {
-	const closers = matchingBrackets(tokens);
-	const textAt = (at: number): string => tokens[at]?.text ?? "";
-	let open = 0; // the brackets of the body
-	let close = 0;
-	return tokens.filter(({ text }, i) => {
-		const isFunction = text === "fn" && ["(", "<"].includes(textAt(i + 2));
-		if (isFunction && i >= open && i >= close) {
-			open = i;
-			while (open < tokens.length && !["{", ";"].includes(textAt(open)))
-				open = (closers.get(open) ?? open) + 1;
-			close = textAt(open) === "{" ? (closers.get(open) ?? 0) : 0;
-		}
-		const isInBody = open < i && i < close;
-		if (!isInBody || ![".", "::"].includes(textAt(i - 1))) return true;
-		const next = textAt(i + 1);
-		return next !== "(" && !(next === "::" && textAt(i + 2) === "<");
-	});
-}
-
 /** The names in some tokens. A trait object that may be the type of an `impl` has two, as `D` and `dyn D`. */
 function namesOf(tokens: readonly Token[]): string[] {
 	const plain = (token: Token): string => token.text.replace(/^r#/u, "");
@@ -166,11 +140,11 @@ function fillsOf(
 		const given = heldBy(call);
 		if (!macros || !given) return null;
 		const tokens = lexRust(textIn(file.source, given));
-		// One that writes `fn $name` may take the name from anywhere.
+		// One that writes `fn $name` may take the name from anywhere. Another one writes the functions that it is given.
 		const naming = aliases.writersOf(GIVEN_FUNCTION);
 		const isNaming = macros.some((macro) => naming.has(macro));
-		const words = namesOf(isNaming ? tokens : withoutCalled(tokens));
-		fills.push({ macros, words: new Set(words) });
+		const names = tokens.filter((_, i) => tokens[i - 1]?.text === "fn");
+		fills.push({ macros, words: new Set(namesOf(isNaming ? tokens : names)) });
 	}
 	return fills;
 }
