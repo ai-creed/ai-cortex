@@ -18,6 +18,7 @@ export const lists = (
 export type StdKind =
 	| "module"
 	| "type"
+	| "trait"
 	| "alias"
 	| "both"
 	| "value"

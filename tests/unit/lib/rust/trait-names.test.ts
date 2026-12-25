@@ -456,6 +456,67 @@ impl Go for Vec<u8> { fn hit(&self) {} } impl Go for std::string::String { fn hi
 	});
 });
 
+describe("a type of std with the name of a trait", () => {
+	const EXT = `use std::io; pub trait IoErrorExt { fn not_found(m: &str) -> Self; }
+impl IoErrorExt for io::Error { fn not_found(m: &str) -> Self { io::Error::other(m.to_string()) } }`;
+	const from = (type: string): string =>
+		`pub struct Mine; impl From<Mine> for ${type} { fn from(_: Mine) -> Self { todo!() } }`;
+	const hit = (impl: string): string =>
+		`pub trait Go { fn hit(&self) {} } impl${impl} {}`;
+
+	it.each([
+		["its module", EXT, 'io::Error::not_found("x");', "not_found"],
+		["its path", EXT, 'std::io::Error::not_found("x");', "not_found"],
+		[
+			"an import",
+			`${EXT} use std::io::Error;`,
+			'Error::not_found("x");',
+			"not_found",
+		],
+		[
+			"another name",
+			`${EXT} use std::io::Error as E;`,
+			'E::not_found("x");',
+			"not_found",
+		],
+		["a From", from("std::io::Error"), "std::io::Error::from(Mine);", "from"],
+		[
+			"a From of fmt",
+			from("std::fmt::Error"),
+			"std::fmt::Error::from(Mine);",
+			"from",
+		],
+		[
+			"a body of the trait",
+			hit(" Go for std::io::Error"),
+			"std::io::Error::hit(&e);",
+			"hit",
+		],
+		["an impl for all", hit("<T> Go for T"), "std::io::Error::hit(&e);", "hit"],
+		[
+			"another type",
+			hit(" Go for std::path::Display<'_>"),
+			"std::path::Display::hit(&e);",
+			"hit",
+		],
+	])("may have a function of the repo: %s", async (_n, items, body, name) => {
+		expect(await callsIn(items, body, name)).toEqual([`::${name}`]);
+	});
+
+	it.each([
+		["one of std", EXT, 'std::io::Error::other("x");', "other", "none"],
+		[
+			"one of the trait",
+			"pub struct X; impl std::error::Error for X { fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { None } }",
+			"std::error::Error::source(&X);",
+			"source",
+			"src/lib.rs::X.source",
+		],
+	])("leaves %s as it is", async (_n, items, body, name, want) => {
+		expect(await callsIn(items, body, name)).toEqual([want]);
+	});
+});
+
 describe("a trait beside an import that may be a derive only", () => {
 	const TRAIT = "mod e { pub trait Go { fn hit(&self) {} } }";
 

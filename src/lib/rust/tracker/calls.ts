@@ -17,7 +17,7 @@ import {
 import { mayCall, type Resolution, type Scope } from "../modules.js";
 import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { STD_TRAIT_MODULES, STD_TRAITS } from "../std-names.js";
-import { mayBeTypeOutside } from "../std-items.js";
+import { kindInStd, mayBeTypeOutside } from "../std-items.js";
 import { stdMethod, words, writtenResult } from "../std-table.js";
 import { HOLE, namedType, type Ty } from "../types.js";
 import { repoNamesOf, unresolvedRows } from "../values.js";
@@ -343,6 +343,8 @@ function traitNamed(found: Resolution): TraitRef | null {
 			: null;
 	}
 	if (found.kind !== "outside" || !STD_CRATES.has(found.path[0])) return null;
+	// `io::Error` is a type.
+	if (kindInStd(found.path) !== "trait") return null;
 	const trait = stdRefAt(found.path);
 	return trait.k === "std" &&
 		(STD_TRAITS.has(trait.name) || STD_TRAIT_MODULES.has(trait.name))

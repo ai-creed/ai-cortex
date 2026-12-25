@@ -11,6 +11,7 @@ import {
 	mayBeAlias,
 	mayBeTypeOutside,
 } from "../../../../src/lib/rust/std-items.js";
+import { STD_TRAIT_MODULES } from "../../../../src/lib/rust/std-names.js";
 import { STD_TYPES } from "../../../../src/lib/rust/std-table.js";
 
 const at = (path: string): string[] => path.split("::");
@@ -23,7 +24,16 @@ describe("what std has at a path", () => {
 		["std::vec", "module"],
 		["alloc::vec::Vec", "type"],
 		["std::time::Instant", "type"],
-		["std::fmt::Write", "type"],
+		["std::fmt::Write", "trait"],
+		["std::error::Error", "trait"],
+		["std::io::Error", "type"],
+		["std::fmt::Display", "trait"],
+		["std::path::Display", "type"],
+		["std::fmt::Debug", "trait"], // and a macro
+		["core::marker::Send", "trait"],
+		["std::os::unix::fs::MetadataExt", "trait"],
+		["std::os::windows::fs::MetadataExt", "trait"],
+		["std::prelude::v1::Iterator", "trait"],
 		["std::net::IpAddr", "type"],
 		["std::net::IpAddr::V4", "both"],
 		["std::cmp::Reverse", "both"],
@@ -48,6 +58,7 @@ describe("what std has at a path", () => {
 
 	it.each([
 		["std::mem", true, false],
+		["std::fmt::Write", true, false],
 		["std::option::Option::None", true, true],
 		["std::mem::swap", false, true],
 		["std::println", false, false],
@@ -82,6 +93,15 @@ describe("what std has at a path", () => {
 	])("tells what may be a type or its alias: %s", (path, alias, type) => {
 		expect(mayBeAlias(at(path))).toBe(alias);
 		expect(mayBeTypeOutside(at(path))).toBe(type);
+	});
+
+	it("has each trait of the other tables as one", () => {
+		// Those of `os` stand in a module of each system.
+		const paths = [...STD_TRAIT_MODULES]
+			.filter(([, module]) => module !== "os")
+			.map(([name, m]) => `std::${m}::${name.replace(/^.*::/u, "")}`);
+		expect(paths.length).toBeGreaterThan(50);
+		expect(paths.filter((path) => kindInStd(at(path)) !== "trait")).toEqual([]);
 	});
 
 	it("has all that the other tables name", () => {

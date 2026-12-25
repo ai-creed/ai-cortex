@@ -42,6 +42,7 @@ const MODULE = { kind: "module" } as const;
 const NAMESPACES: Record<StdKind, string> = {
 	module: "t",
 	type: "t",
+	trait: "t",
 	alias: "t",
 	both: "tv",
 	value: "v",
@@ -360,10 +361,10 @@ export function itemsOfStd(
 				else {
 					const isEnum = word === "enum";
 					const variants = isEnum ? variantsIn(tokens, at, i) : undefined;
-					add(name, { kind: "type", variants });
+					add(name, { kind: word === "trait" ? "trait" : "type", variants });
 				}
 			} else if (word === "auto" && tokens.text(at + 1) === "trait") {
-				add(tokens.name(at + 2), { kind: "type" });
+				add(tokens.name(at + 2), { kind: "trait" });
 				i = endOf(tokens, at, true);
 			} else if (word === "mod" && name) {
 				const child = readMod(module, text, name, at + 2, file, level);

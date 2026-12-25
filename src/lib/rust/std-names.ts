@@ -478,7 +478,9 @@ export const STD_ITEMS: ReadonlyMap<
 	alloc: {
 		both: "AllocError Global System",
 		module: "__alloc_error_handler __default_lib_allocator",
-		type: "Allocator AllocatorClone AllocatorNightly GlobalAlloc GlobalAllocator Layout LayoutErr LayoutError StaticAllocator",
+		trait:
+			"Allocator AllocatorClone AllocatorNightly GlobalAlloc GlobalAllocator StaticAllocator",
+		type: "Layout LayoutErr LayoutError",
 		value:
 			"alloc alloc_zeroed dealloc handle_alloc_error realloc rust_oom set_alloc_error_hook take_alloc_error_hook",
 	},
@@ -487,7 +489,8 @@ export const STD_ITEMS: ReadonlyMap<
 		value: "__rdl_alloc __rdl_alloc_zeroed __rdl_dealloc __rdl_realloc",
 	},
 	any: {
-		type: "Any TryAsDynCompatible TypeId",
+		trait: "Any TryAsDynCompatible",
+		type: "TypeId",
 		value: "try_as_dyn try_as_dyn_mut type_name type_name_of_val",
 	},
 	arch: { untold: "*" },
@@ -495,22 +498,28 @@ export const STD_ITEMS: ReadonlyMap<
 		type: "IntoIter TryFromSliceError",
 		value: "from_fn from_mut from_ref repeat try_from_fn",
 	},
-	ascii: { type: "AsciiExt Char EscapeDefault", value: "escape_default" },
+	ascii: {
+		trait: "AsciiExt",
+		type: "Char EscapeDefault",
+		value: "escape_default",
+	},
 	"ascii::Char": {
 		both: "Acknowledge Ampersand Apostrophe Asterisk Backspace Bell Cancel CapitalA CapitalB CapitalC CapitalD CapitalE CapitalF CapitalG CapitalH CapitalI CapitalJ CapitalK CapitalL CapitalM CapitalN CapitalO CapitalP CapitalQ CapitalR CapitalS CapitalT CapitalU CapitalV CapitalW CapitalX CapitalY CapitalZ CarriageReturn CharacterTabulation CircumflexAccent Colon Comma CommercialAt DataLinkEscape Delete DeviceControlFour DeviceControlOne DeviceControlThree DeviceControlTwo Digit0 Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 DollarSign EndOfMedium EndOfText EndOfTransmission EndOfTransmissionBlock Enquiry EqualsSign Escape ExclamationMark FormFeed FullStop GraveAccent GreaterThanSign HyphenMinus InformationSeparatorFour InformationSeparatorOne InformationSeparatorThree InformationSeparatorTwo LeftCurlyBracket LeftParenthesis LeftSquareBracket LessThanSign LineFeed LineTabulation LowLine NegativeAcknowledge Null NumberSign PercentSign PlusSign QuestionMark QuotationMark ReverseSolidus RightCurlyBracket RightParenthesis RightSquareBracket Semicolon ShiftIn ShiftOut SmallA SmallB SmallC SmallD SmallE SmallF SmallG SmallH SmallI SmallJ SmallK SmallL SmallM SmallN SmallO SmallP SmallQ SmallR SmallS SmallT SmallU SmallV SmallW SmallX SmallY SmallZ Solidus Space StartOfHeading StartOfText Substitute SynchronousIdle Tilde VerticalLine",
 	},
 	asserting: {
 		both: "TryCaptureWithDebug TryCaptureWithoutDebug Wrapper",
-		type: "Capture Printable TryCaptureGeneric TryCapturePrintable",
+		trait: "Printable TryCaptureGeneric TryCapturePrintable",
+		type: "Capture",
 	},
 	async_iter: {
-		type: "AsyncIterator FromIter IntoAsyncIterator",
+		trait: "AsyncIterator IntoAsyncIterator",
+		type: "FromIter",
 		value: "from_iter",
 	},
 	autodiff: { macro: "autodiff_forward autodiff_reverse" },
 	backtrace: { type: "Backtrace BacktraceFrame BacktraceStatus" },
 	"backtrace::BacktraceStatus": { both: "Captured Disabled Unsupported" },
-	borrow: { type: "Borrow BorrowMut Cow ToOwned" },
+	borrow: { trait: "Borrow BorrowMut ToOwned", type: "Cow" },
 	"borrow::Cow": { both: "Borrowed Owned" },
 	boxed: {
 		type: "Box BoxedArrayIntoIter ThinBox",
@@ -521,7 +530,8 @@ export const STD_ITEMS: ReadonlyMap<
 		untold: "impl_partial_eq impl_partial_eq_n impl_partial_eq_ord",
 	},
 	cell: {
-		type: "BorrowError BorrowMutError Cell CloneFromCell CovariantUnsafeCell LazyCell OnceCell Ref RefCell RefMut SyncUnsafeCell UnsafeCell",
+		trait: "CloneFromCell",
+		type: "BorrowError BorrowMutError Cell CovariantUnsafeCell LazyCell OnceCell Ref RefCell RefMut SyncUnsafeCell UnsafeCell",
 	},
 	char: {
 		type: "CharCase CharTryFromError DecodeUtf16 DecodeUtf16Error EscapeDebug EscapeDefault EscapeUnicode ParseCharError ToCasefold ToLowercase ToTitlecase ToUppercase TryFromCharError",
@@ -530,11 +540,13 @@ export const STD_ITEMS: ReadonlyMap<
 	},
 	"char::CharCase": { both: "Lower Title Upper" },
 	clone: {
-		type: "AssertParamIsClone AssertParamIsCopy Clone CloneToUninit Share TrivialClone UseCloned",
+		trait: "Clone CloneToUninit Share TrivialClone UseCloned",
+		type: "AssertParamIsClone AssertParamIsCopy",
 	},
 	cmp: {
 		both: "Reverse",
-		type: "AssertParamIsEq ClampBounds Eq Ord Ordering PartialEq PartialOrd",
+		trait: "ClampBounds Eq Ord PartialEq PartialOrd",
+		type: "AssertParamIsEq Ordering",
 		value:
 			"largest max max_by max_by_key min min_by min_by_key minmax minmax_by minmax_by_key smallest",
 	},
@@ -576,10 +588,12 @@ export const STD_ITEMS: ReadonlyMap<
 	},
 	contracts: { macro: "ensures requires", value: "build_check_ensures" },
 	convert: {
-		type: "AsMut AsRef BoundedCastFromInt CheckedCastFromInt FloatToFloat FloatToInt From Infallible Into TryFrom TryInto",
+		trait:
+			"AsMut AsRef BoundedCastFromInt CheckedCastFromInt FloatToFloat FloatToInt From Into TryFrom TryInto",
+		type: "Infallible",
 		value: "identity",
 	},
-	default: { type: "Default" },
+	default: { trait: "Default" },
 	env: {
 		module: "consts",
 		type: "Args ArgsOs JoinPathsError SplitPaths VarError Vars VarsOs",
@@ -592,7 +606,8 @@ export const STD_ITEMS: ReadonlyMap<
 			"ARCH DLL_EXTENSION DLL_PREFIX DLL_SUFFIX EXE_EXTENSION EXE_SUFFIX FAMILY OS",
 	},
 	error: {
-		type: "Error Report Request Source",
+		trait: "Error",
+		type: "Report Request Source",
 		value: "request_ref request_value",
 	},
 	f128: { module: "consts" },
@@ -635,7 +650,8 @@ export const STD_ITEMS: ReadonlyMap<
 		alias:
 			"c_char c_double c_float c_int c_long c_longlong c_ptrdiff_t c_schar c_short c_size_t c_ssize_t c_uchar c_uint c_ulong c_ulonglong c_ushort",
 		module: "c_str os_str",
-		type: "CStr CString FromBytesUntilNulError FromBytesWithNulError FromVecWithNulError IntoStringError NulError OsStr OsString VaArgSafe VaList c_void",
+		trait: "VaArgSafe",
+		type: "CStr CString FromBytesUntilNulError FromBytesWithNulError FromVecWithNulError IntoStringError NulError OsStr OsString VaList c_void",
 	},
 	"ffi::FromBytesWithNulError": {
 		both: "NotNulTerminated",
@@ -650,11 +666,13 @@ export const STD_ITEMS: ReadonlyMap<
 	},
 	"ffi::c_void": { both: "__variant1 __variant2" },
 	"ffi::os_str": { type: "Display OsStr OsString" },
-	field: { macro: "field_of", type: "Field FieldRepresentingType" },
+	field: { macro: "field_of", trait: "Field", type: "FieldRepresentingType" },
 	fmt: {
 		alias: "Result",
 		both: "Error",
-		type: "Alignment Arguments Binary Debug DebugAsHex DebugList DebugMap DebugSet DebugStruct DebugTuple Display Formatter FormattingOptions FromFn LowerExp LowerHex NumBuffer NumBufferTrait Octal Pointer Sign UpperExp UpperHex Write",
+		trait:
+			"Binary Debug Display LowerExp LowerHex NumBufferTrait Octal Pointer UpperExp UpperHex Write",
+		type: "Alignment Arguments DebugAsHex DebugList DebugMap DebugSet DebugStruct DebugTuple Formatter FormattingOptions FromFn NumBuffer Sign",
 		value: "format from_fn write",
 	},
 	"fmt::Alignment": { both: "Center Left Right" },
@@ -669,11 +687,13 @@ export const STD_ITEMS: ReadonlyMap<
 	"fs::TryLockError": { both: "Error WouldBlock" },
 	future: {
 		macro: "join",
-		type: "AsyncDrop Future IntoFuture Pending PollFn Ready ResumeTy",
+		trait: "AsyncDrop Future IntoFuture",
+		type: "Pending PollFn Ready ResumeTy",
 		value: "async_drop_in_place get_context pending poll_fn ready",
 	},
 	hash: {
-		type: "BuildHasher BuildHasherDefault DefaultHasher Hash Hasher RandomState SipHasher SipHasher13",
+		trait: "BuildHasher Hash Hasher",
+		type: "BuildHasherDefault DefaultHasher RandomState SipHasher SipHasher13",
 	},
 	hint: {
 		type: "Locality",
@@ -697,7 +717,7 @@ export const STD_ITEMS: ReadonlyMap<
 		both: "AcqRel Acquire Relaxed Release SeqCst",
 	},
 	"intrinsics::fallback": {
-		type: "CarryingMulAdd CarrylessMul DisjointBitOr FunnelShift",
+		trait: "CarryingMulAdd CarrylessMul DisjointBitOr FunnelShift",
 	},
 	"intrinsics::gpu": {
 		value: "amdgpu_dispatch_ptr gpu_launch_sized_workgroup_mem",
@@ -734,7 +754,9 @@ export const STD_ITEMS: ReadonlyMap<
 		alias: "RawOsError Result",
 		macro: "const_error",
 		module: "prelude",
-		type: "BorrowedBuf BorrowedCursor BufRead BufReader BufWriter Bytes Chain CopyState Cursor Custom CustomOwner Empty Error ErrorKind IntoInnerError IoHandle IoSlice IoSliceMut IsTerminal LineWriter Lines OsFunctions PipeReader PipeWriter Read Repeat Seek SeekFrom SimpleMessage Sink SizeHint SpecCopy SpecReadByte Split Stderr StderrLock Stdin StdinLock Stdout StdoutLock Take Write WriteThroughCursor WriterPanicked",
+		trait:
+			"BufRead IoHandle IsTerminal Read Seek SizeHint SpecCopy SpecReadByte Write WriteThroughCursor",
+		type: "BorrowedBuf BorrowedCursor BufReader BufWriter Bytes Chain CopyState Cursor Custom CustomOwner Empty Error ErrorKind IntoInnerError IoSlice IoSliceMut LineWriter Lines OsFunctions PipeReader PipeWriter Repeat SeekFrom SimpleMessage Sink Split Stderr StderrLock Stdin StdinLock Stdout StdoutLock Take WriterPanicked",
 		value:
 			"DEFAULT_BUF_SIZE _eprint _print chain copy default_read_buf default_read_to_end default_read_to_string default_read_vectored default_write_vectored empty pipe read_to_string repeat set_output_capture sink slice_write slice_write_all slice_write_all_vectored slice_write_vectored stderr stdin stdout stream_len_default take try_set_output_capture",
 	},
@@ -743,25 +765,30 @@ export const STD_ITEMS: ReadonlyMap<
 		both: "AddrInUse AddrNotAvailable AlreadyExists ArgumentListTooLong BrokenPipe ConnectionAborted ConnectionRefused ConnectionReset CrossesDevices Deadlock DirectoryNotEmpty ExecutableFileBusy FileTooLarge FilesystemLoop HostUnreachable InProgress InputOutputError Interrupted InvalidData InvalidFilename InvalidInput IsADirectory NetworkDown NetworkUnreachable NotADirectory NotConnected NotFound NotSeekable Other OutOfMemory PermissionDenied QuotaExceeded ReadOnlyFilesystem ResourceBusy StaleNetworkFileHandle StorageFull TimedOut TooManyLinks TooManyOpenFiles Uncategorized UnexpectedEof Unsupported WouldBlock WriteZero",
 	},
 	"io::SeekFrom": { both: "Current End Start" },
-	"io::prelude": { type: "BufRead Read Seek Write" },
+	"io::prelude": { trait: "BufRead Read Seek Write" },
 	isize: { value: "MAX MIN" },
 	iter: {
 		both: "ByRefSized",
 		macro: "iter",
-		type: "ArrayChunks Chain Cloned Copied Cycle DoubleEndedIterator Empty Enumerate ExactSizeIterator Extend Filter FilterMap FlatMap Flatten FromCoroutine FromFn FromIterator Fuse FusedIterator InPlaceIterable Inspect Intersperse IntersperseWith IntoIterator Iterator Map MapWhile MapWindows Once OnceWith Peekable Product Repeat RepeatN RepeatWith Rev Scan Skip SkipWhile SourceIter Step StepBy Successors Sum Take TakeWhile TrustedFused TrustedLen TrustedRandomAccess TrustedRandomAccessNoCoerce TrustedStep Zip",
+		trait:
+			"DoubleEndedIterator ExactSizeIterator Extend FromIterator FusedIterator InPlaceIterable IntoIterator Iterator Product SourceIter Step Sum TrustedFused TrustedLen TrustedRandomAccess TrustedRandomAccessNoCoerce TrustedStep",
+		type: "ArrayChunks Chain Cloned Copied Cycle Empty Enumerate Filter FilterMap FlatMap Flatten FromCoroutine FromFn Fuse Inspect Intersperse IntersperseWith Map MapWhile MapWindows Once OnceWith Peekable Repeat RepeatN RepeatWith Rev Scan Skip SkipWhile StepBy Successors Take TakeWhile Zip",
 		value:
 			"chain empty from_coroutine from_fn once once_with repeat repeat_n repeat_with successors zip",
 	},
 	marker: {
 		both: "PhantomData PhantomPinned",
 		macro: "CoercePointee ConstParamTy",
-		type: "BikeshedGuaranteedNoDrop CoercePointeeValidated CoerceShared ConstParamTy_ Copy Destruct DiscriminantKind Freeze MetaSized PhantomContravariant PhantomContravariantLifetime PhantomCovariant PhantomCovariantLifetime PhantomInvariant PhantomInvariantLifetime PointeeSized Reborrow Send Sized StructuralPartialEq Sync Tuple Unpin UnsafeUnpin Unsize Variance",
+		trait:
+			"BikeshedGuaranteedNoDrop CoercePointeeValidated CoerceShared ConstParamTy_ Copy Destruct DiscriminantKind Freeze MetaSized PointeeSized Reborrow Send Sized StructuralPartialEq Sync Tuple Unpin UnsafeUnpin Unsize Variance",
+		type: "PhantomContravariant PhantomContravariantLifetime PhantomCovariant PhantomCovariantLifetime PhantomInvariant PhantomInvariantLifetime",
 		value: "variance",
 	},
 	mem: {
 		macro: "offset_of",
 		module: "type_info",
-		type: "Alignment Assume Discriminant DropGuard ManuallyDrop MaybeDangling MaybeUninit SizedTypeProperties TransmuteFrom",
+		trait: "SizedTypeProperties TransmuteFrom",
+		type: "Alignment Assume Discriminant DropGuard ManuallyDrop MaybeDangling MaybeUninit",
 		value:
 			"align_of align_of_val align_of_val_raw conjure_zst copy discriminant drop forget forget_unsized min_align_of min_align_of_val needs_drop replace size_of size_of_val size_of_val_raw swap take transmute transmute_copy transmute_neo transmute_prefix uninitialized variant_count zeroed",
 	},
@@ -775,7 +802,8 @@ export const STD_ITEMS: ReadonlyMap<
 		both: "Array Bool Char DynTrait Enum Float FnPtr Int Other Pointer Reference Slice Str Struct Tuple Union",
 	},
 	net: {
-		type: "AddrParseError Incoming IntoIncoming IpAddr Ipv4Addr Ipv6Addr Ipv6MulticastScope Shutdown SocketAddr SocketAddrV4 SocketAddrV6 TcpListener TcpStream ToSocketAddrs UdpSocket",
+		trait: "ToSocketAddrs",
+		type: "AddrParseError Incoming IntoIncoming IpAddr Ipv4Addr Ipv6Addr Ipv6MulticastScope Shutdown SocketAddr SocketAddrV4 SocketAddrV6 TcpListener TcpStream UdpSocket",
 		value: "hostname",
 	},
 	"net::IpAddr": { both: "V4 V6" },
@@ -787,7 +815,8 @@ export const STD_ITEMS: ReadonlyMap<
 	num: {
 		both: "Saturating Wrapping",
 		module: "imp niche_types",
-		type: "Complex FpCategory IntErrorKind NonZero NonZeroI128 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI8 NonZeroIsize NonZeroU128 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU8 NonZeroUsize ParseFloatError ParseIntError TryFromIntError ZeroablePrimitive f16b",
+		trait: "ZeroablePrimitive",
+		type: "Complex FpCategory IntErrorKind NonZero NonZeroI128 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI8 NonZeroIsize NonZeroU128 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU8 NonZeroUsize ParseFloatError ParseIntError TryFromIntError f16b",
 		value: "can_not_overflow",
 	},
 	"num::FpCategory": { both: "Infinite Nan Normal Subnormal Zero" },
@@ -796,17 +825,18 @@ export const STD_ITEMS: ReadonlyMap<
 	},
 	"num::imp": {
 		module: "bignum dec2flt diy_float flt2dec fmt",
-		type: "Float FloatExt Int",
+		trait: "Float FloatExt Int",
 	},
 	"num::imp::bignum": {
 		alias: "Digit Digit32 Digit64",
 		module: "tests",
-		type: "Big Big32x40 Big64x20 FullOps",
+		trait: "FullOps",
+		type: "Big Big32x40 Big64x20",
 	},
 	"num::imp::bignum::tests": { type: "Big8x3" },
 	"num::imp::dec2flt": {
 		module: "decimal decimal_seq lemire parse",
-		type: "Lemire",
+		trait: "Lemire",
 		value: "dec2flt pfe_invalid",
 	},
 	"num::imp::dec2flt::decimal": { type: "Decimal" },
@@ -819,14 +849,16 @@ export const STD_ITEMS: ReadonlyMap<
 	"num::imp::diy_float": { type: "Fp" },
 	"num::imp::flt2dec": {
 		module: "decoder estimator strategy",
-		type: "DecodableFloat Decoded FullDecoded Sign",
+		trait: "DecodableFloat",
+		type: "Decoded FullDecoded Sign",
 		value:
 			"MAX_SIG_DIGITS decode round_up to_exact_exp_str to_exact_fixed_str to_shortest_exp_str to_shortest_str",
 	},
 	"num::imp::flt2dec::FullDecoded": { both: "Finite Infinite Nan Zero" },
 	"num::imp::flt2dec::Sign": { both: "Minus MinusPlus" },
 	"num::imp::flt2dec::decoder": {
-		type: "DecodableFloat Decoded FullDecoded",
+		trait: "DecodableFloat",
+		type: "Decoded FullDecoded",
 		value: "decode",
 	},
 	"num::imp::flt2dec::decoder::FullDecoded": {
@@ -845,7 +877,7 @@ export const STD_ITEMS: ReadonlyMap<
 	"num::imp::fmt::Part": { both: "Copy Num Zero" },
 	"num::niche_types": {
 		alias: "NotAllOnes",
-		type: "NotAllOnesHelper",
+		trait: "NotAllOnesHelper",
 		untold: "*",
 	},
 	offload: { macro: "offload_kernel", module: "offload" },
@@ -853,7 +885,9 @@ export const STD_ITEMS: ReadonlyMap<
 	ops: {
 		alias: "Code",
 		both: "RangeFull Yeet",
-		type: "Add AddAssign AsyncFn AsyncFnMut AsyncFnOnce BitAnd BitAndAssign BitOr BitOrAssign BitXor BitXorAssign Bound CoerceUnsized ControlFlow Coroutine CoroutineState Deref DerefMut DerefPure DispatchFromDyn Div DivAssign Drop Fn FnMut FnOnce FnPtr FromResidual Index IndexMut IntoBounds LegacyReceiver Mul MulAssign Neg Not OneSidedRange OneSidedRangeBound Range RangeBounds RangeFrom RangeInclusive RangeTo RangeToInclusive Receiver Rem RemAssign Residual Shl ShlAssign Shr ShrAssign Sub SubAssign Try",
+		trait:
+			"Add AddAssign AsyncFn AsyncFnMut AsyncFnOnce BitAnd BitAndAssign BitOr BitOrAssign BitXor BitXorAssign CoerceUnsized Coroutine Deref DerefMut DerefPure DispatchFromDyn Div DivAssign Drop Fn FnMut FnOnce FnPtr FromResidual Index IndexMut IntoBounds LegacyReceiver Mul MulAssign Neg Not OneSidedRange RangeBounds Receiver Rem RemAssign Residual Shl ShlAssign Shr ShrAssign Sub SubAssign Try",
+		type: "Bound ControlFlow CoroutineState OneSidedRangeBound Range RangeFrom RangeInclusive RangeTo RangeToInclusive",
 	},
 	"ops::Bound": { both: "Excluded Included Unbounded" },
 	"ops::ControlFlow": { both: "Break Continue" },
@@ -866,24 +900,24 @@ export const STD_ITEMS: ReadonlyMap<
 			"aix android cygwin darwin dragonfly emscripten espidf fd fortanix_sgx freebsd fuchsia haiku hermit horizon hurd illumos ios l4re linux macos motor netbsd nto nuttx openbsd raw redox rtems solaris solid trusty uefi unix vita vxworks wasi wasip2 windows xous",
 	},
 	"os::aix": { module: "fs raw" },
-	"os::aix::fs": { type: "MetadataExt" },
+	"os::aix::fs": { trait: "MetadataExt" },
 	"os::aix::raw": {
 		untold:
 			"blkcnt_t blksize_t dev_t ino_t mode_t nlink_t off_t pthread_t stat time_t",
 	},
 	"os::android": { module: "fs net raw" },
-	"os::android::fs": { type: "MetadataExt" },
-	"os::android::net": { type: "SocketAddrExt TcpStreamExt UnixSocketExt" },
+	"os::android::fs": { trait: "MetadataExt" },
+	"os::android::net": { trait: "SocketAddrExt TcpStreamExt UnixSocketExt" },
 	"os::android::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t ino_t mode_t nlink_t off_t pthread_t time_t",
 		type: "stat",
 	},
 	"os::cygwin": { module: "fs net" },
-	"os::cygwin::fs": { type: "MetadataExt" },
-	"os::cygwin::net": { type: "SocketAddrExt TcpStreamExt UnixSocketExt" },
+	"os::cygwin::fs": { trait: "MetadataExt" },
+	"os::cygwin::net": { trait: "SocketAddrExt TcpStreamExt UnixSocketExt" },
 	"os::darwin": { module: "fs objc" },
-	"os::darwin::fs": { type: "FileTimesExt MetadataExt" },
+	"os::darwin::fs": { trait: "FileTimesExt MetadataExt" },
 	"os::darwin::objc": {
 		alias: "Class SEL",
 		macro: "class selector",
@@ -892,21 +926,21 @@ export const STD_ITEMS: ReadonlyMap<
 	"os::darwin::objc::objc_class": { both: "__variant1 __variant2" },
 	"os::darwin::objc::objc_selector": { both: "__variant1 __variant2" },
 	"os::dragonfly": { module: "fs raw" },
-	"os::dragonfly::fs": { type: "MetadataExt" },
+	"os::dragonfly::fs": { trait: "MetadataExt" },
 	"os::dragonfly::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t fflags_t ino_t mode_t nlink_t off_t pthread_t time_t",
 		type: "stat",
 	},
 	"os::emscripten": { module: "fs raw" },
-	"os::emscripten::fs": { type: "MetadataExt" },
+	"os::emscripten::fs": { trait: "MetadataExt" },
 	"os::emscripten::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t ino_t mode_t nlink_t off_t pthread_t time_t",
 		type: "stat",
 	},
 	"os::espidf": { module: "fs raw" },
-	"os::espidf::fs": { type: "MetadataExt" },
+	"os::espidf::fs": { trait: "MetadataExt" },
 	"os::espidf::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t ino_t mode_t nlink_t off_t pthread_t time_t",
@@ -914,7 +948,8 @@ export const STD_ITEMS: ReadonlyMap<
 	},
 	"os::fd": {
 		alias: "RawFd",
-		type: "AsFd AsRawFd BorrowedFd FromRawFd IntoRawFd OwnedFd",
+		trait: "AsFd AsRawFd FromRawFd IntoRawFd",
+		type: "BorrowedFd OwnedFd",
 		value: "STDERR STDIN STDOUT",
 	},
 	"os::fortanix_sgx": { module: "arch ffi io mem thread usercalls" },
@@ -922,9 +957,10 @@ export const STD_ITEMS: ReadonlyMap<
 		both: "Align128 Align16 Align512",
 		value: "egetkey ereport",
 	},
-	"os::fortanix_sgx::ffi": { type: "OsStrExt OsStringExt" },
+	"os::fortanix_sgx::ffi": { trait: "OsStrExt OsStringExt" },
 	"os::fortanix_sgx::io": {
-		type: "AsRawFd FromRawFd TcpListenerMetadata TcpStreamMetadata TryIntoRawFd",
+		trait: "AsRawFd FromRawFd TryIntoRawFd",
+		type: "TcpListenerMetadata TcpStreamMetadata",
 		untold: "RawFd",
 	},
 	"os::fortanix_sgx::mem": {
@@ -933,112 +969,114 @@ export const STD_ITEMS: ReadonlyMap<
 	"os::fortanix_sgx::thread": { value: "current" },
 	"os::fortanix_sgx::usercalls": {
 		module: "alloc raw",
-		type: "FromSgxResult",
+		trait: "FromSgxResult",
 		untold: "free",
 		value:
 			"accept_stream bind_stream close connect_stream exit flush insecure_time launch_thread read read_alloc read_buf send wait wait_timeout write",
 	},
 	"os::fortanix_sgx::usercalls::alloc": {
-		type: "Iter IterMut User UserRef UserSafe UserSafeCopyDestination UserSafeSized",
+		trait: "UserSafe UserSafeCopyDestination UserSafeSized",
+		type: "Iter IterMut User UserRef",
 		untold: "*",
 	},
 	"os::fortanix_sgx::usercalls::raw": {
 		alias: "Register",
-		type: "RegisterArgument ReturnValue",
+		trait: "RegisterArgument ReturnValue",
 		untold:
 			"ByteBuffer Cancel EV_RETURNQ_NOT_EMPTY EV_UNPARK EV_USERCALLQ_NOT_FULL Error FD_STDERR FD_STDIN FD_STDOUT Fd FifoDescriptor RESULT_SUCCESS Result Return Tcs USERCALL_USER_DEFINED Usercall UsercallNrs WAIT_INDEFINITE WAIT_NO accept_stream alloc async_queues bind_stream close connect_stream exit flush free insecure_time launch_thread read read_alloc send wait write",
 		value: "do_usercall",
 	},
 	"os::freebsd": { module: "fs net raw" },
-	"os::freebsd::fs": { type: "MetadataExt" },
-	"os::freebsd::net": { type: "UnixSocketExt" },
+	"os::freebsd::fs": { trait: "MetadataExt" },
+	"os::freebsd::net": { trait: "UnixSocketExt" },
 	"os::freebsd::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t fflags_t ino_t mode_t nlink_t off_t pthread_t time_t",
 		type: "stat",
 	},
 	"os::fuchsia": { module: "fs raw" },
-	"os::fuchsia::fs": { type: "MetadataExt" },
+	"os::fuchsia::fs": { trait: "MetadataExt" },
 	"os::fuchsia::raw": {
 		alias: "dev_t mode_t pthread_t",
 		untold: "blkcnt_t blksize_t ino_t nlink_t off_t stat time_t",
 	},
 	"os::haiku": { module: "fs raw" },
-	"os::haiku::fs": { type: "MetadataExt" },
+	"os::haiku::fs": { trait: "MetadataExt" },
 	"os::haiku::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t ino_t mode_t nlink_t off_t pthread_t time_t",
 		type: "stat",
 	},
 	"os::hermit": { module: "ffi io prelude", untold: "hermit_abi" },
-	"os::hermit::ffi": { type: "OsStrExt OsStringExt" },
+	"os::hermit::ffi": { trait: "OsStrExt OsStringExt" },
 	"os::hermit::io": {
 		alias: "RawFd",
-		type: "AsFd AsRawFd BorrowedFd FromRawFd IntoRawFd OwnedFd",
+		trait: "AsFd AsRawFd FromRawFd IntoRawFd",
+		type: "BorrowedFd OwnedFd",
 		value: "STDERR STDIN STDOUT",
 	},
-	"os::hermit::prelude": { type: "OsStrExt OsStringExt" },
+	"os::hermit::prelude": { trait: "OsStrExt OsStringExt" },
 	"os::horizon": { module: "fs" },
-	"os::horizon::fs": { type: "MetadataExt" },
+	"os::horizon::fs": { trait: "MetadataExt" },
 	"os::hurd": { module: "fs raw" },
-	"os::hurd::fs": { type: "MetadataExt" },
+	"os::hurd::fs": { trait: "MetadataExt" },
 	"os::hurd::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t ino_t mode_t nlink_t off_t pthread_t time_t",
 	},
 	"os::illumos": { module: "fs net raw" },
-	"os::illumos::fs": { type: "MetadataExt" },
-	"os::illumos::net": { type: "UnixSocketExt" },
+	"os::illumos::fs": { trait: "MetadataExt" },
+	"os::illumos::net": { trait: "UnixSocketExt" },
 	"os::illumos::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t fflags_t ino_t mode_t nlink_t off_t pthread_t time_t",
 		type: "stat",
 	},
 	"os::ios": { module: "fs raw" },
-	"os::ios::fs": { type: "FileTimesExt MetadataExt" },
+	"os::ios::fs": { trait: "FileTimesExt MetadataExt" },
 	"os::ios::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t ino_t mode_t nlink_t off_t pthread_t time_t",
 		type: "stat",
 	},
 	"os::l4re": { module: "fs raw" },
-	"os::l4re::fs": { type: "MetadataExt" },
+	"os::l4re::fs": { trait: "MetadataExt" },
 	"os::l4re::raw": {
 		alias: "dev_t mode_t pthread_t",
 		untold: "blkcnt_t blksize_t ino_t nlink_t off_t stat time_t",
 	},
 	"os::linux": { module: "fs net process raw" },
-	"os::linux::fs": { type: "MetadataExt" },
-	"os::linux::net": { type: "SocketAddrExt TcpStreamExt UnixSocketExt" },
-	"os::linux::process": { type: "ChildExt CommandExt PidFd" },
+	"os::linux::fs": { trait: "MetadataExt" },
+	"os::linux::net": { trait: "SocketAddrExt TcpStreamExt UnixSocketExt" },
+	"os::linux::process": { trait: "ChildExt CommandExt", type: "PidFd" },
 	"os::linux::raw": {
 		alias: "dev_t mode_t pthread_t",
 		untold: "blkcnt_t blksize_t ino_t nlink_t off_t stat time_t",
 	},
 	"os::macos": { module: "fs raw" },
-	"os::macos::fs": { type: "FileTimesExt MetadataExt" },
+	"os::macos::fs": { trait: "FileTimesExt MetadataExt" },
 	"os::macos::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t ino_t mode_t nlink_t off_t pthread_t time_t",
 		type: "stat",
 	},
 	"os::motor": { module: "ffi process", value: "rt_version" },
-	"os::motor::ffi": { type: "OsStrExt OsStringExt" },
-	"os::motor::process": { type: "ChildExt" },
+	"os::motor::ffi": { trait: "OsStrExt OsStringExt" },
+	"os::motor::process": { trait: "ChildExt" },
 	"os::netbsd": { module: "fs net raw" },
-	"os::netbsd::fs": { type: "MetadataExt" },
-	"os::netbsd::net": { type: "UnixSocketExt" },
+	"os::netbsd::fs": { trait: "MetadataExt" },
+	"os::netbsd::net": { trait: "UnixSocketExt" },
 	"os::netbsd::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t fflags_t ino_t mode_t nlink_t off_t pthread_t time_t",
 		type: "stat",
 	},
 	"os::nto": { module: "fs" },
-	"os::nto::fs": { type: "MetadataExt" },
+	"os::nto::fs": { trait: "MetadataExt" },
 	"os::nuttx": { module: "fs" },
-	"os::nuttx::fs": { type: "MetadataExt" },
+	"os::nuttx::fs": { trait: "MetadataExt" },
 	"os::openbsd": { module: "fs raw" },
-	"os::openbsd::fs": { type: "MetadataExt" },
+	"os::openbsd::fs": { trait: "MetadataExt" },
 	"os::openbsd::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t fflags_t ino_t mode_t nlink_t off_t pthread_t time_t",
@@ -1050,36 +1088,39 @@ export const STD_ITEMS: ReadonlyMap<
 		type: "c_void",
 	},
 	"os::redox": { module: "fs raw" },
-	"os::redox::fs": { type: "MetadataExt" },
+	"os::redox::fs": { trait: "MetadataExt" },
 	"os::redox::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t gid_t ino_t mode_t nlink_t off_t pthread_t time_t uid_t",
 		type: "stat",
 	},
 	"os::rtems": { module: "fs" },
-	"os::rtems::fs": { type: "MetadataExt" },
+	"os::rtems::fs": { trait: "MetadataExt" },
 	"os::solaris": { module: "fs net raw" },
-	"os::solaris::fs": { type: "MetadataExt" },
-	"os::solaris::net": { type: "UnixSocketExt" },
+	"os::solaris::fs": { trait: "MetadataExt" },
+	"os::solaris::net": { trait: "UnixSocketExt" },
 	"os::solaris::raw": {
 		alias:
 			"blkcnt_t blksize_t dev_t fflags_t ino_t mode_t nlink_t off_t pthread_t time_t",
 		type: "stat",
 	},
 	"os::solid": { module: "ffi io prelude" },
-	"os::solid::ffi": { type: "OsStrExt OsStringExt" },
+	"os::solid::ffi": { trait: "OsStrExt OsStringExt" },
 	"os::solid::io": {
 		alias: "RawFd",
-		type: "AsFd AsRawFd BorrowedFd FromRawFd IntoRawFd OwnedFd",
+		trait: "AsFd AsRawFd FromRawFd IntoRawFd",
+		type: "BorrowedFd OwnedFd",
 	},
 	"os::solid::prelude": {
 		alias: "RawFd",
-		type: "AsFd AsRawFd BorrowedFd FromRawFd IntoRawFd OsStrExt OsStringExt OwnedFd",
+		trait: "AsFd AsRawFd FromRawFd IntoRawFd OsStrExt OsStringExt",
+		type: "BorrowedFd OwnedFd",
 	},
 	"os::trusty": { module: "io" },
 	"os::trusty::io": {
 		alias: "RawFd",
-		type: "AsFd AsRawFd BorrowedFd FromRawFd IntoRawFd OwnedFd",
+		trait: "AsFd AsRawFd FromRawFd IntoRawFd",
+		type: "BorrowedFd OwnedFd",
 		value: "STDERR STDIN STDOUT",
 	},
 	"os::uefi": { module: "env ffi" },
@@ -1090,16 +1131,18 @@ export const STD_ITEMS: ReadonlyMap<
 	"os::uefi::env::globals": {
 		value: "BOOT_SERVICES_FLAG IMAGE_HANDLE SYSTEM_TABLE",
 	},
-	"os::uefi::ffi": { type: "EncodeWide OsStrExt OsStringExt" },
+	"os::uefi::ffi": { trait: "OsStrExt OsStringExt", type: "EncodeWide" },
 	"os::unix": { module: "ffi fs io net prelude process raw thread" },
-	"os::unix::ffi": { type: "OsStrExt OsStringExt" },
+	"os::unix::ffi": { trait: "OsStrExt OsStringExt" },
 	"os::unix::fs": {
-		type: "DirBuilderExt DirEntryExt DirEntryExt2 FileExt FileTypeExt MetadataExt OpenOptionsExt PermissionsExt",
+		trait:
+			"DirBuilderExt DirEntryExt DirEntryExt2 FileExt FileTypeExt MetadataExt OpenOptionsExt PermissionsExt",
 		value: "chown chroot fchown lchown mkfifo symlink",
 	},
 	"os::unix::io": {
 		alias: "RawFd",
-		type: "AsFd AsRawFd BorrowedFd FromRawFd IntoRawFd OwnedFd StdioExt",
+		trait: "AsFd AsRawFd FromRawFd IntoRawFd StdioExt",
+		type: "BorrowedFd OwnedFd",
 		value: "STDERR STDIN STDOUT",
 	},
 	"os::unix::net": {
@@ -1109,10 +1152,12 @@ export const STD_ITEMS: ReadonlyMap<
 	"os::unix::net::AncillaryError": { type: "Unknown" },
 	"os::unix::prelude": {
 		alias: "RawFd",
-		type: "AsFd AsRawFd BorrowedFd ChildExt CommandExt DirEntryExt ExitStatusExt FileExt FileTypeExt FromRawFd IntoRawFd JoinHandleExt MetadataExt OpenOptionsExt OsStrExt OsStringExt OwnedFd PermissionsExt",
+		trait:
+			"AsFd AsRawFd ChildExt CommandExt DirEntryExt ExitStatusExt FileExt FileTypeExt FromRawFd IntoRawFd JoinHandleExt MetadataExt OpenOptionsExt OsStrExt OsStringExt PermissionsExt",
+		type: "BorrowedFd OwnedFd",
 	},
 	"os::unix::process": {
-		type: "ChildExt CommandExt ExitStatusExt",
+		trait: "ChildExt CommandExt ExitStatusExt",
 		value: "parent_id",
 	},
 	"os::unix::raw": {
@@ -1120,41 +1165,47 @@ export const STD_ITEMS: ReadonlyMap<
 		untold:
 			"blkcnt_t blksize_t dev_t ino_t mode_t nlink_t off_t pthread_t time_t",
 	},
-	"os::unix::thread": { alias: "RawPthread", type: "JoinHandleExt" },
+	"os::unix::thread": { alias: "RawPthread", trait: "JoinHandleExt" },
 	"os::vita": { module: "fs" },
-	"os::vita::fs": { type: "MetadataExt" },
+	"os::vita::fs": { trait: "MetadataExt" },
 	"os::vxworks": { module: "fs raw" },
-	"os::vxworks::fs": { type: "MetadataExt" },
+	"os::vxworks::fs": { trait: "MetadataExt" },
 	"os::vxworks::raw": {
 		alias: "pthread_t",
 		untold: "blkcnt_t blksize_t dev_t ino_t mode_t nlink_t off_t time_t",
 	},
 	"os::wasi": { module: "ffi fs io net prelude" },
-	"os::wasi::ffi": { type: "OsStrExt OsStringExt" },
+	"os::wasi::ffi": { trait: "OsStrExt OsStringExt" },
 	"os::wasi::fs": {
-		type: "DirEntryExt FileExt FileTypeExt MetadataExt OpenOptionsExt",
+		trait: "DirEntryExt FileExt FileTypeExt MetadataExt OpenOptionsExt",
 		value: "link rename symlink symlink_path",
 	},
 	"os::wasi::io": {
 		alias: "RawFd",
-		type: "AsFd AsRawFd BorrowedFd FromRawFd IntoRawFd OwnedFd",
+		trait: "AsFd AsRawFd FromRawFd IntoRawFd",
+		type: "BorrowedFd OwnedFd",
 		value: "STDERR STDIN STDOUT",
 	},
-	"os::wasi::net": { type: "TcpListenerExt" },
+	"os::wasi::net": { trait: "TcpListenerExt" },
 	"os::wasi::prelude": {
 		alias: "RawFd",
-		type: "AsFd AsRawFd BorrowedFd DirEntryExt FileExt FileTypeExt FromRawFd IntoRawFd MetadataExt OpenOptionsExt OsStrExt OsStringExt OwnedFd",
+		trait:
+			"AsFd AsRawFd DirEntryExt FileExt FileTypeExt FromRawFd IntoRawFd MetadataExt OpenOptionsExt OsStrExt OsStringExt",
+		type: "BorrowedFd OwnedFd",
 	},
 	"os::wasip2": {},
 	"os::windows": { module: "ffi fs io net prelude process raw thread" },
-	"os::windows::ffi": { type: "EncodeWide OsStrExt OsStringExt" },
+	"os::windows::ffi": { trait: "OsStrExt OsStringExt", type: "EncodeWide" },
 	"os::windows::fs": {
-		type: "FileExt FileTimesExt FileTypeExt MetadataExt OpenOptionsExt OpenOptionsExt2 PermissionsExt",
+		trait:
+			"FileExt FileTimesExt FileTypeExt MetadataExt OpenOptionsExt OpenOptionsExt2 PermissionsExt",
 		value: "junction_point symlink_dir symlink_file",
 	},
 	"os::windows::io": {
 		alias: "RawHandle RawSocket",
-		type: "AsHandle AsRawHandle AsRawSocket AsSocket BorrowedHandle BorrowedSocket FromRawHandle FromRawSocket HandleOrInvalid HandleOrNull IntoRawHandle IntoRawSocket InvalidHandleError NullHandleError OwnedHandle OwnedSocket StdioExt",
+		trait:
+			"AsHandle AsRawHandle AsRawSocket AsSocket FromRawHandle FromRawSocket IntoRawHandle IntoRawSocket StdioExt",
+		type: "BorrowedHandle BorrowedSocket HandleOrInvalid HandleOrNull InvalidHandleError NullHandleError OwnedHandle OwnedSocket",
 	},
 	"os::windows::net": {
 		type: "Incoming SocketAddr UnixListener UnixStream",
@@ -1162,16 +1213,20 @@ export const STD_ITEMS: ReadonlyMap<
 	},
 	"os::windows::prelude": {
 		alias: "RawHandle RawSocket",
-		type: "AsHandle AsRawHandle AsRawSocket AsSocket BorrowedHandle BorrowedSocket FileExt FromRawHandle FromRawSocket HandleOrInvalid IntoRawHandle IntoRawSocket MetadataExt OpenOptionsExt OsStrExt OsStringExt OwnedHandle OwnedSocket",
+		trait:
+			"AsHandle AsRawHandle AsRawSocket AsSocket FileExt FromRawHandle FromRawSocket IntoRawHandle IntoRawSocket MetadataExt OpenOptionsExt OsStrExt OsStringExt",
+		type: "BorrowedHandle BorrowedSocket HandleOrInvalid OwnedHandle OwnedSocket",
 	},
 	"os::windows::process": {
-		type: "ChildExt CommandExt ExitCodeExt ExitStatusExt ProcThreadAttributeList ProcThreadAttributeListBuilder",
+		trait: "ChildExt CommandExt ExitCodeExt ExitStatusExt",
+		type: "ProcThreadAttributeList ProcThreadAttributeListBuilder",
 	},
 	"os::windows::raw": { alias: "HANDLE SOCKET" },
 	"os::windows::thread": {},
 	"os::xous": { module: "ffi prelude services" },
 	"os::xous::ffi": {
-		type: "Connection Error OsStrExt OsStringExt ServerAddress ServerAddressError Syscall SyscallResult",
+		trait: "OsStrExt OsStringExt",
+		type: "Connection Error ServerAddress ServerAddressError Syscall SyscallResult",
 	},
 	"os::xous::ffi::Error": {
 		both: "AccessDenied BadAddress BadAlignment DebugInProgress DoubleFree InternalError InterruptInUse InterruptNotFound InvalidLimit InvalidPid InvalidString InvalidSyscall InvalidThread MemoryInUse NoError OutOfMemory ProcessNotChild ProcessNotFound ProcessTerminated ServerExists ServerNotFound ServerQueueFull ShareViolation ThreadNotAvailable Timeout UnhandledSyscall UnknownError UseBeforeInit",
@@ -1183,20 +1238,22 @@ export const STD_ITEMS: ReadonlyMap<
 	"os::xous::ffi::SyscallResult": {
 		both: "ConnectionId Error MemoryRange MemoryReturned Message Ok Scalar1 Scalar2 Scalar5 ThreadId",
 	},
-	"os::xous::prelude": { type: "OsStrExt OsStringExt" },
+	"os::xous::prelude": { trait: "OsStrExt OsStringExt" },
 	"os::xous::services": { value: "connect try_connect" },
 	panic: {
 		both: "AssertUnwindSafe",
 		macro:
 			"const_assert const_panic panic_2015 panic_2021 unreachable_2015 unreachable_2021",
-		type: "BacktraceStyle Location PanicHookInfo PanicInfo PanicMessage RefUnwindSafe UnwindSafe",
+		trait: "RefUnwindSafe UnwindSafe",
+		type: "BacktraceStyle Location PanicHookInfo PanicInfo PanicMessage",
 		value:
 			"abort_on_unwind always_abort catch_unwind get_backtrace_style panic_any resume_unwind set_backtrace_style set_hook take_hook update_hook",
 	},
 	"panic::BacktraceStyle": { both: "Full Off Short" },
 	panicking: {
 		module: "panic_const",
-		type: "AssertKind PanicPayload",
+		trait: "PanicPayload",
+		type: "AssertKind",
 		value:
 			"assert_failed assert_matches_failed const_panic_fmt panic panic_display panic_fmt panic_nounwind panic_nounwind_fmt panic_nounwind_nobacktrace panic_str_2015 unreachable_display",
 	},
@@ -1205,7 +1262,7 @@ export const STD_ITEMS: ReadonlyMap<
 		value:
 			"panic_const_add_overflow panic_const_async_fn_resumed panic_const_async_fn_resumed_drop panic_const_async_fn_resumed_panic panic_const_async_gen_fn_resumed panic_const_async_gen_fn_resumed_drop panic_const_async_gen_fn_resumed_panic panic_const_coroutine_resumed panic_const_coroutine_resumed_drop panic_const_coroutine_resumed_panic panic_const_div_by_zero panic_const_div_overflow panic_const_gen_fn_none panic_const_gen_fn_none_drop panic_const_gen_fn_none_panic panic_const_mul_overflow panic_const_neg_overflow panic_const_rem_by_zero panic_const_rem_overflow panic_const_shl_overflow panic_const_shr_overflow panic_const_sub_overflow",
 	},
-	pat: { macro: "pattern_type", type: "RangePattern" },
+	pat: { macro: "pattern_type", trait: "RangePattern" },
 	path: {
 		type: "Ancestors Component Components Display Iter NormalizeError Path PathBuf Prefix PrefixComponent StripPrefixError",
 		value:
@@ -1217,7 +1274,8 @@ export const STD_ITEMS: ReadonlyMap<
 	},
 	pin: {
 		macro: "pin",
-		type: "Pin PinMacroHelper PinSafePointer UnsafePinned",
+		trait: "PinSafePointer",
+		type: "Pin PinMacroHelper UnsafePinned",
 		value: "pin_new_unchecked_in_helper",
 	},
 	prelude: { module: "rust_2015 rust_2018 rust_2021 rust_2024 rust_future v1" },
@@ -1225,7 +1283,9 @@ export const STD_ITEMS: ReadonlyMap<
 		both: "Err None Ok Some",
 		macro:
 			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
-		type: "AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Box Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From Into IntoIterator Iterator Option Ord PartialEq PartialOrd Result Send Sized String Sync ToOwned ToString Unpin Vec",
+		trait:
+			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From Into IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString Unpin",
+		type: "Box Option Result String Vec",
 		untold: "is_x86_feature_detected",
 		value: "align_of align_of_val drop size_of size_of_val",
 	},
@@ -1235,7 +1295,9 @@ export const STD_ITEMS: ReadonlyMap<
 		both: "Err None Ok Some",
 		macro:
 			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
-		type: "AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Box Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From Into IntoIterator Iterator Option Ord PartialEq PartialOrd Result Send Sized String Sync ToOwned ToString Unpin Vec",
+		trait:
+			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From Into IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString Unpin",
+		type: "Box Option Result String Vec",
 		untold: "is_x86_feature_detected",
 		value: "align_of align_of_val drop size_of size_of_val",
 	},
@@ -1245,7 +1307,9 @@ export const STD_ITEMS: ReadonlyMap<
 		both: "Err None Ok Some",
 		macro:
 			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
-		type: "AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Box Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From FromIterator Into IntoIterator Iterator Option Ord PartialEq PartialOrd Result Send Sized String Sync ToOwned ToString TryFrom TryInto Unpin Vec",
+		trait:
+			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From FromIterator Into IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString TryFrom TryInto Unpin",
+		type: "Box Option Result String Vec",
 		untold: "is_x86_feature_detected",
 		value: "align_of align_of_val drop size_of size_of_val",
 	},
@@ -1255,7 +1319,9 @@ export const STD_ITEMS: ReadonlyMap<
 		both: "Err None Ok Some",
 		macro:
 			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
-		type: "AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Box Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From FromIterator Future Into IntoFuture IntoIterator Iterator Option Ord PartialEq PartialOrd Result Send Sized String Sync ToOwned ToString TryFrom TryInto Unpin Vec",
+		trait:
+			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From FromIterator Future Into IntoFuture IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString TryFrom TryInto Unpin",
+		type: "Box Option Result String Vec",
 		untold: "is_x86_feature_detected",
 		value: "align_of align_of_val drop size_of size_of_val",
 	},
@@ -1265,7 +1331,9 @@ export const STD_ITEMS: ReadonlyMap<
 		both: "Err None Ok Some",
 		macro:
 			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
-		type: "AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Box Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From FromIterator Future Into IntoFuture IntoIterator Iterator Option Ord PartialEq PartialOrd Result Send Sized String Sync ToOwned ToString TryFrom TryInto Unpin Vec",
+		trait:
+			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From FromIterator Future Into IntoFuture IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString TryFrom TryInto Unpin",
+		type: "Box Option Result String Vec",
 		untold: "is_x86_feature_detected",
 		value: "align_of align_of_val drop size_of size_of_val",
 	},
@@ -1275,7 +1343,9 @@ export const STD_ITEMS: ReadonlyMap<
 		both: "Err None Ok Some",
 		macro:
 			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
-		type: "AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Box Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From Into IntoIterator Iterator Option Ord PartialEq PartialOrd Result Send Sized String Sync ToOwned ToString Unpin Vec",
+		trait:
+			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From Into IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString Unpin",
+		type: "Box Option Result String Vec",
 		untold: "is_x86_feature_detected",
 		value: "align_of align_of_val drop size_of size_of_val",
 	},
@@ -1286,17 +1356,19 @@ export const STD_ITEMS: ReadonlyMap<
 			"bool char f32 f64 i128 i16 i32 i64 i8 isize str u128 u16 u32 u64 u8 usize",
 	},
 	process: {
-		type: "Child ChildStderr ChildStdin ChildStdout Command CommandArgs CommandEnvs CommandResolvedEnvs ExitCode ExitStatus ExitStatusError Output Stdio Termination",
+		trait: "Termination",
+		type: "Child ChildStderr ChildStdin ChildStdout Command CommandArgs CommandEnvs CommandResolvedEnvs ExitCode ExitStatus ExitStatusError Output Stdio",
 		value: "abort abort_immediate exit id",
 	},
 	profiling: { value: "compiler_copy compiler_move" },
 	ptr: {
 		macro: "addr_of addr_of_mut",
-		type: "Alignment DynMetadata NonNull Pointee Thin Unique",
+		trait: "Pointee Thin",
+		type: "Alignment DynMetadata NonNull Unique",
 		value:
 			"addr_eq copy copy_nonoverlapping dangling dangling_mut drop_in_place eq fn_addr_eq from_mut from_raw_parts from_raw_parts_mut from_ref hash metadata null null_mut read read_unaligned read_volatile replace slice_from_raw_parts slice_from_raw_parts_mut swap swap_nonoverlapping with_exposed_provenance with_exposed_provenance_mut without_provenance without_provenance_mut write write_bytes write_unaligned write_volatile",
 	},
-	random: { both: "SystemRng", type: "Distribution Rng", value: "random" },
+	random: { both: "SystemRng", trait: "Distribution Rng", value: "random" },
 	range: {
 		both: "RangeFull",
 		module: "legacy",
@@ -1317,28 +1389,32 @@ export const STD_ITEMS: ReadonlyMap<
 	simd: { untold: "*" },
 	slice: {
 		module: "memchr sort",
-		type: "ArrayWindows ChunkBy ChunkByMut Chunks ChunksExact ChunksExactMut ChunksMut Concat EscapeAscii GetDisjointMutError GetDisjointMutIndex Iter IterMut Join RChunks RChunksExact RChunksExactMut RChunksMut RSplit RSplitMut RSplitN RSplitNMut SliceIndex SlicePattern Split SplitAsciiWhitespace SplitInclusive SplitInclusiveMut SplitMut SplitN SplitNMut Windows",
+		trait: "Concat GetDisjointMutIndex Join SliceIndex SlicePattern",
+		type: "ArrayWindows ChunkBy ChunkByMut Chunks ChunksExact ChunksExactMut ChunksMut EscapeAscii GetDisjointMutError Iter IterMut RChunks RChunksExact RChunksExactMut RChunksMut RSplit RSplitMut RSplitN RSplitNMut Split SplitAsciiWhitespace SplitInclusive SplitInclusiveMut SplitMut SplitN SplitNMut Windows",
 		value:
 			"from_mut from_mut_ptr_range from_ptr_range from_raw_parts from_raw_parts_mut from_ref is_ascii_simple range try_range",
 	},
 	"slice::GetDisjointMutError": { both: "IndexOutOfBounds OverlappingIndices" },
 	"slice::memchr": { value: "memchr memrchr" },
 	"slice::sort": { module: "stable unstable" },
-	"slice::sort::stable": { type: "BufGuard", value: "sort" },
+	"slice::sort::stable": { trait: "BufGuard", value: "sort" },
 	"slice::sort::unstable": { value: "partial_sort sort" },
 	str: {
 		module: "pattern",
-		type: "Bytes CharIndices Chars EncodeUtf16 EscapeDebug EscapeDefault EscapeUnicode FromStr Lines LinesAny MatchIndices Matches ParseBoolError RMatchIndices RMatches RSplit RSplitN RSplitTerminator Split SplitAsciiWhitespace SplitInclusive SplitN SplitTerminator SplitWhitespace Utf8Chunk Utf8Chunks Utf8Error",
+		trait: "FromStr",
+		type: "Bytes CharIndices Chars EncodeUtf16 EscapeDebug EscapeDefault EscapeUnicode Lines LinesAny MatchIndices Matches ParseBoolError RMatchIndices RMatches RSplit RSplitN RSplitTerminator Split SplitAsciiWhitespace SplitInclusive SplitN SplitTerminator SplitWhitespace Utf8Chunk Utf8Chunks Utf8Error",
 		value:
 			"convert_while_ascii from_boxed_utf8_unchecked from_raw_parts from_raw_parts_mut from_utf8 from_utf8_mut from_utf8_unchecked from_utf8_unchecked_mut next_code_point utf8_char_width",
 	},
 	"str::pattern": {
-		type: "CharArrayRefSearcher CharArraySearcher CharPredicateSearcher CharSearcher CharSliceSearcher DoubleEndedSearcher Pattern ReverseSearcher SearchStep Searcher StrSearcher Utf8Pattern",
+		trait: "DoubleEndedSearcher Pattern ReverseSearcher Searcher",
+		type: "CharArrayRefSearcher CharArraySearcher CharPredicateSearcher CharSearcher CharSliceSearcher SearchStep StrSearcher Utf8Pattern",
 	},
 	"str::pattern::SearchStep": { both: "Done Match Reject" },
 	"str::pattern::Utf8Pattern": { both: "CharPattern StringPattern" },
 	string: {
-		type: "Drain FromUtf16Error FromUtf8Error IntoChars ParseError String ToString",
+		trait: "ToString",
+		type: "Drain FromUtf16Error FromUtf8Error IntoChars ParseError String",
 	},
 	sync: {
 		alias: "LockResult TryLockResult",
@@ -1348,7 +1424,8 @@ export const STD_ITEMS: ReadonlyMap<
 	},
 	"sync::TryLockError": { both: "Poisoned WouldBlock" },
 	"sync::atomic": {
-		type: "Atomic AtomicBool AtomicI128 AtomicI16 AtomicI32 AtomicI64 AtomicI8 AtomicIsize AtomicPrimitive AtomicPtr AtomicU128 AtomicU16 AtomicU32 AtomicU64 AtomicU8 AtomicUsize Ordering",
+		trait: "AtomicPrimitive",
+		type: "Atomic AtomicBool AtomicI128 AtomicI16 AtomicI32 AtomicI64 AtomicI8 AtomicIsize AtomicPtr AtomicU128 AtomicU16 AtomicU32 AtomicU64 AtomicU8 AtomicUsize Ordering",
 		value:
 			"ATOMIC_BOOL_INIT ATOMIC_ISIZE_INIT ATOMIC_USIZE_INIT atomic_compare_exchange compiler_fence fence spin_loop_hint",
 	},
@@ -1388,7 +1465,8 @@ export const STD_ITEMS: ReadonlyMap<
 	"sync::poison::TryLockError": { both: "Poisoned WouldBlock" },
 	task: {
 		macro: "ready",
-		type: "Context ContextBuilder LocalWake LocalWaker Poll RawWaker RawWakerVTable Wake Waker",
+		trait: "LocalWake Wake",
+		type: "Context ContextBuilder LocalWaker Poll RawWaker RawWakerVTable Waker",
 		value: "local_waker_fn waker_fn",
 	},
 	"task::Poll": { both: "Pending Ready" },
