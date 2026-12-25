@@ -1,3 +1,5 @@
+import { PRIMITIVES } from "./prelude.js";
+
 /** Offsets are JS string indices. `isRaw`: the name had an `r#`, which `withPlainNames` took. */
 export type Token = {
 	start: number;
@@ -29,6 +31,10 @@ const MORE_WORDS = new Set(
 		" ",
 	),
 );
+
+/** Whether the grammar, or a macro, may read a word as something else than a name where it has no `r#`. */
+const isSpecial = (word: string): boolean =>
+	KEYWORDS.has(word) || MORE_WORDS.has(word) || PRIMITIVES.has(word);
 
 // What stands for the `r#` of a name: spaces that real code does not have.
 const RAW_MARK = "\v\v";
@@ -258,8 +264,7 @@ export function withPlainNames(source: string): string {
 	for (const token of lexRust(source)) {
 		const { start, text } = token;
 		const name = plain(text);
-		if (name === text || !isIdentifier(token)) continue;
-		if (KEYWORDS.has(name) || MORE_WORDS.has(name)) continue;
+		if (name === text || !isIdentifier(token) || isSpecial(name)) continue;
 		const before = isPrefixed(source, start) ? source[start - 1] : "";
 		parts.push(source.slice(done, start - before.length), RAW_MARK, before);
 		done = start + RAW_MARK.length;

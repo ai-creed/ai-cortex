@@ -8,6 +8,7 @@ import { plain } from "./lexer.js";
 import { type ModuleGraph, modulesAt } from "./module-graph.js";
 import { localBlocks } from "./module-imports.js";
 import { nameIn, nodesOf } from "./nodes.js";
+import { PRIMITIVES } from "./prelude.js";
 import { callers } from "./sweep.js";
 import { isGenericAt, resolveAt } from "./token-paths.js";
 
@@ -107,8 +108,13 @@ function typeRows(file: FileDecls, graph: ModuleGraph): Row[] {
 		)
 			continue;
 		const to = typeKey(file, graph, node, parent);
+		// `u8` gives no row, and `r#u8` is the same type where the repo has none of the name.
+		const isPrimitive = (): boolean =>
+			!isScoped &&
+			PRIMITIVES.has(name) &&
+			file.source.startsWith("r#", node.startIndex);
 		// An argument of the name is a const parameter only where no type has it.
-		if (to === undefined && isGeneric("value")) continue;
+		if (to === undefined && (isPrimitive() || isGeneric("value"))) continue;
 		rows.push({ node, kind: kindOf(file, node, parent), to });
 	}
 	return rows;

@@ -1,9 +1,12 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { Language, Parser } from "web-tree-sitter";
 import type { RepoAnalysis } from "../../../../src/lib/lang-adapter.js";
 import type { Range } from "../../../../src/lib/models.js";
 import { isIdentifier, lexRust } from "../../../../src/lib/rust/lexer.js";
+import { PRIMITIVES } from "../../../../src/lib/rust/prelude.js";
 import { analyze, callsOf } from "../../../helpers/rust-analyze.js";
 
 type Files = Record<string, string>;
@@ -129,6 +132,83 @@ pub fn words(s: &str, n: u8) -> usize { step!(go Z.go()); let f: fn(Z) = logs; f
 		expect(
 			refs.filter((r) => r.name === "go").map((r) => textAt(r.range)),
 		).toEqual(["r#go", "r#go"]);
+	});
+});
+
+describe("a raw name that the grammar reads as another thing without its `r#`", async () => {
+	await Parser.init();
+	const rust = await Language.load(
+		createRequire(import.meta.url).resolve(
+			"tree-sitter-rust/tree-sitter-rust.wasm",
+		),
+	);
+	const types = Array.from({ length: rust.nodeTypeCount }, (_, id) =>
+		rust.nodeTypeForId(id),
+	);
+	// `r#self` and the like are no names. The grammar shows the words of its primitive types under one type only.
+	const NONE = /^(?:self|super|crate)$|_(?:repeat|token)\d+$/u;
+	const words = types.filter(
+		(type) => type !== null && /^[a-z]\w*$/u.test(type) && !NONE.test(type),
+	);
+	const NAMES = [...new Set([...words, ...PRIMITIVES])] as string[];
+
+	it("is one of the words that are tried here", () => {
+		const parser = new Parser();
+		parser.setLanguage(rust);
+		const isPrimitive = (word: string): boolean =>
+			parser
+				.parse(`type T = ${word};`)!
+				.rootNode.descendantsOfType("primitive_type").length > 0;
+		const ofGrammar = types.filter((type) => type === "primitive_type");
+		expect([...PRIMITIVES].filter(isPrimitive)).toHaveLength(ofGrammar.length);
+		expect(NAMES).toEqual(expect.arrayContaining(["u8", "union", "async"]));
+	});
+
+	const using = (name: string): string => `fn helper() {}
+mod a { pub fn ${name}() {} fn t() { ${name}(); self::${name}(); let f = ${name}; f(); crate::helper(); } }
+mod b { pub struct ${name} { a: u8 } impl ${name} { fn go(&self) {} fn mk() -> ${name} { ${name} { a: 1 } } } fn t(p: ${name}) { p.go(); let b = ${name} { a: 1 }; b.go(); ${name}::mk().go(); crate::helper(); } }
+mod c { pub trait ${name} { fn go(&self) {} } struct Z; impl ${name} for Z {} fn t(d: &dyn ${name}) { Z.go(); d.go(); ${name}::go(&Z); } }
+mod d { macro_rules! ${name} { ($e:expr) => { stringify!($e) } } fn t() { ${name}!(1); crate::helper(); } }
+mod e { pub mod ${name} { pub fn go() {} } use self::${name}::go as g; fn t() { ${name}::go(); g(); crate::helper(); } }`;
+	const rowsOf = async (name: string): Promise<string[]> => {
+		const { symbols, calls, moduleCalls, refs } = await analyze({
+			"src/lib.rs": using(`r#${name}`),
+		});
+		const place = (range?: Range): string => `${range?.line}:${range?.column}`;
+		const rows = [
+			...symbols.map((s) => `${s.qualifiedName} ${place(s.range)}`),
+			...calls.map((c) => `${c.from} -> ${c.to} ${place(c.site)}`),
+			...moduleCalls.map((c) => `${c.file} -> ${c.to} ${place(c.site)}`),
+			...refs.map((r) => `${r.name} -> ${r.to} ${place(r.range)}`),
+		];
+		return rows.map((row) =>
+			row.replace(new RegExp(`\\b${name}\\b`, "gu"), "NAME"),
+		);
+	};
+
+	it.each(NAMES)("is a name like any other: %s", async (word) => {
+		const rows = await rowsOf(word);
+		expect(rows).toEqual(await rowsOf("q".repeat(word.length)));
+		expect(rows.filter((row) => row.includes("::"))).not.toEqual([]);
+	});
+
+	it.each([
+		[
+			"macro_rules! r#str { ($e:expr) => { stringify!($e) } } fn helper() {} fn run() { r#str!(1); helper(); }",
+			["helper"],
+		],
+		[
+			"struct r#bool { a: u8 } fn helper() {} fn run() { helper(); let b = r#bool { a: 1 }; helper(); }",
+			["helper", "bool", "helper"],
+		],
+		[
+			"trait r#str { fn go(&self) {} } impl r#str for Z {} struct Z; fn run() { Z.go(); }",
+			["str.go"],
+		],
+	])("links what stands beside it: %s", async (source, want) => {
+		const { calls } = await analyze({ "src/lib.rs": source });
+		const found = calls.filter((c) => c.from === "src/lib.rs::run");
+		expect(found.map((c) => c.to)).toEqual(want.map((n) => `src/lib.rs::${n}`));
 	});
 });
 
