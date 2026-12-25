@@ -751,6 +751,113 @@ pub fn run() { info!(def, helper); helper(); }`,
 		},
 	);
 
+	const SAY_LOG =
+		'macro_rules! say { ($($t:tt)*) => { log::info!($($t)*); } } #[derive(Debug)] pub struct Z; impl Z { pub fn go(&self) {} } pub fn run(x: &Z) { say!("{:?}", x); x.go(); }';
+	/** A crate of a workspace with a manifest that has the lines for its dependencies. */
+	const member = (
+		name: string,
+		dependencies: string,
+		source: string,
+	): Record<string, string> => ({
+		[`${name}/Cargo.toml`]: `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n${dependencies}\n`,
+		[`${name}/src/lib.rs`]: source,
+	});
+	const workspace = (
+		...members: Record<string, string>[]
+	): Record<string, string> => {
+		const root = '[workspace]\nmembers = ["app", "lib2", "lib3"]\n';
+		return Object.assign({ "Cargo.toml": root }, ...members);
+	};
+	const LAZY = "lazy_static::lazy_static! { static ref A: u8 = 1; }";
+	const EXPORTED = `#[macro_export] ${SAY_LOG}`;
+	const APP = 'app = { path = "../app" }\n';
+
+	it.each([
+		["has an item macro of another crate", 'lazy_static = "1"', LAZY],
+		["has a glob of another crate", 'dep = "1"', "use dep::*;"],
+		["gives the name to a module", "", "pub mod log { pub fn f() {} }"],
+		["gives the name to a macro", 'dep = "1"', "dep::mk_mod!(log);"],
+		["has the line in a macro", 'dep = "1"', "dep::m! { use dep::log; }"],
+		["may call the crate", `${APP}lazy_static = "1"`, LAZY],
+	])(
+		"knows log in the rules of a macro beside a crate that %s",
+		async (_n, dependencies, source) => {
+			const files = workspace(
+				member("app", 'log = "0.4"', SAY_LOG),
+				member("lib2", dependencies, source),
+			);
+			expect(await callsOf(files, "app/src/lib.rs::run", "go")).toEqual([
+				"app/src/lib.rs::Z.go",
+			]);
+		},
+	);
+
+	it("knows log in the arguments of a macro beside a crate without it", async () => {
+		const source = `${BOUND} macro_rules! w { ($($t:tt)*) => { $($t)* } } pub fn t() { let x = Z; w! { log::info!("{:?}", 1); } x.go(); }`;
+		const files = workspace(
+			member("app", 'log = "0.4"', source),
+			member("lib2", 'lazy_static = "1"', LAZY),
+		);
+		expect(await callsOf(files, "app/src/lib.rs::t", "go")).toEqual([
+			"app/src/lib.rs::Z.go",
+		]);
+	});
+
+	it("knows log in the rules of an exported macro beside a crate that cannot call it", async () => {
+		const files = workspace(
+			member("app", 'log = "0.4"', EXPORTED),
+			member("lib2", 'lazy_static = "1"', LAZY),
+		);
+		expect(await callsOf(files, "app/src/lib.rs::run", "go")).toEqual([
+			"app/src/lib.rs::Z.go",
+		]);
+	});
+
+	const USES_DEP = 'dep = "1"\n';
+	it.each([
+		["", EXPORTED, member("lib2", APP + USES_DEP, "use dep::*;")],
+		[
+			" through another one",
+			EXPORTED,
+			{
+				...member("lib2", APP, "pub use app::say;"),
+				...member(
+					"lib3",
+					`lib2 = { path = "../lib2" }\n${USES_DEP}`,
+					"use dep::*;",
+				),
+			},
+		],
+		[
+			", which a macro writes",
+			"macro_rules! mk { ($d:tt $(#[$m:meta])*) => { $(#[$m])* macro_rules! say { ($d($d t:tt)*) => { log::info!($d($d t)*); } } } } mk!($ #[macro_export]);",
+			member("lib2", APP + USES_DEP, "use dep::*;"),
+		],
+	])(
+		"does not know log in the rules of an exported macro that another crate may call%s",
+		async (_n, source, callers) => {
+			const app = `${source} ${BOUND.replaceAll("Z", "W")} pub fn t() { let x = W; say!(bind, x); x.go(); }`;
+			const files = workspace(member("app", 'log = "0.4"', app), callers);
+			expect(await callsOf(files, "app/src/lib.rs::t", "go")).toEqual(["::go"]);
+		},
+	);
+
+	it("does not know log where a crate that the macro is called beside gives the name", async () => {
+		const files = workspace(
+			member(
+				"app",
+				'log = "0.4"\nlib2 = { path = "../lib2" }',
+				`${SAY} ${VALUES} lib2::mk!(); fn run() { let x = Z; say!(bind, x); x.go(); }`,
+			),
+			member(
+				"lib2",
+				USES_DEP,
+				"#[macro_export] macro_rules! mk { () => { use dep::log; } }",
+			),
+		);
+		expect(await callsOf(files, "app/src/lib.rs::run", "go")).toEqual(["::go"]);
+	});
+
 	it("reads the rules of a crate of the repo that is named log", async () => {
 		const info = "macro_rules! info { ($m:ident, $x:ident) => { $m!($x); } }";
 		const files = {

@@ -482,15 +482,18 @@ For the rule that a call takes:
   is given the name, or, where no `Cargo.toml` has the crate, a glob from another one.
   All this needs the imports. Until these are resolved no macro counts as one of the two
   crates, and then what macros define in blocks is read again.
-- What a macro holds, in its rules or its arguments, may be written anywhere. There the
-  path leads to one of the two crates only if it does so from every module and body of the
-  repo from which it leads anywhere, those of the definition and of the call among them.
-  One that starts with `crate` is looked up in each crate instead. No line and no module
-  in the text of a macro may give its first name to something else, and where no
-  `Cargo.toml` has that name, none may do so unseen. A path that starts with `self`,
-  `super` or a metavariable is not known to lead there. A file that no crate reaches has a
-  say only if something in it may give that name; in the rules and arguments that stand in
-  such a file no path is known to lead there.
+- What a macro holds, in its rules or its arguments, may be written anywhere in its
+  crate. The rules of a macro with `#[macro_export]`, or of one that may write such a
+  macro, may also be written in each crate of the repo that depends on that crate, itself
+  or through another one. There the path leads to one of the two crates only if it does so
+  from every module and body of these crates from which it leads anywhere, those of the
+  definition and of the call among them. One that starts with `crate` is looked up in each
+  of these crates instead. No other crate has a say. No line and no module in the text of
+  a macro that may be written there may give the first name to something else, and where no
+  `Cargo.toml` of these crates has that name, none may do so unseen. A path that starts
+  with `self`, `super` or a metavariable is not known to lead there. A file that no crate
+  reaches has a say only if something in it may give that name; in the rules and arguments
+  that stand in such a file no path is known to lead there.
 - For a bare name the nearest `use` line around the call that surely brings it tells
   whether the macro is one of `log` or `tracing`. The `cfg` of a line counts against
   that of the call: a line that is there wherever the call is wins over a glob, one that

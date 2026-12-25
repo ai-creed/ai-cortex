@@ -8,9 +8,11 @@ import {
 	type UseDecl,
 } from "./declarations.js";
 import { lexRust, plain } from "./lexer.js";
+import { type Area, Areas, isShared } from "./macro-areas.js";
 import { type Known, mayLeave, rootOf } from "./macro-statements.js";
 import {
 	addTo,
+	type CrateContext,
 	CRATELESS,
 	type ModuleGraph,
 	modulesAt,
@@ -20,7 +22,7 @@ import {
 } from "./module-graph.js";
 import { localBlocks } from "./module-imports.js";
 import { aloneUnder, isAbsent, leftUnder } from "./module-lookup.js";
-import { meaningsOf, writtenModules } from "./modules.js";
+import { meaningsOf } from "./modules.js";
 import { nodesOf } from "./nodes.js";
 import { STD_CRATES } from "./prelude.js";
 import { words } from "./std-table.js";
@@ -44,12 +46,18 @@ const givenBy = ({ alias, path }: UseDecl): string => alias ?? path.at(-1)!;
 const isCrateLine = ({ node }: UseDecl): boolean =>
 	node.type === "extern_crate_declaration";
 
-/** A name that a line gives, or "*" for each of what `path` leads to. `line`: that of the source, if it is there. */
+/**
+ * A name that a line gives, or "*" for each of what `path` leads to. `line`: that of the source; a line in a macro has
+ * the offset of that instead.
+ */
 type Brought = {
 	name: string;
 	path: readonly string[];
 	line?: { file: FileDecls; use: UseDecl };
+	macro?: Place;
 };
+
+type Place = { file: FileDecls; at: number };
 
 function broughtBy(file: FileDecls, use: UseDecl): Brought[] {
 	const { glob, path, node } = use;
@@ -63,11 +71,27 @@ function broughtBy(file: FileDecls, use: UseDecl): Brought[] {
 		: [one];
 }
 
-/** What the lines in the calls and rules of macros may bring. */
-function broughtInMacros({ source, tree }: FileDecls): Brought[] {
-	const found: Brought[] = [];
-	for (const node of nodesOf(tree, "macro_invocation", "macro_definition")) {
-		const text = textIn(source, node);
+/** The name behind the word `mod` in the text of a macro. `$` or `#`: a macro makes one up. */
+type WrittenModule = { name: string; macro: Place };
+
+/** The modules in the calls and rules of macros and in attributes, and what the lines there may bring. */
+function writtenInMacros(file: FileDecls): {
+	lines: Brought[];
+	modules: WrittenModule[];
+} {
+	const lines: Brought[] = [];
+	const modules: WrittenModule[] = [];
+	const nodes = nodesOf(
+		file.tree,
+		"macro_invocation",
+		"macro_definition",
+		"attribute_item",
+	);
+	for (const node of nodes) {
+		const text = textIn(file.source, node);
+		const macro = { file, at: node.startIndex };
+		for (const [, name] of text.matchAll(/\bmod\s+([$#]|\w+)/gu))
+			modules.push({ name, macro });
 		if (!/\b(?:use|extern)\b/u.test(text)) continue;
 		const tokens = lexRust(text);
 		tokens.forEach((token, i) => {
@@ -75,24 +99,24 @@ function broughtInMacros({ source, tree }: FileDecls): Brought[] {
 			if (token.text === "use" && next !== "<")
 				for (const { name, path } of linePaths(tokens, i, tokens.length)) {
 					const isShown = isName(name) && path.at(-2) !== NO_NAME;
-					found.push({ name: isShown ? name : "*", path });
+					lines.push({ name: isShown ? name : "*", path, macro });
 				}
 			if (token.text !== "extern" || next !== "crate") return;
 			const nameAt = (at: number): string => plain(tokens[at]?.text ?? "");
 			const crate = nameAt(i + 2);
 			const path = ["", isName(crate) ? crate : NO_NAME];
 			const alias = tokens[i + 3]?.text === "as" && nameAt(i + 4);
-			found.push({ name: "*", path }, { name: alias || path[1], path });
+			const names = ["*", alias || path[1]];
+			lines.push(...names.map((name) => ({ name, path, macro })));
 		});
 	}
-	return found;
+	return { lines, modules };
 }
 
-/** The names that a `Cargo.toml` of the repo gives to one of the two crates. */
-function declaredIn(graph: ModuleGraph): ReadonlySet<string> {
-	const crates = new Set(graph.modules.map(({ crate }) => crate.crate));
+/** The names that the `Cargo.toml` of a crate gives to one of the two crates. */
+function declaredFor(crates: ReadonlySet<CrateContext>): ReadonlySet<string> {
 	return new Set(
-		[...crates].flatMap((crate) =>
+		[...crates].flatMap(({ crate }) =>
 			[...(crate?.outside ?? [])]
 				.filter(([, { package: from }]) => CRATES.has(from))
 				.map(([name]) => name),
@@ -175,29 +199,56 @@ export function loggingIn(
 			if (brought.name !== "*") addTo(byName, brought.name, brought);
 		}
 	}
-	const linesInMacros = files.flatMap(broughtInMacros);
+	const inMacros = files.map(writtenInMacros);
+	const linesInMacros = inMacros.flatMap(({ lines }) => lines);
+	const modulesInMacros = inMacros.flatMap(({ modules }) => modules);
 	const brought = [...lines, ...linesInMacros];
 	const isUnseen = ({ name, path }: Brought): boolean =>
 		name === "*" && !isOfStd(path) && mayLeadOut(path);
 
-	const declared = declaredIn(graph);
-	const modules = writtenModules(graph);
-	const isMade = modules.has("$") || modules.has("#");
-	/** Whether the text of a macro may give the name to something else, which no scope shows. */
-	const isGivenInMacros = (name: string): boolean =>
-		modules.has(name) ||
-		linesInMacros.some((b) => b.name === name && !isCrate(b.path)) ||
-		(!declared.has(name) &&
-			(isMade ||
-				graph.hasUnread ||
-				linesInMacros.some((b) => isUnseen(b) && !isCrate(b.path))));
-	const scopes = files.flatMap(scopesOf);
-	const roots = [...new Set(graph.modules.map(({ crate }) => crate.root))].map(
-		({ file, modPath }) => ({ file, modPath, locals: [] }),
-	);
-	const answers = new Map<string, boolean>();
-	/** Whether the path of a macro leads there from each scope of the repo in which it means anything. */
-	const leadsInEach = (path: readonly string[]): boolean => {
+	const areas = new Areas(graph);
+	const read = new Map<Area, ReturnType<typeof readArea>>();
+	const readArea = (area: Area) => {
+		const { crates, files: own } = area;
+		const isWritten = ({ macro }: { macro?: Place }): boolean =>
+			isShared(areas.ofRules(macro!.file, macro!.at, area), area);
+		return {
+			declared: declaredFor(crates),
+			modules: new Set(
+				modulesInMacros.filter(isWritten).map(({ name }) => name),
+			),
+			linesInMacros: linesInMacros.filter(isWritten),
+			scopes: files.filter(({ file }) => own.has(file)).flatMap(scopesOf),
+			roots: [...crates].map(({ root: { file, modPath } }) => ({
+				file,
+				modPath,
+				locals: [],
+			})),
+			answers: new Map<string, boolean>(),
+		};
+	};
+	const readingOf = (area: Area): ReturnType<typeof readArea> => {
+		const found = read.get(area) ?? readArea(area);
+		read.set(area, found);
+		return found;
+	};
+	/** Whether the text of a macro may give the name to something else in an area, which no scope shows. */
+	const isGivenInMacros = (name: string, area: Area): boolean => {
+		const { declared, modules, linesInMacros } = readingOf(area);
+		const isOther = (b: Brought): boolean => !isCrate(b.path, areaOf(b, area));
+		return (
+			modules.has(name) ||
+			linesInMacros.some((b) => b.name === name && isOther(b)) ||
+			(!declared.has(name) &&
+				(modules.has("$") ||
+					modules.has("#") ||
+					graph.hasUnread ||
+					linesInMacros.some((b) => isUnseen(b) && isOther(b))))
+		);
+	};
+	/** Whether the path of a macro leads there from each scope of an area in which it means anything. */
+	const leadsInEach = (path: readonly string[], area: Area): boolean => {
+		const { answers, roots, scopes } = readingOf(area);
 		const [head] = path;
 		const key = path.join("::");
 		const answer = answers.get(key);
@@ -206,7 +257,7 @@ export function loggingIn(
 		answers.set(key, false);
 		if (head === "self" || head === "super") return false;
 		const isRooted = head === "crate" || head === "";
-		if (!isRooted && isGivenInMacros(head)) return false;
+		if (!isRooted && isGivenInMacros(head, area)) return false;
 		let found = false;
 		for (const scope of head === "crate" ? roots : scopes) {
 			const targets = meaningsOf(graph, scope, path, "macro");
@@ -219,12 +270,18 @@ export function loggingIn(
 		return found;
 	};
 	// Both crates have a macro of this name.
-	const isCrate = (path: readonly string[]): boolean =>
-		leadsInEach([...path, "info"]);
+	const isCrate = (path: readonly string[], area: Area): boolean =>
+		leadsInEach([...path, "info"], area);
+	const areaOf = ({ macro }: Brought, other?: Area): Area =>
+		areas.ofRules(macro!.file, macro!.at, other);
 
 	const resolved = new Map<UseDecl, boolean>();
-	const isFrom = ({ name, path, line }: Brought): boolean => {
-		if (!line) return name === "*" ? isCrate(path) : leadsInEach(path);
+	const isFrom = (b: Brought): boolean => {
+		const { name, path, line } = b;
+		if (!line)
+			return name === "*"
+				? isCrate(path, areaOf(b))
+				: leadsInEach(path, areaOf(b));
 		let found = resolved.get(line.use);
 		if (found === undefined) {
 			found = leadThere(targetsOf(graph, line));
@@ -247,11 +304,15 @@ export function loggingIn(
 				)
 			)
 				others.add(name);
+	const hasCrate = (area: Area): boolean =>
+		[...CRATES, ...readingOf(area).declared].some((name) =>
+			isCrate([name], area),
+		);
 	const hasUnseen =
 		graph.hasUnread ||
 		brought.some((b) => isUnseen(b) && !isFrom(b)) ||
 		!(
-			[...CRATES, ...declared].some((name) => isCrate([name])) ||
+			files.some((file) => hasCrate(areas.ofFile(file))) ||
 			brought.some((b) => b.name === "*" && isFrom(b))
 		);
 
@@ -297,7 +358,8 @@ export function loggingIn(
 		file: FileDecls | undefined,
 		at: number,
 		path: readonly string[],
-	): boolean => leadsInEach(path) && (!file || isAt(file, at, path));
+		area: Area,
+	): boolean => leadsInEach(path, area) && (!file || isAt(file, at, path));
 	const isBareInMacro = (name: string, file?: FileDecls, at?: number) =>
 		!othersInMacros.has(name) && isBare(name, file, at);
 	return {
@@ -306,8 +368,10 @@ export function loggingIn(
 		inArguments: (file, at) => (path) =>
 			path.length === 1
 				? isBareInMacro(path[0], file, at)
-				: isHeld(file, at, path),
+				: isHeld(file, at, path, areas.ofFile(file)),
 		inRules: (file, at) => (path) =>
-			path.length === 1 ? isBareInMacro(path[0]) : isHeld(file, at, path),
+			path.length === 1
+				? isBareInMacro(path[0])
+				: isHeld(file, at, path, file ? areas.ofRules(file, at) : areas.all),
 	};
 }
