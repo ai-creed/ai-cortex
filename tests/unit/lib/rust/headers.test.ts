@@ -491,6 +491,135 @@ describe("a method that std gives to a type of the repo", () => {
 	});
 });
 
+describe("a trait object with a lifetime in front", () => {
+	const BLANKET =
+		"pub trait Tr { fn go(&self); } impl<T: ?Sized> Tr for T { fn go(&self) {} }";
+	const OWN = "impl dyn Port + 'static { pub fn go(&self) {} }";
+	const plain = "dyn Port + 'static";
+
+	/** The members and calls of an item with `object` as a type, beside `w.go()` on the plain object. */
+	const read = async (item: string, object: string) => {
+		const a = await analyze({
+			"src/lib.rs": `pub trait Port {} pub trait Q {} fn helper() {} ${item.replaceAll("@", object)}`,
+		});
+		return {
+			symbols: a.symbols.map(
+				(s) => `${s.qualifiedName} in ${s.containerQualifiedName}`,
+			),
+			calls: a.calls.map((c) => [c.from, c.to, c.toDef, c.traitDispatch]),
+			moduleCalls: a.moduleCalls.map((c) => c.to),
+			traitImpls: a.traitImpls,
+		};
+	};
+
+	const items: [string, string, string][] = [
+		[
+			"an impl",
+			`${BLANKET} impl<'a> @ { pub fn go(&self) { helper(); } }
+				pub fn call(w: &(${plain})) { w.go(); <${plain}>::go(w); }`,
+			"Port.go",
+		],
+		[
+			"an impl in parentheses",
+			`${BLANKET} impl<'a> (@) { pub fn go(&self) { helper(); } }
+				pub fn call(w: &(${plain})) { w.go(); }`,
+			"Port.go",
+		],
+		[
+			"an impl of a trait",
+			`pub trait Tr { fn go(&self); } impl<'a> Tr for @ { fn go(&self) { helper(); } }
+				pub fn call(w: &(${plain})) { w.go(); }`,
+			"Port.go",
+		],
+		[
+			"an impl that a macro fills",
+			`${BLANKET} impl<'a> @ { dep::gen!(); } pub fn call(w: &(${plain})) { w.go(); }`,
+			"::go",
+		],
+		[
+			"an alias",
+			`${BLANKET} type W<'a> = @; impl<'a> W<'a> { pub fn go(&self) {} }
+				pub fn call(w: &(${plain})) { w.go(); }`,
+			"::go",
+		],
+		[
+			"an alias that a macro fills",
+			`${BLANKET} type W<'a> = @; impl<'a> W<'a> { dep::gen!(); }
+				pub fn call(w: &(${plain})) { w.go(); }`,
+			"::go",
+		],
+		[
+			"a field",
+			`${BLANKET} ${OWN} pub struct H<'a> { w: &'a (@) } pub fn call(h: H) { h.w.go(); }`,
+			"Port.go",
+		],
+		[
+			"a type argument",
+			`${BLANKET} ${OWN} pub struct H<'a> { w: Vec<Box<@>> } pub fn call(h: H) { (*h.w[0]).go(); }`,
+			"Port.go",
+		],
+		[
+			"a result",
+			`${BLANKET} ${OWN} fn make<'a>() -> Box<@> { loop {} } pub fn call() { (*make()).go(); }`,
+			"Port.go",
+		],
+	];
+
+	it.each(items)("is the one without it: %s", async (_n, item, want) => {
+		const expected = await read(item, plain);
+		expect(expected.calls).toContainEqual([
+			"src/lib.rs::call",
+			want.startsWith("::") ? want : `src/lib.rs::${want}`,
+			undefined,
+			undefined,
+		]);
+		for (const object of [
+			"dyn 'static + Port",
+			"dyn 'static + /* c */ Port",
+			"dyn /* c */ 'static + Port",
+			"dyn '_ + Port",
+			"dyn 'a + Port",
+			"dyn 'a + /* c */ Port",
+			"dyn for<'b> Port + 'static",
+		])
+			expect(await read(item, object), object).toEqual(expected);
+	});
+
+	const first = (traits: string): string[] => [
+		`dyn 'static + ${traits}`,
+		`dyn 'a + ${traits}`,
+	];
+
+	it.each([
+		["two traits", "dyn Port + Q + 'static", first("Port + Q")],
+		["an auto trait", "dyn Port + Send + 'static", first("Port + Send")],
+		["an auto trait first", "dyn Send + Port + 'static", first("Send + Port")],
+		["a path", "dyn self::Port + 'static", first("self::Port")],
+		["a trait of another crate", "dyn dep::P + 'static", first("dep::P")],
+		["a trait that is not found", "dyn Missing + 'static", first("Missing")],
+		["a trait of functions", "dyn Fn(&u8) + 'static", first("Fn(&u8)")],
+		["a trait for any lifetime", "dyn Port", ["dyn for<'b> Port"]],
+		["functions for any lifetime", "dyn Fn(&u8)", ["dyn for<'b> Fn(&'b u8)"]],
+	])("is the one without it: %s", async (_n, object, forms) => {
+		for (const [, item] of items) {
+			const text = item.replaceAll(plain, object);
+			const expected = await read(text, object);
+			for (const form of forms)
+				expect(await read(text, form), `${form}: ${text}`).toEqual(expected);
+		}
+	});
+
+	it("leaves the calls in a function that writes it unproved", async () => {
+		for (const object of first("Port")) {
+			const { calls } = await read(
+				`${BLANKET} ${OWN} pub fn call<'a>(w: &(@)) { w.go(); }`,
+				object,
+			);
+			expect(calls.map(([, to]) => to)).toEqual(["::go"]);
+		}
+	});
+});
+
 describe("a function of a type through another name", () => {
 	const make = (target: string): string =>
 		`impl Make for ${target} { fn make() {} }`;

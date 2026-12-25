@@ -10,6 +10,7 @@ import {
 	scopeAt,
 } from "./module-graph.js";
 import { resolvePath, type Scope } from "./modules.js";
+import { boundsIn, childrenOf, dynBefore } from "./nodes.js";
 import { PRIMITIVES, STD_CRATES } from "./prelude.js";
 import { aliased, behind, DEP_ALIASES, STD_TYPES, words } from "./std-table.js";
 
@@ -136,11 +137,6 @@ const BRINGS_SIZED = words(
 const CONST_ARGUMENTS = words(
 	"block integer_literal negative_literal boolean_literal char_literal string_literal",
 );
-
-const childrenOf = (node: Node | null): Node[] =>
-	(node?.namedChildren ?? []).filter(
-		(child): child is Node => child !== null && !child.type.includes("comment"),
-	);
 
 const textOf = (context: Context, node: Node): string =>
 	context.graph.files
@@ -516,7 +512,7 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 				relaxed = true;
 				continue;
 			case "bounded_type":
-				queue.splice(i + 1, 0, ...childrenOf(bound));
+				queue.splice(i + 1, 0, ...boundsIn(bound));
 				continue;
 			case "dynamic_type":
 			case "abstract_type":
@@ -657,7 +653,8 @@ function read(context: Context, node: Node): Ty {
 		case "bounded_type": {
 			let first: Node | undefined = node;
 			while (first?.type === "bounded_type") first = childrenOf(first)[0];
-			if (first?.type === "dynamic_type") return bounded(context, [node], true);
+			if (first?.type === "dynamic_type" || dynBefore(node))
+				return bounded(context, [node], true);
 			return first?.type === "abstract_type"
 				? implTrait(context, node)
 				: unknownOf(childrenOf(node).map((child) => read(context, child)));

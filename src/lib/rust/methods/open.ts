@@ -21,7 +21,7 @@ import { isAlone } from "../macro-statements.js";
 import { Tokens } from "../macro-tokens.js";
 import { addTo, type ModuleGraph, segmentsIn } from "../module-graph.js";
 import { implTypes } from "../module-lookup.js";
-import { nodesOf } from "../nodes.js";
+import { dynBefore, nodesOf } from "../nodes.js";
 import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
 import { isObject, namesOf, objectOf, traitOf } from "../trait-objects.js";
@@ -75,6 +75,10 @@ const textIn = (source: string, node: Node): string =>
 
 const namesIn = (text: string, isApart = false): string[] =>
 	namesOf(lexRust(text), isApart);
+
+/** The names in a type, that of a trait object also where its `dyn` is no part of the node. */
+const namesInType = (source: string, type: Node): string[] =>
+	namesIn(source.slice((dynBefore(type) ?? type).startIndex, type.endIndex));
 
 /** The names in the rules of a macro. `isApart`: what these give to another macro may be taken apart. */
 function namesInRules(text: string, isApart: boolean): Set<string> {
@@ -148,13 +152,16 @@ function headerNames(
 	// An alias may stand for any type that it is given.
 	return name && !originals.has(name) && !generated.has(name)
 		? [name]
-		: namesIn(textIn(file.source, type));
+		: namesInType(file.source, type);
 }
 
 /** The name of a type without its path. That of a trait object is none of its trait. */
 function nameOf(type: Node, source: string): string | undefined {
 	if (type.type !== "dynamic_type") return segmentsIn(type, source)?.at(-1);
-	const trait = segmentsIn(type.childForFieldName("trait"), source)?.at(-1);
+	const bound = type.childForFieldName("trait");
+	const isForAny = bound?.type === "higher_ranked_trait_bound";
+	const path = isForAny ? bound.childForFieldName("type") : bound;
+	const trait = segmentsIn(path, source)?.at(-1);
 	return trait && objectOf(trait);
 }
 
@@ -418,7 +425,7 @@ function originalsIn(files: readonly FileDecls[]): Originals {
 			const isBounded = inner.type === "bounded_type";
 			const name = isMade || isBounded ? "" : nameOf(inner, source);
 			if (!alias || name === undefined) continue;
-			const all = wordsIn(inner);
+			const all = namesInType(source, inner);
 			// The default of a parameter may be the type. `dyn Send + D` is an object of `D`, but none of its traits.
 			if (parameters.includes(name))
 				items.push({ alias, name: "", words: parameters });

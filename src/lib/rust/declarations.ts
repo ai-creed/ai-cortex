@@ -4,7 +4,7 @@ import type { SymbolKind, SymbolNode } from "../models.js";
 import { type Attribute, attributesIn } from "./attributes.js";
 import { symbolKey } from "../symbols.js";
 import { lexRust } from "./lexer.js";
-import { nodesOf, type NodeType } from "./nodes.js";
+import { boundsIn, childrenOf, nodesOf, type NodeType } from "./nodes.js";
 
 export type Decl = {
 	key: string;
@@ -412,16 +412,15 @@ export function collectDeclarations(
 			case "higher_ranked_trait_bound":
 				return inner(type.childForFieldName("type"));
 			case "bounded_type":
-				return inner(
-					type.namedChildren.find((bound) => bound?.type !== "lifetime") ??
-						null,
-				);
-			case "tuple_type":
+				return inner(boundsIn(type)[0] ?? null);
+			case "tuple_type": {
+				const items = childrenOf(type);
 				// Without a comma the parentheses only group.
-				return type.namedChildCount === 1 &&
+				return items.length === 1 &&
 					!type.children.some((child) => child?.type === ",")
-					? inner(type.namedChildren[0])
+					? inner(items[0])
 					: builtIn("tuple");
+			}
 			case "unit_type":
 				return builtIn("tuple");
 			case "array_type":

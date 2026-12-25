@@ -57,3 +57,36 @@ export function nodesOf(tree: Tree, ...types: NodeType[]): readonly Node[] {
 
 /** Frees the memory of the nodes of a tree that is not expected to be asked again. */
 export const dropNodes = (tree: Tree): boolean => listed.delete(tree);
+
+const isError = (node: Node | null, token: string): boolean =>
+	node?.type === "ERROR" &&
+	node.childCount === 1 &&
+	node.firstChild?.type === token;
+
+// The grammar has no lifetime as the first bound of a trait object. In `dyn 'static + Tr` it leaves the `dyn` in front of
+// the type as an error, and in `dyn 'a + Tr` it takes the `a` for a trait and only the quote for an error.
+const isLoneDyn = (node: Node | null): boolean => isError(node, "dyn");
+
+/** What a type or a list of types holds, without the comments. */
+export const childrenOf = (node: Node | null): Node[] =>
+	(node?.namedChildren ?? []).filter(
+		(child): child is Node =>
+			child !== null && !child.type.includes("comment") && !isLoneDyn(child),
+	);
+
+/** The bounds that a type with a `+` holds directly, without the lifetimes. */
+export const boundsIn = (type: Node): Node[] =>
+	childrenOf(type).filter(
+		(bound) =>
+			bound.type !== "lifetime" &&
+			(bound.type !== "dynamic_type" ||
+				!bound.children.some((child) => isError(child, "'"))),
+	);
+
+/** The `dyn` that is no part of the type which it stands in front of. */
+export function dynBefore(type: Node): Node | null {
+	if (type.type !== "bounded_type") return null;
+	let before = type.previousSibling;
+	while (before?.type.includes("comment")) before = before.previousSibling;
+	return isLoneDyn(before) ? before : null;
+}

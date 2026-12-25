@@ -14,7 +14,7 @@ import {
 } from "../module-graph.js";
 import { isConditional } from "../module-lookup.js";
 import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
-import { nodesOf } from "../nodes.js";
+import { childrenOf, nodesOf } from "../nodes.js";
 import { STD_CRATES } from "../prelude.js";
 import { mayBeAlias, words } from "../std-table.js";
 
@@ -408,7 +408,7 @@ function namesIn(type: Node, source: string): Set<string> {
 
 /** A type without the references and the grouping parentheses around it. */
 export function unwrapped(type: Node): Node {
-	const items = type.namedChildren.filter((c) => !c?.type.includes("comment"));
+	const items = childrenOf(type);
 	const isGroup =
 		type.type === "tuple_type" &&
 		items.length === 1 &&
