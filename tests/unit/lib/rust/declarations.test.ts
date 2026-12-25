@@ -198,6 +198,15 @@ outer function e -`
 		["impl a::b::Type", "Type", "struct Type;"],
 		["impl<const N: usize> Tr for W<N>", "W", ""],
 		["impl<T> Tr for T", "T", "struct T;"],
+		["impl Tr for dyn for<'a> Fn(&'a u8)", "Fn", ""],
+		["impl Tr for &(dyn for<'a> a::Port<'a> + Send)", "Port", ""],
+		["impl Tr for dyn 'static + Port", "Port", ""],
+		["impl dyn 'static + a::Port<u8> + Send", "Port", ""],
+		["impl ty!()", "ty", "struct ty;"],
+		["impl Tr for ty!()", "ty", "struct ty;"],
+		["impl Tr for a::ty![u8]", "ty", "struct ty;"],
+		["impl Tr for r#ty! {}", "ty", "struct ty;"],
+		["impl<T> Tr for &mut (ty!(T))", "ty", "struct ty;"],
 	])("names the methods of %s", async (header, type, declared) => {
 		const out = await rows(`${declared}\n${header} { fn m(&self) {} }`);
 		expect(out.filter((r) => r.includes(" method "))).toEqual([
@@ -213,6 +222,30 @@ outer function e -`
 	])("points %s at the type in the same file", async (header, declared) => {
 		const out = await rows(`${header} { fn m(&self) {} }\n${declared}`);
 		expect(out[0]).toMatch(/^W\.m method \S+ W$/);
+	});
+
+	it("keeps the calls of a method in an impl for the type of a macro", async () => {
+		const a = await analyze({
+			"src/lib.rs": `struct S; macro_rules! ty { () => { S } }
+				trait Tr { fn run(&self); }
+				impl ty!() { const N: u8 = size(); fn go(&self) { helper(); } }
+				mod m { impl super::Tr for ty!() { fn run(&self) { super::helper(); } } }
+				fn helper() {} const fn size() -> u8 { 0 }`,
+		});
+		const key = (name: string) => `src/lib.rs::${name}`;
+		expect(a.calls.map((c) => [c.from, c.to])).toEqual([
+			[key("ty.N"), key("size")],
+			[key("ty.go"), key("helper")],
+			[key("m.ty.run"), key("helper")],
+		]);
+		expect(a.moduleCalls).toEqual([]);
+		expect(a.traitImpls).toEqual([
+			{
+				methodKey: key("m.ty.run"),
+				traitName: "Tr",
+				traitMethodKey: key("Tr.run"),
+			},
+		]);
 	});
 
 	it("walks nested inline modules", async () => {

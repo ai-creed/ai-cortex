@@ -29,6 +29,7 @@ import {
 	importedAs,
 	namesAlias,
 	namesFor,
+	unwrapped,
 } from "./aliases.js";
 import {
 	type BoundRef,
@@ -95,7 +96,7 @@ export type TraitInfo = {
 	anyMethod: boolean; // a macro among its items may add any method
 };
 
-/** An `impl` that the declarations do not hold: in a body, or for a type that they cannot name. */
+/** An `impl` in a body, or for a type that cannot be told, such as one that a macro writes. */
 export type LooseImpl = Pick<ImplHeader, "target" | "words"> & {
 	traits: ReadonlySet<string>; // the last names that its trait may have; none for an inherent one
 	of: TraitRef | null; // its trait, unless that has arguments: then there may be others for the same type
@@ -119,6 +120,7 @@ export type MethodIndex = {
 	inherent: Map<string, InherentImpl[]>; // by the key of the type and the name of a method
 	dynInherent: Map<string, InherentImpl[]>; // `impl dyn Port`, by the id of the trait
 	traitImpls: ImplsOfTrait & { byTrait: Map<string, ImplsOfTrait> };
+	written: Pick<TraitImpl, "trait" | "written">[]; // of `traitImpls`, and of the loose ones that have a name
 	traits: Map<string, TraitInfo>; // by the key of the trait
 	named: Map<string, Map<string, TraitRef>>; // the traits that may have a method, by its name and their id
 	loose: Map<string, LooseImpl[]>; // by the name of a method
@@ -362,7 +364,14 @@ export function listImpl(to: ImplsOfTrait, impl: TraitImpl): void {
 	addTo(to.byTarget, targetKey(impl.target) ?? "*", impl);
 }
 
+/** Whether a macro writes the type of an `impl`. Its name is that of the macro, which does not tell what the type is. */
+const isOfMacro = ({ type }: ImplDecl): boolean =>
+	unwrapped(type).type === "macro_invocation";
+
 function addTraitImpl(index: MethodIndex, impl: TraitImpl): void {
+	index.written.push(impl);
+	// `addRest` lists it as one that may be for any type.
+	if (isOfMacro(impl.item)) return;
 	listImpl(index.traitImpls, impl);
 	if (impl.trait.k === "unknown") listImpl(index.unnamed, impl);
 	let own = index.traitImpls.byTrait.get(impl.trait.id);
@@ -396,6 +405,7 @@ export function buildMethodIndex(
 		inherent: new Map(),
 		dynInherent: new Map(),
 		traitImpls: { all: [], byTarget: new Map(), byTrait: new Map() },
+		written: [],
 		traits: new Map(),
 		named: new Map(),
 		loose: new Map(),
@@ -428,7 +438,8 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 	const { graph } = index;
 	const known = new Set<number>();
 	for (const impl of file.impls) {
-		known.add(impl.type.startIndex);
+		if (!isOfMacro(impl)) known.add(impl.type.startIndex);
+		else if (!impl.trait) continue;
 		const header = headerOf(graph, file, impl, aliases);
 		const byName = new Map<string, Method[]>();
 		for (const decl of impl.methods) {

@@ -91,6 +91,10 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   `Vec.total`, `slice.total`, `tuple.total`. References are dropped, and a
   blanket `impl<T> Ext for T` gives `T.shout`. `container_key` is NULL when the
   type is not declared in the same file.
+- The type of an `impl` that a macro writes is not known. Its methods use the bare
+  name of the macro, so `impl ty!() { fn go(&self) {} }` gives `ty.go`, and
+  `container_key` is NULL, also where the file declares a type `ty`. No receiver
+  is known to have that type, so `s.go()` stays unproved.
 - `r#type` is stored as `type`. Tuple fields and `const _` are not emitted.
 - Items inside a function body are not emitted, matching the index contract. A
   call to such an item must not be linked to a same-named item outside it.

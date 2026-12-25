@@ -400,8 +400,19 @@ export function collectDeclarations(
 				const trait = type.childForFieldName("trait");
 				return trait ? implType(trait) : builtIn("fn");
 			}
+			case "macro_invocation": {
+				// The type that it writes is not known, even where a type of this file has the name of the macro.
+				const macro = type.childForFieldName("macro");
+				const name = macro?.childForFieldName("name") ?? macro;
+				return name && builtIn(nameOf(name));
+			}
+			case "higher_ranked_trait_bound":
+				return inner(type.childForFieldName("type"));
 			case "bounded_type":
-				return inner(type.namedChildren[0]);
+				return inner(
+					type.namedChildren.find((bound) => bound?.type !== "lifetime") ??
+						null,
+				);
 			case "tuple_type":
 				// Without a comma the parentheses only group.
 				return type.namedChildCount === 1 &&

@@ -233,6 +233,64 @@ pub fn call(list: Vec<Foo>) { for x in list.into_iter() { x.bar(); } }
 	expect(await calls(source, "bar")).toEqual(["Foo.bar#0"]);
 });
 
+it.each([
+	[
+		"a trait with the method",
+		"pub trait ty { fn go(&self); }\npub fn call<T: ty>(v: &T) { v.go(); T::go(v); ty::go(v); <T as ty>::go(v); }",
+		Array(4).fill("ty.go#2+trait"),
+	],
+	[
+		"a trait without the method",
+		"pub trait ty { fn other(&self); }\npub fn call(v: &dyn ty) { v.go(); ty::go(v); <dyn ty>::go(v); }",
+		Array(3).fill("::go"),
+	],
+	[
+		"a trait that inherits the method",
+		"pub trait Base { fn go(&self); }\npub trait ty: Base {}\npub fn call<T: ty>(v: &T) { v.go(); T::go(v); }",
+		Array(2).fill("Base.go+trait"),
+	],
+	[
+		"a struct with the method",
+		"pub struct ty;\nimpl ty { pub fn go(&self) {} }\npub fn call(v: ty) { v.go(); ty::go(&v); }",
+		Array(2).fill("ty.go#2"),
+	],
+	[
+		"a struct without the method",
+		"pub struct ty;\npub fn call(v: ty) { v.go(); ty::go(&v); }",
+		Array(2).fill("::go"),
+	],
+	[
+		"an enum without the method",
+		"pub enum ty { A }\npub fn call(v: ty) { v.go(); ty::go(&v); }",
+		Array(2).fill("::go"),
+	],
+	[
+		"a module without the function",
+		"pub mod ty {}\npub fn call() { ty::go(); }",
+		["::go"],
+	],
+])(
+	"does not reach the impl for the type of a macro through the name of %s",
+	async (_n, source, want) => {
+		const own =
+			"macro_rules! ty { () => { S } }\npub struct S;\nimpl ty!() { pub fn go(&self) {} }\n";
+		expect(await calls(own + source, "go")).toEqual(want);
+	},
+);
+
+it("does not take the type of a macro in an impl for that of a receiver", async () => {
+	const source = `
+macro_rules! ty { () => { S } }
+pub struct S;
+pub struct K;
+pub trait Tr { fn go(&self); }
+impl Tr for ty!() { fn go(&self) {} }
+impl Tr for K { fn go(&self) {} }
+pub fn call(s: S, text: String, k: K) { s.go(); text.go(); k.go(); }
+`;
+	expect(await calls(source, "go")).toEqual(["::go", "::go", "K.go"]);
+});
+
 it("records which definition is called: cfg variants", async () => {
 	const source = `
 #[cfg(unix)]
