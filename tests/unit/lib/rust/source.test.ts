@@ -477,6 +477,24 @@ describe("lexRust", () => {
 		expect(texts(source)).toEqual(["\u00e9t\u00e9", "::", "x"]);
 	});
 
+	it.each([
+		["white space beyond ASCII", "a\u00a0b\u2003c\u2028d\ufeffe", "a b c d e"],
+		[
+			"names beyond ASCII",
+			"\u00df1 \u540d.\u{1d4b3}x",
+			"\u00df1 \u540d . \u{1d4b3}x",
+		],
+		[
+			"what starts nothing",
+			"\u{1f600}\u007f\u0000\u00b7a",
+			"\u{1f600} \u007f \u0000 \u00b7 a",
+		],
+		["a mark in front of a name", "$a @b #c", "$ a @ b # c"],
+		["words that end where a string may start", "b'x'c rb bbb'c'", "c rb bbb"],
+	])("reads %s", (_, source, tokens) => {
+		expect(texts(source)).toEqual(tokens.split(" "));
+	});
+
 	const sizeOf = (source: string): number => {
 		const size = { tokens: 0, most: Infinity };
 		lexRust(source, [], size);

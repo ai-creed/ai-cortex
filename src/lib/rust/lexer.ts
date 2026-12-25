@@ -48,6 +48,18 @@ const OPENERS = new Map([
 	["}", "{"],
 ]);
 
+const codesOf = (characters: string): ReadonlySet<number> =>
+	new Set([...characters].map((character) => character.charCodeAt(0)));
+
+const BLANK = 0x20;
+const ASCII = 0x7f; // the last of its characters
+const [QUOTE, SLASH, ZERO, NINE, SMALL_B] = codesOf("'/09b");
+const STRING_STARTS = codesOf('"bcr');
+const PUNCTUATION_STARTS = codesOf(":-=.");
+const WORD_STARTS = codesOf(
+	"_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+);
+
 function matchAt(
 	pattern: RegExp,
 	source: string,
@@ -163,14 +175,20 @@ export function lexRust(
 	};
 	while (i < source.length && size.tokens <= size.most) {
 		let match: RegExpExecArray | null;
-		if (matchAt(SPACE, source, i)) {
+		// A pattern is tried only where the first character can start it.
+		const first = source.charCodeAt(i);
+		const isDigit = first >= ZERO && first <= NINE;
+		if ((first <= BLANK || first > ASCII) && matchAt(SPACE, source, i)) {
 			i = SPACE.lastIndex;
-		} else if (source.startsWith("//", i)) {
+		} else if (first === SLASH && source.startsWith("//", i)) {
 			const newline = source.indexOf("\n", i);
 			comment(newline < 0 ? source.length : newline);
-		} else if (source.startsWith("/*", i)) {
+		} else if (first === SLASH && source.startsWith("/*", i)) {
 			comment(blockCommentEnd(source, i));
-		} else if ((match = matchAt(STRING_OPEN, source, i))) {
+		} else if (
+			STRING_STARTS.has(first) &&
+			(match = matchAt(STRING_OPEN, source, i))
+		) {
 			const { end, escapes } = readString(
 				source,
 				STRING_OPEN.lastIndex,
@@ -179,28 +197,38 @@ export function lexRust(
 			// Behind a quote that never closes the parser reads the rest as code. Text can follow each escape.
 			size.tokens += end > source.length ? end - i : PARTS + 2 * escapes;
 			literal(end);
-		} else if (matchAt(CHAR, source, i)) {
+		} else if (
+			(first === QUOTE || first === SMALL_B) &&
+			matchAt(CHAR, source, i)
+		) {
 			literal(CHAR.lastIndex);
 			countOne();
-		} else if (source[i] === "'") {
+		} else if (first === QUOTE) {
 			const name = matchAt(IDENTIFIER, source, i + 1);
 			countOne();
 			if (name) push(IDENTIFIER.lastIndex, name[0]);
 			else i++;
 		} else if (
+			isDigit &&
 			!comments &&
 			tokens[tokens.length - 1]?.text === "." &&
 			matchAt(TUPLE_INDEX, source, i)
 		) {
 			push(TUPLE_INDEX.lastIndex);
-		} else if (matchAt(NUMBER, source, i)) {
+		} else if (isDigit && matchAt(NUMBER, source, i)) {
 			push(NUMBER.lastIndex);
-		} else if (matchAt(IDENTIFIER, source, i)) {
+		} else if (
+			(WORD_STARTS.has(first) || first > ASCII) &&
+			matchAt(IDENTIFIER, source, i)
+		) {
 			const before = isPrefixed(source, i) ? i - 1 : i;
 			const isRaw = source.startsWith(RAW_MARK, before - RAW_MARK.length);
 			push(IDENTIFIER.lastIndex);
 			if (isRaw) tokens.at(-1)!.isRaw = true;
-		} else if (matchAt(PUNCTUATION, source, i)) {
+		} else if (
+			PUNCTUATION_STARTS.has(first) &&
+			matchAt(PUNCTUATION, source, i)
+		) {
 			push(PUNCTUATION.lastIndex);
 		} else {
 			push(i + String.fromCodePoint(source.codePointAt(i)!).length);
