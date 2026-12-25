@@ -1,9 +1,10 @@
 import {
 	allHold,
 	type Held,
-	heldAt,
+	heldUnder,
 	type Verdict,
 	whether,
+	writtenAt,
 } from "./conditions.js";
 import type { Decl } from "./declarations.js";
 import {
@@ -274,19 +275,19 @@ function broughtInto(
 
 const kept = new WeakMap<Held, Map<string, Brought[]>>();
 
-/** `broughtInto` for the code of a scope. */
-function broughtTo(
+/** `broughtInto` for the code of a module under what holds there. */
+function broughtUnder(
 	graph: ModuleGraph,
 	module: Module,
-	{ locals, at }: Scope,
+	locals: readonly BodyBlock[],
+	held: Held,
 ): Brought[] {
-	const held = heldAt(graph, module, at);
 	let found = kept.get(held);
 	if (!found) {
 		found = new Map();
 		kept.set(held, found);
 	}
-	const key = `${module.id}\0${locals.map((block) => block.start)}`;
+	const key = [module.id, ...locals.map((block) => block.start)].join();
 	let brought = found.get(key);
 	if (!brought) {
 		brought = broughtInto(graph, module, locals, held);
@@ -295,19 +296,57 @@ function broughtTo(
 	return brought;
 }
 
-/** The repo traits that may be in scope. `any`: an import that cannot be read may bring one that is not listed. */
-export function repoTraitsIn(
+/** What the imports bring to some code, for each module that its file is. */
+type BroughtToEach = readonly (readonly Brought[])[];
+
+const NO_MODULE: BroughtToEach = [];
+
+const lists = new WeakMap<readonly Module[], Map<string, BroughtToEach>>();
+
+/**
+ * What the imports of a scope bring. The code of the same modules under the same attributes and in the same blocks gets
+ * one list, so an answer that follows from it alone can be kept with the list.
+ */
+function broughtTo(
 	graph: ModuleGraph,
-	scope: Scope,
-): { decls: Decl[]; any: boolean } {
-	const decls = new Set<Decl>();
-	let any = false;
-	for (const module of modulesAt(graph, scope.file, scope.modPath))
-		for (const brought of broughtTo(graph, module, scope)) {
-			if ("decl" in brought) decls.add(brought.decl);
-			else if ("unresolved" in brought) any = true;
-		}
-	return { decls: [...decls], any };
+	{ file, modPath, locals, at }: Scope,
+): BroughtToEach {
+	const modules = modulesAt(graph, file, modPath);
+	if (modules.length === 0) return NO_MODULE;
+	let found = lists.get(modules);
+	if (!found) {
+		found = new Map();
+		lists.set(modules, found);
+	}
+	const written = writtenAt(graph, file, at);
+	const blocks = locals.map((block) => block.start);
+	const key = `${blocks.join()}\0${written.join("\0")}`;
+	let brought = found.get(key);
+	if (!brought) {
+		brought = modules.map((module) =>
+			broughtUnder(graph, module, locals, heldUnder(module, written)),
+		);
+		found.set(key, brought);
+	}
+	return brought;
+}
+
+/** `any`: an import that cannot be read may bring a trait that is not listed. */
+type RepoTraits = { decls: readonly Decl[]; any: boolean };
+
+const reposOf = new WeakMap<BroughtToEach, RepoTraits>();
+
+/** The repo traits that may be in scope. */
+export function repoTraitsIn(graph: ModuleGraph, scope: Scope): RepoTraits {
+	const brought = broughtTo(graph, scope);
+	let found = reposOf.get(brought);
+	if (!found) {
+		const all = brought.flat();
+		const decls = new Set(all.flatMap((b) => ("decl" in b ? [b.decl] : [])));
+		found = { decls: [...decls], any: all.some((b) => "unresolved" in b) };
+		reposOf.set(brought, found);
+	}
+	return found;
 }
 
 /** Two std paths name one trait when the last names are equal and so are the modules, `prelude` standing for any. */
@@ -321,9 +360,8 @@ function sameTrait(a: readonly string[], b: readonly string[]): boolean {
 }
 
 function traitIn(
-	graph: ModuleGraph,
 	module: Module,
-	scope: Scope,
+	all: readonly Brought[],
 	trait: TraitName,
 ): "in" | "out" | "unknown" {
 	let unsure = false;
@@ -342,7 +380,7 @@ function traitIn(
 			unsure = std === "maybe" || !crate;
 		}
 	}
-	for (const brought of broughtTo(graph, module, scope)) {
+	for (const brought of all) {
 		let hit = false;
 		if ("unresolved" in brought) {
 			unsure = true;
@@ -370,9 +408,10 @@ export function traitScope(
 	scope: Scope,
 	trait: TraitName,
 ): "in" | "out" | "unknown" {
+	const brought = broughtTo(graph, scope);
 	const answers = new Set(
-		modulesAt(graph, scope.file, scope.modPath).map((module) =>
-			traitIn(graph, module, scope, trait),
+		modulesAt(graph, scope.file, scope.modPath).map((module, i) =>
+			traitIn(module, brought[i], trait),
 		),
 	);
 	const [answer] = answers;
@@ -382,39 +421,28 @@ export function traitScope(
 /** An import that leads out of the repo; null for one that does not resolve. */
 type OutsideImport = { path: readonly string[]; glob: boolean } | null;
 
-const outsideOf = new WeakMap<
-	readonly Brought[],
-	ReadonlyMap<string, OutsideImport>
->();
+const outsideOf = new WeakMap<BroughtToEach, readonly OutsideImport[]>();
 
-/** The different ones among some imports. Each method call asks for those of its scope. */
-function outsideIn(
-	all: readonly Brought[],
-): ReadonlyMap<string, OutsideImport> {
-	const known = outsideOf.get(all);
-	if (known) return known;
-	const found = new Map<string, OutsideImport>();
-	for (const brought of all) {
-		if ("decl" in brought) continue;
-		const entry =
-			"path" in brought ? { path: brought.path, glob: brought.glob } : null;
-		found.set(JSON.stringify(entry), entry);
-	}
-	outsideOf.set(all, found);
-	return found;
-}
-
-/** The imports in effect in a scope that lead out of the repo. */
+/**
+ * The different imports in effect in a scope that lead out of the repo. The scopes that share a list are of the same
+ * modules.
+ */
 export function outsideImports(
 	graph: ModuleGraph,
 	scope: Scope,
-): OutsideImport[] {
-	const [first, ...others] = modulesAt(graph, scope.file, scope.modPath).map(
-		(module) => outsideIn(broughtTo(graph, module, scope)),
-	);
-	if (!first) return [];
-	if (others.length === 0) return [...first.values()];
-	return [
-		...new Map([first, ...others].flatMap((found) => [...found])).values(),
-	];
+): readonly OutsideImport[] {
+	const all = broughtTo(graph, scope);
+	let found = outsideOf.get(all);
+	if (!found) {
+		const different = new Map<string, OutsideImport>();
+		for (const brought of all.flat()) {
+			if ("decl" in brought) continue;
+			const entry =
+				"path" in brought ? { path: brought.path, glob: brought.glob } : null;
+			different.set(JSON.stringify(entry), entry);
+		}
+		found = [...different.values()];
+		outsideOf.set(all, found);
+	}
+	return found;
 }

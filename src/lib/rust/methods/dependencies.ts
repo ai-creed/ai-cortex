@@ -134,16 +134,46 @@ export const isWritten = (
 	index.written.byTrait.get(trait.id)?.some((impl) => impl.written.has(name)) ??
 	false;
 
+type Imports = ReturnType<typeof outsideImports>;
+
 /** What the imports of a scope bring from dependencies that may have the method. */
 export function dependenciesOf(
 	index: MethodIndex,
 	scope: Scope,
 	name: string,
 ): Dependencies {
+	const imports = outsideImports(index.graph, scope);
+	let kept = index.cache.get("dependencies") as
+		| WeakMap<Imports, Map<string, Dependencies>>
+		| undefined;
+	if (!kept) {
+		kept = new WeakMap();
+		index.cache.set("dependencies", kept);
+	}
+	// All scopes that share a list are of the same modules, and with them of the same crates.
+	let answers = kept.get(imports);
+	if (!answers) {
+		answers = new Map();
+		kept.set(imports, answers);
+	}
+	let answer = answers.get(name);
+	if (!answer) {
+		answer = readDependencies(index, scope, name, imports);
+		answers.set(name, answer);
+	}
+	return answer;
+}
+
+function readDependencies(
+	index: MethodIndex,
+	scope: Scope,
+	name: string,
+	imports: Imports,
+): Dependencies {
 	const traits = new Map<string, { trait: TraitRef; form: SelfForm }>();
 	let open = false;
 	const read = new Set<string>();
-	for (const brought of outsideImports(index.graph, scope)) {
+	for (const brought of imports) {
 		if (!brought) {
 			open = true;
 			continue;

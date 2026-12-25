@@ -281,16 +281,26 @@ export const NOTHING_HELD: readonly Held[] = [
 	new CrateConditions(null, "").hold([]),
 ];
 
-/** What holds in a module for its code at the offset `at`, in the builds that are `under` some conditions. */
-export function heldAt(
+/** The `cfg` attributes of a file around the code at the offset `at`. */
+export function writtenAt(
+	graph: ModuleGraph,
+	file: string,
+	at: number | undefined,
+): readonly string[] {
+	if (at === undefined) return [];
+	const { tree, source } = graph.files.get(file)!;
+	return conditionsOfGate(gateAt(tree, source, at));
+}
+
+/** What holds in a module for its code at the offset `at`. */
+export const heldAt = (
 	graph: ModuleGraph,
 	module: Module,
 	at: number | undefined,
-	under: readonly string[] = [],
-): Held {
-	const { tree, source } = graph.files.get(module.file)!;
-	const gate = at === undefined ? null : gateAt(tree, source, at);
-	const written = [...conditionsOfGate(gate), ...under];
+): Held => heldUnder(module, writtenAt(graph, module.file, at));
+
+/** What holds in a module for its code under the conditions `written`. */
+export function heldUnder(module: Module, written: readonly string[]): Held {
 	if (written.length === 0) return module.held;
 	const { conditions } = module.crate;
 	const own = written.map((condition) =>
@@ -312,12 +322,13 @@ function isCrowded({ crowded }: ModuleGraph, module: Module): boolean {
 /** What holds for the code of a scope, for each module that its file is. */
 export function heldInEach(
 	graph: ModuleGraph,
-	{ file, modPath, at, under }: Scope,
+	{ file, modPath, at, under = [] }: Scope,
 ): readonly Held[] {
 	const modules = modulesAt(graph, file, modPath);
-	return modules.some((m) => isCrowded(graph, m))
-		? modules.map(() => NOTHING_HELD[0])
-		: modules.map((module) => heldAt(graph, module, at, under));
+	if (modules.some((m) => isCrowded(graph, m)))
+		return modules.map(() => NOTHING_HELD[0]);
+	const written = [...writtenAt(graph, file, at), ...under];
+	return modules.map((module) => heldUnder(module, written));
 }
 
 /** What holds for the code of a scope, in every case. */
