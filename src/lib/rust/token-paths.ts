@@ -3,7 +3,7 @@ import type { Node } from "web-tree-sitter";
 import { blockAt } from "./blocks.js";
 import type { Decl, FileDecls } from "./declarations.js";
 import { genericsIn } from "./lists.js";
-import { isIdentifier, matchingBrackets, type Token } from "./lexer.js";
+import { isIdentifier, matchingBrackets, plain, type Token } from "./lexer.js";
 import { addTo } from "./module-graph.js";
 import {
 	mayCall,
@@ -18,8 +18,6 @@ import { around, nest, type Nested } from "./nested.js";
 import { nodesOf, type NodeType } from "./nodes.js";
 import { MAX_NESTING } from "./source.js";
 import { isPathName, linePaths, NO_NAME } from "./use-lines.js";
-
-const plain = (text: string): string => text.replace(/^r#/u, "");
 
 /** The `<` of the generic arguments or qualified type that the `>` at `close` ends, if they are not too deep. */
 function openerOf(tokens: Token[], close: number): number | null {

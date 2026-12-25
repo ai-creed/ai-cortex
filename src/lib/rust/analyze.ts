@@ -4,11 +4,12 @@ import type { CallEdge, ModuleCall, RefEdge } from "../models.js";
 import { readCrates } from "./cargo.js";
 import { collectDeclarations, type FileDecls } from "./declarations.js";
 import { definitionNumbers, pickDefinition } from "./definitions.js";
-import { callTokens, lexRust, type Token } from "./lexer.js";
+import { callTokens, lexRust, type Token, withPlainNames } from "./lexer.js";
 import { listedMacrosMade } from "./macro-calls.js";
 import { buildMethodIndex, type Outcome, traitImplRows } from "./methods.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
 import { dropNodes } from "./nodes.js";
+import { withRawStarts } from "./raw-names.js";
 import { maskRust, parseRust, type RepoMacros } from "./source.js";
 import { syntaxRefs } from "./refs.js";
 import { sweepCalls } from "./sweep.js";
@@ -57,8 +58,9 @@ function lexFiles(contents: ReadonlyMap<string, string>): LexedFile[] {
 
 	const lexed: LexedFile[] = [];
 	const size = { tokens: 0, most: rustLimit.tokens };
-	for (const [file, source] of sources) {
+	for (const [file, written] of sources) {
 		try {
+			const source = withPlainNames(written);
 			const strings: Token[] = [];
 			const tokens = lexRust(source, strings, size);
 			lexed.push({ file, source, tokens, strings });
@@ -176,10 +178,9 @@ export function analyzeRust(
 			return [calls, rest].flat();
 		});
 		const rows = rowsOf(tracked, definitionNumbers(symbols));
+		const refs = onePerPlace([rows.refs, otherRefs].flat());
 		return {
-			symbols,
-			...rows,
-			refs: onePerPlace([rows.refs, otherRefs].flat()),
+			...withRawStarts({ symbols, ...rows, refs }, lexed),
 			imports: importEdges(graph),
 			traitImpls: traitImplRows(index),
 		};

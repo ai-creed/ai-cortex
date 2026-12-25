@@ -16,6 +16,7 @@ import {
 } from "../methods.js";
 import { scopeAt } from "../module-graph.js";
 import { canSee, type ModuleGraph, type Scope } from "../modules.js";
+import { nameIn } from "../nodes.js";
 import { STD_CRATES } from "../prelude.js";
 import { namedType, type Ty, typeOf } from "../types.js";
 import {
@@ -88,8 +89,7 @@ function fieldsNamed(walk: Walk, owner: Decl, field: string | number): Field[] {
 			const name = node.childForFieldName("name");
 			const type = node.childForFieldName("type");
 			if (!name || !type) return [];
-			const text = source.slice(name.startIndex, name.endIndex);
-			return text.replace(/^r#/u, "") === String(field)
+			return nameIn(source, name) === String(field)
 				? [{ type, gated, ...readVisibility(node, source) }]
 				: [];
 		});

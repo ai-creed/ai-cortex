@@ -7,6 +7,7 @@ import {
 	KEYWORDS,
 	lexRust,
 	matchingBrackets,
+	plain,
 	stringValue,
 	type Token,
 } from "./lexer.js";
@@ -156,8 +157,8 @@ function wantGuard(
 		if (text === "if") inGuard = true;
 		else if (!inGuard) {
 			// A name before `:` is that of a field, and binds nothing.
-			if (tokens[i + 1]?.text !== ":") bound.add(text);
-		} else if (!bound.has(text) || tokens[i - 1]?.text === "::") want(i);
+			if (tokens[i + 1]?.text !== ":") bound.add(plain(text));
+		} else if (!bound.has(plain(text)) || tokens[i - 1]?.text === "::") want(i);
 	}
 }
 

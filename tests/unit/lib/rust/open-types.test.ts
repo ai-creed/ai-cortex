@@ -577,6 +577,7 @@ describe("a method of a trait object beside a macro", () => {
 		table(`
 		$t:ty | Box<(dyn D)>
 		$t:ty | Box<dyn D>
+		$t:ty | r#Box<dyn D>
 		$t:ty | Box<((dyn D + Send))>
 		$t:ty | &'static (dyn D)
 		$t:ty | &'static (dyn D + Send)

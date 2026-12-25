@@ -6,7 +6,7 @@ import {
 	KEYWORDS,
 	lexRust,
 	matchingBrackets,
-	plainName,
+	plain,
 	type Token,
 } from "./lexer.js";
 import { nodesOf } from "./nodes.js";
@@ -259,7 +259,7 @@ function importedAt(
 		} else if (text === "use" && !isIntoStd(i + 1)) {
 			for (let at = i + 1; at < block.to && tokens[at].text !== ";"; at++)
 				if (/^[,;}]$/u.test(tokens[at + 1]?.text ?? ""))
-					block.imports.add(plainName(tokens[at].text));
+					block.imports.add(plain(tokens[at].text));
 		} else if (names.has(text)) {
 			const start = pathStart(tokens, i);
 			if (start === i) {

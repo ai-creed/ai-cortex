@@ -11,7 +11,7 @@ import {
 	readVisibility,
 	type UseDecl,
 } from "./declarations.js";
-import { isIdentifier, lexRust } from "./lexer.js";
+import { isIdentifier, lexRust, plain } from "./lexer.js";
 import {
 	choicesOf,
 	type Home,
@@ -53,7 +53,7 @@ const exportedUnder = (node: Node, source: string): readonly string[] =>
 const wordsIn = (text: string): string[] =>
 	lexRust(text)
 		.filter(isIdentifier)
-		.map((token) => token.text.replace(/^r#/u, ""));
+		.map((token) => plain(token.text));
 
 /** The words of what does not parse among the items of `container`; null when all of it does. */
 function unparsedWords(container: Node, source: string): Set<string> | null {

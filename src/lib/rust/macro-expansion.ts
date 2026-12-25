@@ -1,6 +1,5 @@
 // What a call of a `macro_rules!` of the repo writes, where the tokens tell which rule it takes.
-import type { Token } from "./lexer.js";
-import { plain } from "./macro-bindings.js";
+import { plain, type Token } from "./lexer.js";
 import { Fragments, OPEN_KINDS } from "./macro-fragments.js";
 import { LITERAL, type Opaque, Tokens } from "./macro-tokens.js";
 import { words } from "./std-table.js";
@@ -229,6 +228,8 @@ class Matcher {
 	private isSame(i: number, at: number): boolean {
 		return (
 			this.rule.text(i) === this.args.text(at) &&
+			// Here `r#go` and `go` are two words.
+			this.rule.list[i]?.isRaw === this.args.list[at]?.isRaw &&
 			!this.args.opaque.has(at) &&
 			this.rule.isWord(i) === this.args.isWord(at) &&
 			this.rule.operatorAt(i) === this.args.operatorAt(at)

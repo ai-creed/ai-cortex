@@ -3,15 +3,8 @@ import { conditionsOf } from "./conditions.js";
 import type { FileDecls, UseDecl } from "./declarations.js";
 import { entriesOf, type Entry } from "./lists.js";
 import { generatedAt } from "./macro-calls.js";
-import {
-	addTo,
-	type BodyBlock,
-	type BodyItem,
-	textIn,
-} from "./module-graph.js";
-
-const nameOf = (source: string, node: Node): string =>
-	textIn(source, node).replace(/^r#/u, "");
+import { addTo, type BodyBlock, type BodyItem } from "./module-graph.js";
+import { nameIn } from "./nodes.js";
 
 const usesByStart = new WeakMap<FileDecls, Map<number, UseDecl[]>>();
 
@@ -46,7 +39,7 @@ function read(file: FileDecls, block: Node): BodyBlock | null {
 		const spaces = spacesOf(node);
 		const name = node.childForFieldName("name");
 		if (!name || spaces.length === 0) return;
-		const key = nameOf(source, name);
+		const key = nameIn(source, name);
 		const item = items.get(key) ?? { type: [], value: [] };
 		for (const ns of spaces) item[ns].push({ node, gated, modifier });
 		items.set(key, item);

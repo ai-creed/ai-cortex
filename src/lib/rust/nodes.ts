@@ -1,4 +1,5 @@
 import type { Node, Tree } from "web-tree-sitter";
+import { plain } from "./lexer.js";
 
 /** The types that `nodesOf` can be asked for. A search for `ERROR` drops all others, so it is not one of them. */
 export const NODE_TYPES = [
@@ -66,9 +67,9 @@ export function unparsedIn(node: Node): Node[] {
 	return node.children.flatMap((child) => (child ? unparsedIn(child) : []));
 }
 
-/** The name that a node writes. `r#go` and `go` are one name. */
+/** The name that a node writes. */
 export const nameIn = (source: string, node: Node): string =>
-	source.slice(node.startIndex, node.endIndex).replace(/^r#/u, "");
+	plain(source.slice(node.startIndex, node.endIndex));
 
 const isError = (node: Node | null, token: string): boolean =>
 	node?.type === "ERROR" &&

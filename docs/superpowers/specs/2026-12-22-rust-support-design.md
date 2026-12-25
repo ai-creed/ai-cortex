@@ -97,7 +97,10 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   is known to have that type, so `s.go()` stays unproved. Where a call may run any
   `impl` of a trait from outside the repo, this one counts like the others:
   `Default::default()` is unproved beside `impl Default for ty!()`.
-- `r#type` is stored as `type`. Tuple fields and `const _` are not emitted.
+- `r#type` is stored as `type`. Tuple fields and `const _` are not emitted. In
+  every comparison `r#Box` and `Box` are one name, also in the lists of what std
+  has. `r#dyn` and other words with a meaning of their own are only names with
+  their `r#`. The rules of a macro tell the word `go` from `r#go`, as rustc does.
 - Items inside a function body are not emitted, matching the index contract. A
   call to such an item must not be linked to a same-named item outside it.
 - A trait method without a body and a function in an `extern` block have

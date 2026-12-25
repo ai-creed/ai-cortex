@@ -25,7 +25,7 @@ import {
 	resolvePath,
 	type Scope,
 } from "../modules.js";
-import { nodesOf } from "../nodes.js";
+import { nameIn, nodesOf } from "../nodes.js";
 import { behindMacros } from "../renames.js";
 import { type Names, type Ty, typeOf, unknownOf } from "../types.js";
 import { repoNamesOf } from "../values.js";
@@ -51,7 +51,7 @@ export const textOf = (walk: Walk, node: Node): string =>
 	walk.file.source.slice(node.startIndex, node.endIndex);
 
 export const nameOf = (walk: Walk, node: Node): string =>
-	textOf(walk, node).replace(/^r#/u, "");
+	nameIn(walk.file.source, node);
 
 /** The listed macro in place of whose arguments a node stands. */
 export const macroAt = (

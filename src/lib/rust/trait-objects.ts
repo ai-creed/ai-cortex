@@ -1,5 +1,5 @@
 // The trait objects in the text of a macro. `D` in `dyn D` names an object there, which is another type than the trait.
-import { isIdentifier, type Token } from "./lexer.js";
+import { isIdentifier, plain, type Token } from "./lexer.js";
 import { Tokens } from "./macro-tokens.js";
 import { words } from "./std-table.js";
 
@@ -42,11 +42,9 @@ function isPointedTo(
 	return textAt(isLifetime(at) ? at - 1 : at) === "&";
 }
 
-const plain = (token: Token): string => token.text.replace(/^r#/u, "");
-
 /** The names in some tokens, without those of trait objects. */
 export const plainNamesOf = (tokens: readonly Token[]): string[] =>
-	tokens.filter(isIdentifier).map(plain);
+	tokens.filter(isIdentifier).map(({ text }) => plain(text));
 
 /** The place behind the trait object whose `dyn` stands at `i`. */
 function behindObject(tokens: Tokens, i: number): number {
@@ -74,7 +72,7 @@ export function objectsOf(
 			);
 	return tokens
 		.filter((token, i) => isInObject[i] && isIdentifier(token))
-		.map((token) => objectOf(plain(token)));
+		.map((token) => objectOf(plain(token.text)));
 }
 
 /** The names in some tokens. A trait object that may be the type of an `impl` has two, as `D` and `dyn D`. */

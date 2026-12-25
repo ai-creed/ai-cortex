@@ -5,6 +5,7 @@ import { coversAll, eitherOf, opposite, type Ways } from "./cfg.js";
 import type { CrateConditions, Held, Verdict } from "./conditions.js";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
 import type { Entry as ListEntry } from "./lists.js";
+import { nameIn } from "./nodes.js";
 import { versionFits } from "./std-table.js";
 
 export type Resolution =
@@ -318,15 +319,13 @@ export function segmentsIn(node: Node | null, source: string): string[] | null {
 		case "super":
 		case "crate":
 		case "metavariable":
-			return [textIn(source, node).replace(/^r#/u, "")];
+			return [nameIn(source, node)];
 		case "scoped_identifier":
 		case "scoped_type_identifier": {
 			const head = node.childForFieldName("path");
 			const name = node.childForFieldName("name");
 			const before = head ? segmentsIn(head, source) : [""];
-			return before && name
-				? [...before, textIn(source, name).replace(/^r#/u, "")]
-				: null;
+			return before && name ? [...before, nameIn(source, name)] : null;
 		}
 		default:
 			return null;

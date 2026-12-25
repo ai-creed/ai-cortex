@@ -3,9 +3,8 @@ import type { Node } from "web-tree-sitter";
 import { attributesAt, runsMacro } from "./attributes.js";
 import type { Crate } from "./cargo.js";
 import type { FileDecls } from "./declarations.js";
-import { lexRust, renamedIn, type Token } from "./lexer.js";
+import { lexRust, plain, renamedIn, type Token } from "./lexer.js";
 import { type Logging, loggingIn, NOT_LOGGING } from "./logging.js";
-import { plain } from "./macro-bindings.js";
 import { type Budget, budgetFor, expand, textsOf } from "./macro-expansion.js";
 import {
 	type Definition,

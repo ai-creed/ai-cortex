@@ -1,4 +1,10 @@
-export type Token = { start: number; end: number; text: string }; // offsets are JS string indices
+/** Offsets are JS string indices. `isRaw`: the name had an `r#`, which `withPlainNames` took. */
+export type Token = {
+	start: number;
+	end: number;
+	text: string;
+	isRaw?: true;
+};
 /** How much was read of one or more sources. Reading stops when `tokens` passes `most`. */
 export type LexedSize = { tokens: number; most: number };
 export type CallToken = {
@@ -16,6 +22,16 @@ export const KEYWORDS = new Set(
 		" ",
 	),
 );
+
+// The other words that have a meaning of their own in some place or edition. Written `r#dyn` or `r#union` they are names.
+const MORE_WORDS = new Set(
+	"_ abstract async auto await become box builtin default do final gen macro macro_rules override priv raw safe try typeof union unsized virtual yield".split(
+		" ",
+	),
+);
+
+// What stands for the `r#` of a name: spaces that real code does not have.
+const RAW_MARK = "\v\v";
 
 const SPACE = /\s+/y;
 const STRING_OPEN = /(?:[bc]?r(#*)|[bc]?)"/y;
@@ -180,7 +196,10 @@ export function lexRust(
 		} else if (matchAt(NUMBER, source, i)) {
 			push(NUMBER.lastIndex);
 		} else if (matchAt(IDENTIFIER, source, i)) {
+			const before = isPrefixed(source, i) ? i - 1 : i;
+			const isRaw = source.startsWith(RAW_MARK, before - RAW_MARK.length);
 			push(IDENTIFIER.lastIndex);
+			if (isRaw) tokens.at(-1)!.isRaw = true;
 		} else if (matchAt(PUNCTUATION, source, i)) {
 			push(PUNCTUATION.lastIndex);
 		} else {
@@ -197,9 +216,34 @@ export function isIdentifier(token: Token): boolean {
 	);
 }
 
-export function plainName(text: string): string {
-	return text.startsWith("r#") ? text.slice(2) : text;
+/** The name that a word writes: `r#go` and `go` are one name. */
+export const plain = (word: string): string =>
+	word.startsWith("r#") ? word.slice(2) : word;
+
+/**
+ * The source with one spelling of each name, so that every comparison sees `r#Box` as `Box`. No character moves. The
+ * `r#` stays in front of a word that would have another meaning without it.
+ */
+export function withPlainNames(source: string): string {
+	if (!/r#[_\p{XID_Start}]/u.test(source)) return source;
+	const parts: string[] = [];
+	let done = 0;
+	for (const token of lexRust(source)) {
+		const { start, text } = token;
+		const name = plain(text);
+		if (name === text || !isIdentifier(token)) continue;
+		if (KEYWORDS.has(name) || MORE_WORDS.has(name)) continue;
+		const before = isPrefixed(source, start) ? source[start - 1] : "";
+		parts.push(source.slice(done, start - before.length), RAW_MARK, before);
+		done = start + RAW_MARK.length;
+	}
+	return parts.join("") + source.slice(done);
 }
+
+/** Whether a sign that may not be cut off from the name at `start` is in front of it: `$name`, or `1.name`. */
+const isPrefixed = (source: string, start: number): boolean =>
+	source[start - 1] === "$" ||
+	(source[start - 1] === "." && source[start - 2] !== ".");
 
 /** Token index of each closed `(`, `[` and `{`, mapped to the index of its closer. */
 export function matchingBrackets(
@@ -285,7 +329,7 @@ export function callTokens(tokens: Token[]): CallToken[] {
 		if (tokens[open]?.text !== "(") return;
 		const close = pairs.get(open);
 		calls.push({
-			name: plainName(token.text),
+			name: plain(token.text),
 			start: token.start,
 			nameEnd: token.end,
 			close:
@@ -327,7 +371,7 @@ export function renamedIn(
 			if (tokens[i]!.text !== "as") continue;
 			const [original, name] = [tokens[i - 1]!, tokens[i + 1]];
 			if (name && isIdentifier(original) && isIdentifier(name))
-				found.push([plainName(name.text), plainName(original.text)]);
+				found.push([plain(name.text), plain(original.text)]);
 		}
 	}
 	return found;

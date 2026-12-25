@@ -11,7 +11,7 @@ import {
 	scopeAt,
 } from "./module-graph.js";
 import { resolvePath, type Scope } from "./modules.js";
-import { boundsIn, childrenOf, dynBefore } from "./nodes.js";
+import { boundsIn, childrenOf, dynBefore, nameIn } from "./nodes.js";
 import { PRIMITIVES, STD_CRATES } from "./prelude.js";
 import { aliased, behind, DEP_ALIASES, STD_TYPES, words } from "./std-table.js";
 
@@ -140,10 +140,7 @@ const CONST_ARGUMENTS = words(
 );
 
 const textOf = (context: Context, node: Node): string =>
-	context.graph.files
-		.get(context.scope.file)!
-		.source.slice(node.startIndex, node.endIndex)
-		.replace(/^r#/u, "");
+	nameIn(context.graph.files.get(context.scope.file)!.source, node);
 
 /** The segments of a path, with the generic arguments of the last one. */
 function pathOf(context: Context, node: Node): Path | null {

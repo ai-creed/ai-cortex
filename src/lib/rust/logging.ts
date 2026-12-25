@@ -6,7 +6,7 @@ import {
 	type FileDecls,
 	type UseDecl,
 } from "./declarations.js";
-import { lexRust } from "./lexer.js";
+import { lexRust, plain } from "./lexer.js";
 import { type Known, mayLeave, rootOf } from "./macro-statements.js";
 import {
 	addTo,
@@ -77,9 +77,10 @@ function broughtInMacros({ source, tree }: FileDecls): Brought[] {
 					found.push({ name: isShown ? name : "*", path });
 				}
 			if (token.text !== "extern" || next !== "crate") return;
-			const crate = tokens[i + 2]?.text ?? "";
+			const nameAt = (at: number): string => plain(tokens[at]?.text ?? "");
+			const crate = nameAt(i + 2);
 			const path = ["", isName(crate) ? crate : NO_NAME];
-			const alias = tokens[i + 3]?.text === "as" && tokens[i + 4]?.text;
+			const alias = tokens[i + 3]?.text === "as" && nameAt(i + 4);
 			found.push({ name: "*", path }, { name: alias || path[1], path });
 		});
 	}

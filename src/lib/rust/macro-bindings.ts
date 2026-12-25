@@ -1,4 +1,4 @@
-import { isIdentifier, KEYWORDS, lexRust } from "./lexer.js";
+import { isIdentifier, KEYWORDS, lexRust, plain } from "./lexer.js";
 import { words } from "./std-table.js";
 
 const LITERAL = '"'; // stands for a string or a character, which the lexer leaves out
@@ -18,7 +18,6 @@ const STARTS_OPERAND = words(`( [ { .. ..= ${LITERAL}`);
 
 export const isWord = (text = ""): boolean =>
 	/^(?:r#)?[_\p{XID_Start}]/u.test(text);
-export const plain = (word: string): string => word.replace(/^r#/u, "");
 const isNumber = (text = ""): boolean => /^\d/u.test(text);
 
 function textsOf(source: string): string[] {

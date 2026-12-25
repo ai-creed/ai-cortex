@@ -40,7 +40,6 @@ import {
 	resolve,
 	scopeOf,
 	segmentsOf,
-	textOf,
 	typeNames,
 	written,
 	writtenBy,
@@ -104,7 +103,8 @@ export function expect(walk: Walk, node: Node | null, read: () => Ty): void {
 			return;
 		case "call_expression": {
 			const callee = node.childForFieldName("function");
-			if (callee && HANDS_ON.has(textOf(walk, callee)))
+			const path = callee && segmentsOf(walk, callee);
+			if (path && HANDS_ON.has(path.join("::")))
 				each(node.childForFieldName("arguments"), () => {
 					const type = read();
 					return [

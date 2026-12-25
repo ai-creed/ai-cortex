@@ -1,7 +1,12 @@
 // The macros that other macros define or rename. A call that is matched to a rule shows them: it is written out, and what
 // it writes is read in turn. Of any other call each word may be the name of one.
-import { isIdentifier, lexRust, renamedIn, type Token } from "./lexer.js";
-import { plain } from "./macro-bindings.js";
+import {
+	isIdentifier,
+	lexRust,
+	plain,
+	renamedIn,
+	type Token,
+} from "./lexer.js";
 import {
 	type Budget,
 	budgetFor,

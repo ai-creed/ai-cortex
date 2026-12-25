@@ -3,9 +3,15 @@ import { rangeFromNode } from "../adapters/_range.js";
 import type { SymbolKind, SymbolNode } from "../models.js";
 import { type Attribute, attributesIn } from "./attributes.js";
 import { symbolKey } from "../symbols.js";
-import { lexRust } from "./lexer.js";
+import { lexRust, plain } from "./lexer.js";
 import { gatedIn } from "./lists.js";
-import { boundsIn, childrenOf, nodesOf, type NodeType } from "./nodes.js";
+import {
+	boundsIn,
+	childrenOf,
+	nameIn,
+	nodesOf,
+	type NodeType,
+} from "./nodes.js";
 
 export type Decl = {
 	key: string;
@@ -156,7 +162,7 @@ export function readVisibility(node: Node, source: string): Visibility {
 	if (!modifier) return PRIVATE;
 	const words = lexRust(
 		source.slice(modifier.startIndex, modifier.endIndex),
-	).map((token) => token.text.replace(/^r#/u, ""));
+	).map((token) => plain(token.text));
 	if (words[0] === "crate") return { visibility: ["crate"], exported: true };
 	const path = words
 		.slice(1)
@@ -187,7 +193,7 @@ export function collectDeclarations(
 	// The parsed text may be masked, so every name is read from the source.
 	const textOf = (node: Node): string =>
 		source.slice(node.startIndex, node.endIndex);
-	const nameOf = (node: Node): string => textOf(node).replace(/^r#/u, "");
+	const nameOf = (node: Node): string => nameIn(source, node);
 	const qualified = (context: Context, name: string): string =>
 		[context.owner ?? context.modPath.join("."), name]
 			.filter(Boolean)

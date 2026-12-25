@@ -4,9 +4,10 @@ import { rangeFromNode } from "../adapters/_range.js";
 import type { RefEdge } from "../models.js";
 import { blocksAround } from "./blocks.js";
 import type { FileDecls, UseDecl } from "./declarations.js";
+import { plain } from "./lexer.js";
 import { type ModuleGraph, modulesAt } from "./module-graph.js";
 import { localBlocks } from "./module-imports.js";
-import { nodesOf } from "./nodes.js";
+import { nameIn, nodesOf } from "./nodes.js";
 import { callers } from "./sweep.js";
 import { isGenericAt, resolveAt } from "./token-paths.js";
 
@@ -20,7 +21,7 @@ const DECLARING = new Set(
 );
 
 const textOf = (file: FileDecls, node: Node): string =>
-	file.source.slice(node.startIndex, node.endIndex).replace(/^r#/u, "");
+	nameIn(file.source, node);
 
 // `Node.parent` walks down from the root, so each rise asks for it once: deeply nested types were slow to read.
 const isField = (parent: Node, node: Node, field: string): boolean =>
@@ -79,7 +80,7 @@ function typeKey(
 			? textOf(file, parent)
 					.replace(/<.*>/su, "")
 					.split("::")
-					.map((part) => part.trim().replace(/^r#/u, ""))
+					.map((part) => plain(part.trim()))
 			: [textOf(file, node)];
 	const found = resolveAt(graph, file, node.startIndex, path, "type");
 	if (found.kind !== "decls") return undefined;

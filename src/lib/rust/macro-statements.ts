@@ -1,6 +1,5 @@
 // What a macro does to the names of the block in which it is a statement, read from the statements that it writes.
-import { KEYWORDS } from "./lexer.js";
-import { plain } from "./macro-bindings.js";
+import { KEYWORDS, plain } from "./lexer.js";
 import type { Tokens } from "./macro-tokens.js";
 import { STD_CRATES } from "./prelude.js";
 import { LISTED_MACROS } from "./source.js";
@@ -327,7 +326,7 @@ export function pathTo(
 		}
 		start--;
 		const isGiven = tokens.isVariable(start - 1);
-		path.unshift(`${isGiven ? "$" : ""}${tokens.text(start)}`);
+		path.unshift(`${isGiven ? "$" : ""}${plain(tokens.text(start))}`);
 		if (tokens.text(start - 1) === "$") start--;
 	}
 	return { path, start };

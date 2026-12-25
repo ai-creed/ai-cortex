@@ -3,9 +3,9 @@ import {
 	KEYWORDS,
 	lexRust,
 	matchingBrackets,
+	plain,
 	type Token,
 } from "./lexer.js";
-import { plain } from "./macro-bindings.js";
 
 export const LITERAL = '"'; // starts the text of a string or a char
 // What the lexer gives as several tokens and rustc as one.
@@ -274,6 +274,7 @@ export class Tokens {
 			const mark = this.opaque.get(i);
 			if (mark) parts.push(mark.kind, String(mark.end - i));
 			if (this.isLifetime(i)) parts.push("'");
+			if (this.list[i]?.isRaw) parts.push("r#");
 			parts.push(this.text(i), this.operatorAt(i));
 		}
 		return parts.join("\0");

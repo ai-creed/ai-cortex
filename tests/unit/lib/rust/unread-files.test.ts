@@ -81,6 +81,11 @@ describe("code that is not read", () => {
 			{ "src/t.in": "mk!();" },
 		],
 		[
+			"a file that a macro includes by the raw name it is given",
+			'macro_rules! wrapper { ($m:ident) => { $m!("t.in"); } } wrapper!(r#include);',
+			{ "src/t.in": "mk!();" },
+		],
+		[
 			"a file in the folder of the call and not in that of the macro",
 			"#[macro_use] mod inc; #[macro_use] mod a;",
 			{

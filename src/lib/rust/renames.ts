@@ -1,8 +1,7 @@
 // The functions behind a name that a macro brings into a module, where the module tree has no path to them.
 import type { Node } from "web-tree-sitter";
 import type { FileDecls, UseDecl } from "./declarations.js";
-import { lexRust, matchingBrackets, type Token } from "./lexer.js";
-import { plain } from "./macro-bindings.js";
+import { lexRust, matchingBrackets, plain, type Token } from "./lexer.js";
 import {
 	addTo,
 	KEYWORD_SEGMENTS,
