@@ -590,7 +590,7 @@ function textsRead(
 			if (by !== undefined) {
 				if (isImpl(tokens, i)) implementing.add(by);
 				if (tokens.text(i) === "dyn") making.add(by);
-				if (tokens.moduleAt(i)?.isFile) bringing.add(by);
+				if (tokens.moduleAt(i)?.mayBeFile) bringing.add(by);
 				const knownHere = (): Known => knownIn(list[0], i);
 				if (mayRunUnread(knownHere, tokens, i, attributes.get(by)!))
 					opaque.add(by);

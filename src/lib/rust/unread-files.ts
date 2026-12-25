@@ -54,6 +54,9 @@ function pathsBefore(tokens: Tokens, i: number): ModulePath[] | null {
 	return pathsFrom(written);
 }
 
+const hasPath = (paths: readonly ModulePath[] | null): boolean =>
+	!paths || paths.some(({ path }) => path !== null);
+
 /** Reads which files the `mod` lines and the `include!`s of a file name. */
 class Reader {
 	private readonly all: Macros;
@@ -155,9 +158,13 @@ class Reader {
 				}
 				const module = tokens.moduleAt(i);
 				if (module) {
-					const { name = "", open, isFile } = module;
-					const paths = name === "" ? null : pathsBefore(tokens, i);
-					if (isFile && !this.readModule(homes, name, paths)) return false;
+					const { name = "", open, isFile, mayBeFile } = module;
+					const written = pathsBefore(tokens, i);
+					const paths = name === "" ? null : written;
+					// The macro may write the `;`. Without a `path` the file is one of Rust, or rustc rejects the line.
+					const isGiven = i < foreignUntil && mayBeFile && hasPath(written);
+					if ((isFile || isGiven) && !this.readModule(homes, name, paths))
+						return false;
 					const end = tokens.closers.get(open ?? -1);
 					if (end !== undefined)
 						around.push({ end, homes: homesInside(homes, name, paths) });

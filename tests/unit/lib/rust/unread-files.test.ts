@@ -113,6 +113,61 @@ describe("code that is not read", () => {
 		expect(await helpersIn(items, more)).toEqual(UNPROVED);
 	});
 
+	const GEN = '#[macro_use] #[path = "t.in"] mod gen';
+	it.each<[string, string]>([
+		["a call of a macro of another crate", `dep::cat!(${GEN});`],
+		["an attribute of another crate", `#[pm::put(${GEN})] struct Q;`],
+		["a call with more behind it", `dep::cat!(${GEN}, 1);`],
+		["a call with a type behind it", `dep::cat!(${GEN}: u8);`],
+		["a call with `pub`", `dep::cat!(${GEN.replace("mod", "pub mod")});`],
+		[
+			"a call with a cfg_attr",
+			'dep::cat!(#[macro_use] #[cfg_attr(all(), path = "t.in")] mod gen);',
+		],
+		["a call in a call", `dep::cat!(dep::cat!(${GEN}));`],
+		["a call in a body", `fn other() { dep::cat!(${GEN}); }`],
+		[
+			"a call in an inline module",
+			`#[macro_use] mod a { dep::cat!(${GEN.replace("t.in", "../t.in")}); }`,
+		],
+		[
+			"a call in the rules of a macro",
+			`macro_rules! w { () => { dep::cat!(${GEN}); } } w!();`,
+		],
+		[
+			"a call in the rules of a macro that is given the name",
+			`macro_rules! w { ($n:ident) => { dep::cat!(${GEN.replace("gen", "$n")}); } } w!(gen);`,
+		],
+		[
+			"a call in the rules of a macro that is given the attributes",
+			`macro_rules! w { ($(#[$m:meta])* $n:ident) => { dep::cat!($(#[$m])* mod $n); } } w!(${GEN.replace("mod gen", "gen")});`,
+		],
+		[
+			"a call in the rules of a macro that is given the line",
+			`macro_rules! w { ($($t:tt)*) => { dep::cat!($($t)*); } } w!(${GEN});`,
+		],
+	])("is there by a `mod` without a `;` in %s", async (_n, items) => {
+		const files = { "src/t.in": "mk!();" };
+		expect(await helpersIn(items, files)).toEqual(UNPROVED);
+	});
+
+	it.each<[string, string]>([
+		[
+			"the path of a file of Rust",
+			`dep::cat!(${GEN.replace("t.in", "t.rs")});`,
+		],
+		["no path", "dep::cat!(#[macro_use] mod t);"],
+		["a body", 'dep::cat!(#[path = "t.in"] mod t { fn f() {} });'],
+		["a path in another attribute", 'dep::cat!(#[doc = "t.in"] mod t);'],
+		[
+			"a path in the matcher of a macro",
+			'macro_rules! w { ($(#[$m:meta])* mod $n:ident) => { mod $n { fn f() {} } } } w!(#[doc = "a"] mod t);',
+		],
+	])("is not there by a `mod` without a `;` and with %s", async (_n, items) => {
+		const files = { "src/t.in": "mk!();", "src/t.rs": "" };
+		expect(await helpersIn(items, files)).toEqual(LINKED);
+	});
+
 	const WITH_ITEMS =
 		'macro_rules! inc { ($($t:tt)*) => { $($t)* include!("t.in"); } }';
 	const WRITES = "macro_rules! w { ($($t:tt)*) => { $($t)* } }";
