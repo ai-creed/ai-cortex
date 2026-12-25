@@ -213,6 +213,91 @@ pub fn call(d: &D) { d.w.go(); }`;
 	},
 );
 
+const GATED = "pub struct W<#[cfg(x)] T=u8, U=u16>(pub U, #[cfg(x)] pub T);";
+const TWO =
+	"pub trait A { fn go(&self) {} } pub trait B { fn go(&self) {} } impl A for W<u8> {} impl B for W<u16> {}";
+const own = (type: string): string => `impl ${type} { pub fn go(&self) {} }`;
+
+it.each([
+	["two traits", `${GATED} ${TWO}`, "let w: W = make(); w.go()", "::go"],
+	[
+		"two impls of the type",
+		`${GATED} ${own("W<u8>")} ${own("W<u16>")}`,
+		"let w: W = make(); w.go()",
+		"W.go#0",
+	],
+	[
+		"an alias",
+		`${GATED} ${TWO} type Al = W;`,
+		"let w: Al = make(); w.go()",
+		"::go",
+	],
+	[
+		"a type around it",
+		`${GATED} ${TWO.replace("W<u8>", "Vec<W<u8>>").replace("W<u16>", "Vec<W<u16>>")}`,
+		"let w: Vec<W> = make(); w.go()",
+		"::go",
+	],
+	[
+		"a bound",
+		`${GATED} pub trait M {} impl M for W<u8> {} ${TWO.replace("impl A for W<u8>", "impl<T: M> A for (T,)").replace("W<u16>", "(W<u16>,)")}`,
+		"let w: (W,) = make(); w.go()",
+		"::go",
+	],
+	[
+		"one of two parameters",
+		`pub struct W<#[cfg(x)] T=u8, #[cfg(not(x))] S=u16>(#[cfg(x)] pub T, #[cfg(not(x))] pub S); ${TWO}`,
+		"let w: W = make(); w.go()",
+		"::go",
+	],
+])(
+	"does not prove one of the impls that a cfg on a parameter picks: %s",
+	async (_n, items, body, want) => {
+		const source = `${items} pub fn call() { ${body} }`;
+		expect(await calls(source, "go")).toEqual([want]);
+	},
+);
+
+it.each([
+	[
+		"both are of one trait",
+		`${GATED} pub trait A { fn go(&self) {} } impl A for W<u8> {} impl A for W<u16> {}`,
+		"let w: W = make(); w.go()",
+		"A.go",
+	],
+	["there is one", `${GATED} ${own("W")}`, "let w: W = make(); w.go()", "W.go"],
+	[
+		"one is for all arguments",
+		`${GATED} ${own("<U> W<U>")}`,
+		"let w: W = make(); w.go()",
+		"W.go",
+	],
+	[
+		"another parameter tells them apart",
+		`pub struct W<U, #[cfg(x)] T=u8>(pub U, #[cfg(x)] pub T); ${TWO}`,
+		"let w: W<u8> = make(); w.go()",
+		"A.go",
+	],
+	[
+		"it is the type of a field",
+		`pub struct K; ${own("K")} pub struct L; ${own("L")} pub struct D<#[cfg(x)] T=K, U=L>(pub U, #[cfg(x)] pub T);`,
+		"#[cfg(x)] { let d: D = make(); d.1.go(); }",
+		"K.go",
+	],
+	[
+		"the cfg always holds",
+		`${GATED.replaceAll("cfg(x)", "cfg(all())")} ${TWO}`,
+		"let w: W = make(); w.go()",
+		"A.go",
+	],
+])(
+	"links beside a parameter under a cfg where %s",
+	async (_n, items, body, want) => {
+		const source = `${items} pub fn call() { ${body} }`;
+		expect(await calls(source, "go")).toEqual([want]);
+	},
+);
+
 const REFS = `
 use super::Foo;
 pub trait Bar { fn bar(&self); }

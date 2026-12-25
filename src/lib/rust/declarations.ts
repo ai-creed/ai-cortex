@@ -4,6 +4,7 @@ import type { SymbolKind, SymbolNode } from "../models.js";
 import { type Attribute, attributesIn } from "./attributes.js";
 import { symbolKey } from "../symbols.js";
 import { lexRust } from "./lexer.js";
+import { gatedIn } from "./lists.js";
 import { boundsIn, childrenOf, nodesOf, type NodeType } from "./nodes.js";
 
 export type Decl = {
@@ -15,6 +16,7 @@ export type Decl = {
 	node: Node;
 	symbol: SymbolNode;
 	visibility: "pub" | readonly string[]; // ["self"] private, ["crate"], ["super"], or the path of pub(in path)
+	gated: ReadonlySet<number>; // the places of the type parameters that have a `cfg`, so that they may not be there
 };
 
 export type FileDecls = {
@@ -228,6 +230,7 @@ export function collectDeclarations(
 			node,
 			symbol,
 			visibility: visibility.visibility,
+			gated: gatedIn(node.childForFieldName("type_parameters"), source),
 		};
 		out.decls.push(decl);
 		if (!context.owner && TYPE_KINDS.has(kind))

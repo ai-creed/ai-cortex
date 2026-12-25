@@ -94,6 +94,19 @@ export const isReceiver = (parameter: Node): boolean =>
 export const genericsIn = (list: Node | null, source: string): Entry[] =>
 	entriesOf(list, source).filter(({ node }) => !node.type.includes("lifetime"));
 
+const NO_PLACES: ReadonlySet<number> = new Set();
+
+/** The places of those in `genericsIn` that have a `cfg`. */
+export function gatedIn(
+	list: Node | null,
+	source: string,
+): ReadonlySet<number> {
+	if (!list || !source.slice(list.startIndex, list.endIndex).includes("#"))
+		return NO_PLACES;
+	const entries = genericsIn(list, source);
+	return new Set(entries.flatMap(({ gated }, i) => (gated ? [i] : [])));
+}
+
 /** What a predicate of a `where` clause bounds, without the `for<'a>` before it. */
 export function subjectOf(predicate: Node): Node | null {
 	const left = predicate.childForFieldName("left");

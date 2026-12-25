@@ -350,12 +350,15 @@ function allOf(
 	a: readonly Ty[],
 	b: readonly Ty[],
 	compare: (a: Ty, b: Ty) => Known,
+	gated?: ReadonlySet<number>, // the places of those that may not be there
 ): Known {
 	if (a.length !== b.length && (name === "tuple" || name === "fn")) return "no";
 	let known: Known = "yes";
 	for (let i = 0; i < Math.max(a.length, b.length); i++) {
-		if (a[i] && b[i]) known = least(known, compare(a[i], b[i]));
-		else if (a[i] && isParameter(a[i])) compare(a[i], UNKNOWN);
+		if (a[i] && b[i]) {
+			const here = compare(a[i], b[i]);
+			known = least(known, here === "no" && gated?.has(i) ? "maybe" : here);
+		} else if (a[i] && isParameter(a[i])) compare(a[i], UNKNOWN);
 		else {
 			const [written, rest] = a[i] ? [a[i], b] : [b[i], a];
 			// rustc infers the hasher of `HashMap::default()`, which names no argument at all.
@@ -407,7 +410,7 @@ function isSame(a: Ty, b: Ty): Known {
 	switch (a.k) {
 		case "repo":
 			return b.k === "repo" && a.decl.key === b.decl.key
-				? allOf(null, a.args, b.args, isSame)
+				? allOf(null, a.args, b.args, isSame, a.decl.gated)
 				: "no";
 		case "std": {
 			if (b.k !== "std" || a.name !== b.name) return "no";
@@ -451,12 +454,16 @@ export function match(pattern: Ty, actual: Ty, into: Bindings): Known {
 	}
 	if (pattern.k === "outside") return mayStandFor(pattern, actual);
 	if (actual.k === "outside") return mayStandFor(actual, pattern);
-	const all = (name: string | null, a: Ty[], b: Ty[]): Known =>
-		allOf(name, a, b, (one, other) => match(one, other, into));
+	const all = (
+		name: string | null,
+		a: Ty[],
+		b: Ty[],
+		gated?: ReadonlySet<number>,
+	): Known => allOf(name, a, b, (one, other) => match(one, other, into), gated);
 	switch (pattern.k) {
 		case "repo":
 			return actual.k === "repo" && actual.decl.key === pattern.decl.key
-				? all(null, pattern.args, actual.args)
+				? all(null, pattern.args, actual.args, pattern.decl.gated)
 				: "no";
 		case "std":
 			return actual.k === "std" && actual.name === pattern.name
