@@ -452,6 +452,79 @@ pub fn run() { info!(def, helper); helper(); }`,
 		expect(await goUnder(attribute, items, body)).toEqual(["::go"]);
 	});
 
+	const YZ =
+		"macro_rules! bind { ($n:ident) => { let $n = Y; } } struct Z; impl Z { fn go(self) {} } struct Y; impl Y { fn go(self) {} }";
+	const RUN_JOURNAL = `fn run() { let x = Z; ${JOURNAL} x.go(); }`;
+	const goInRun = (source: string): Promise<string[]> =>
+		callsOf({ ...BOTH, "src/lib.rs": source }, "src/lib.rs::run", "go");
+
+	const LINE_BEHIND_LINE = `mod m { ${X} pub use log as journal; pub use dep::g::*; } use dep::g::*; #[cfg(y)] use m::journal; ${YZ}`;
+	const ONE_OF_TWO_MODULES = `mod a { ${X} pub use log as journal; pub use dep::g::*; } mod b { #[cfg(y)] pub use log as journal; pub use dep::g::*; } #[cfg(p)] use a::journal; #[cfg(not(p))] use b::journal; ${YZ}`;
+
+	it.each([
+		["the line has a cfg of its own", X, LINE_BEHIND_LINE],
+		["there is one line for each build", X, ONE_OF_TWO_MODULES],
+		["there is one line for each build", "#[cfg(p)]", ONE_OF_TWO_MODULES],
+	])(
+		"may be another one behind a re-export under a cfg where %s, as under %s",
+		async (_n, attribute, items) => {
+			const source = `${items} ${attribute} ${RUN_JOURNAL}`;
+			expect(await goInRun(source)).toEqual(["::go"]);
+		},
+	);
+
+	it.each([
+		["#[cfg(all(x, y))]", LINE_BEHIND_LINE],
+		["#[cfg(all(x, p))]", ONE_OF_TWO_MODULES],
+		["#[cfg(all(y, not(p)))]", ONE_OF_TWO_MODULES],
+		["#[cfg(all(x, y))]", ONE_OF_TWO_MODULES],
+	])(
+		"is certain where %s holds for the re-export and for the line",
+		async (attribute, items) => {
+			const source = `${items} ${attribute} ${RUN_JOURNAL}`;
+			expect(await goInRun(source)).toEqual(["src/lib.rs::Z.go"]);
+		},
+	);
+
+	const RUN_LOG = "fn run() { let x = Z; log::info!(bind, x); x.go(); }";
+	const Z_GO = "src/lib.rs::Z.go";
+	it.each([
+		["another", X, "::go"],
+		["one of the two", NOT_X, Z_GO],
+		["either", "", "::go"],
+	])(
+		"is %s where a line under a cfg gives the name of log away, as under '%s'",
+		async (_n, attribute, want) => {
+			const source = `${X} use dep as log; ${YZ} ${attribute} ${RUN_LOG}`;
+			expect(await goInRun(source)).toEqual([want]);
+		},
+	);
+
+	it.each([
+		["another", X, "::go"],
+		["one of the two", NOT_X, "src/lib.rs::m.Z.go"],
+		["either", "", "::go"],
+	])(
+		"is %s in a module where extern crate does so, as under '%s'",
+		async (_n, attribute, want) => {
+			const source = `${X} extern crate dep as log; mod m { ${YZ} ${attribute} ${RUN_LOG} }`;
+			const files = { ...BOTH, "src/lib.rs": source };
+			expect(await callsOf(files, "src/lib.rs::m.run", "go")).toEqual([want]);
+		},
+	);
+
+	it.each([
+		["may be another one", NOT_X, "::go"],
+		["is certain under the cfg of the line", X, Z_GO],
+	])(
+		"%s where a line in the body stands before two globs",
+		async (_n, attribute, want) => {
+			const run = RUN_JOURNAL.replace("Z;", `Z; ${X} use log as journal;`);
+			const source = `use log::*; use dep::g::*; ${YZ} ${attribute} ${run}`;
+			expect(await goInRun(source)).toEqual([want]);
+		},
+	);
+
 	it("may be another one where the name of the crate log is given to that", async () => {
 		const source = inside("", "log::info!(bind, x);");
 		const files = manifest('log = { package = "dep", version = "1" }');

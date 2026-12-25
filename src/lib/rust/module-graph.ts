@@ -122,12 +122,14 @@ export type Target = (
 	| { kind: "decl"; decl: Decl }
 	| { kind: "module"; module: Module }
 	// `isTrait`: a table of a crate whose source was read says so. `isGuess`: no `Cargo.toml` has the crate, and a glob from
-	// another one may bring its name.
+	// another one may bring its name. `cases`: where `cfg` picks between crates, which are alike for a link, all of them,
+	// each under its own conditions. Only the first name of their paths counts.
 	| {
 			kind: "outside";
 			path: readonly string[];
 			isTrait?: true;
 			isGuess?: true;
+			cases?: readonly Target[];
 	  }
 	| { kind: "body"; item: Node } // an item of a function body, or a variant of one
 	// `made`: there is a macro that may define the name; "named": what can be read of it does so. `absent`: see `ABSENT`;
@@ -136,11 +138,7 @@ export type Target = (
 ) & {
 	only?: Ways; // it is there only where one of these holds
 	unless?: Ways; // something of the repo, which has the name where one of these holds, hides it there
-	others?: Others;
 };
-
-/** The crates outside the repo that have the name as well, where none of `unless` holds. For a link they are all alike. */
-export type Others = { crates: readonly string[]; unless: Ways };
 
 export type Visibility = Decl["visibility"];
 

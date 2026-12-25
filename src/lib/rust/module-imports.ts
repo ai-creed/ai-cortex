@@ -24,6 +24,7 @@ import {
 	resolveSegments,
 	startsAtRoot,
 	useBase,
+	withoutConditions,
 } from "./module-lookup.js";
 import { isOutsideModule, outsideIn } from "./module-outside.js";
 import { importOf } from "./module-tree.js";
@@ -34,10 +35,14 @@ const MAX_CHANGES = 32;
 // After that it is no longer known under which `cfg` it is there, which can change for longer than what it is.
 const MAX_CHANGES_OF_CFG = 8;
 
-const signature = (targets: Target[] | null): string =>
+const signature = (targets: readonly Target[] | null): string =>
 	targets
 		? targets
-				.map((t) => `${describe(t)}${t.only ? JSON.stringify(t.only) : ""}`)
+				.map((t) => {
+					const only = t.only ? JSON.stringify(t.only) : "";
+					const cases = t.kind === "outside" && t.cases;
+					return `${describe(t)}${only}${cases ? `(${signature(cases)})` : ""}`;
+				})
 				.join(",")
 		: "?";
 
@@ -53,9 +58,13 @@ type Pending = {
 /** `targets` with a condition of its own, which stays the same, for each that is not always there. */
 function withoutCfg({ imp, module }: Pending, targets: Target[]): Target[] {
 	const line = `${module.id} ${imp.use.node.startIndex} ${imp.name}`;
-	return targets.map((t) =>
-		t.only ? { ...t, only: [[untold(`${line} ${describe(t)}`)]] } : t,
-	);
+	return targets.map((target) => {
+		const t =
+			target.kind === "outside" && target.cases
+				? { ...target, cases: withoutConditions(target.cases) }
+				: target;
+		return t.only ? { ...t, only: [[untold(`${line} ${describe(t)}`)]] } : t;
+	});
 }
 
 /** Resolves an import again, and gives the namespaces in which that changed what it brings. */

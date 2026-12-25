@@ -21,7 +21,7 @@ import {
 	UNKNOWN,
 } from "./module-graph.js";
 import { localBlocks } from "./module-imports.js";
-import { aloneUnder, isAbsent, leftUnder } from "./module-lookup.js";
+import { casesUnder, isAbsent } from "./module-lookup.js";
 import { meaningsOf } from "./modules.js";
 import { nodesOf } from "./nodes.js";
 import { STD_CRATES } from "./prelude.js";
@@ -127,10 +127,7 @@ function declaredFor(crates: ReadonlySet<CrateContext>): ReadonlySet<string> {
 const leadThere = (targets: readonly Target[]): boolean =>
 	targets.length > 0 &&
 	targets.every(
-		(t) =>
-			t.kind === "outside" &&
-			!t.isGuess &&
-			[t.path[0], ...(t.others?.crates ?? [])].every((c) => CRATES.has(c)),
+		(t) => t.kind === "outside" && !t.isGuess && CRATES.has(t.path[0]),
 	);
 
 /** What a line of the source brings, once the imports are resolved: the macro, or the module behind a glob. */
@@ -146,12 +143,7 @@ function targetsOf(
 		const ns = use.glob || isCrateLine(use) ? "type" : "macro";
 		if (imports.length === 0) return [UNKNOWN];
 		const held = heldAt(graph, module, at);
-		return imports.flatMap((imp) =>
-			aloneUnder(
-				leftUnder(imp[ns] ?? [UNKNOWN], () => held),
-				held,
-			),
-		);
+		return imports.flatMap((imp) => casesUnder(imp[ns] ?? [UNKNOWN], held));
 	});
 }
 

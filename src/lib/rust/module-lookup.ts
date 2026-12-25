@@ -767,15 +767,17 @@ function cratesNamed(
 	);
 	const isSame = written.every((t) => describe(t) === describe(declared));
 	if (!isLeftOut || isSame) return written;
-	// Two crates from outside are alike here: neither gives a link.
-	if (leavesRepo([...written, declared])) return [declared];
 	const ways = lines.map((imp) => imp.conditions);
-	return [
+	const all = [
 		...lines.flatMap(({ type, conditions }) =>
 			(type ?? []).map((t) => reachedBy(t, { only: [conditions] })),
 		),
 		{ ...declared, unless: ways },
 	];
+	// Two crates from outside are alike here: neither gives a link.
+	return declared.kind === "outside" && leavesRepo(all)
+		? [{ ...declared, cases: joinCases(all) }]
+		: all;
 }
 
 /**
@@ -801,27 +803,48 @@ function orElsewhere(
 	);
 }
 
-/** The crates that `targets` may lead to. */
-const cratesOf = (targets: readonly Target[]): string[] => [
-	...new Set(
-		targets.flatMap((t) => [
-			...(t.kind === "outside" ? [t.path[0]] : []),
-			...(t.others?.crates ?? []),
-		]),
-	),
-];
+/** What each of `targets` may be, each with all the conditions for it. */
+const casesOf = (targets: readonly Target[]): Target[] =>
+	targets.flatMap((t) =>
+		t.kind === "outside" && t.cases
+			? t.cases.map((one) => reachedBy(one, t))
+			: [t],
+	);
+
+/** The crates of `cases`, and no longer under which `cfg` each of them is meant. */
+export function withoutConditions(cases: readonly Target[]): Target[] {
+	const crates = new Map<string, Target>();
+	for (const one of cases) {
+		if (one.kind !== "outside") continue;
+		const [crate] = one.path;
+		if (one.isGuess || !crates.has(crate))
+			crates.set(crate, {
+				...one,
+				path: [crate],
+				only: undefined,
+				unless: undefined,
+			});
+	}
+	return [...crates.keys()].sort().map((crate) => crates.get(crate)!);
+}
+
+/** The `cases` of a target from outside that is each of `targets` where that is there. */
+function joinCases(targets: readonly Target[]): Target[] {
+	const cases = unique(casesOf(targets).filter((t) => t.kind === "outside"));
+	return cases.length > MOST_WAYS ? withoutConditions(cases) : cases;
+}
 
 /** `targets` without the conditions under which alone each of them is there; elsewhere the name is one of `rest`. */
 function forAll(targets: Target[], rest: readonly Target[]): Target[] {
 	if (!targets.some((t) => t.only)) return targets;
-	const own = cratesOf(targets);
-	const crates = cratesOf(rest).filter((crate) => !own.includes(crate));
 	const unless = targets.flatMap((t) => t.only ?? ALWAYS);
-	return targets.map((t) => ({
-		...t,
-		only: undefined,
-		others: crates.length > 0 ? { crates, unless } : t.others,
-	}));
+	const elsewhere = rest.map((t) => reachedBy(t, { unless }));
+	const cases = joinCases([...targets, ...elsewhere]);
+	return targets.map((t) =>
+		t.kind === "outside"
+			? { ...t, only: undefined, cases }
+			: { ...t, only: undefined },
+	);
 }
 
 /** What a name means to a module that does not have it, besides what its globs bring. */
@@ -853,13 +876,9 @@ export function leftUnder(targets: Target[], held: () => Held): Target[] {
 	);
 }
 
-/** `targets` without the other crates that cannot be meant by code for which `held` holds. */
-export const aloneUnder = (targets: Target[], held: Held): Target[] =>
-	targets.map((t) =>
-		t.others && oneHolds(held, t.others.unless)
-			? { ...t, others: undefined }
-			: t,
-	);
+/** The same, where it counts to which crate outside the repo a target leads. */
+export const casesUnder = (targets: Target[], held: Held): Target[] =>
+	leftUnder(casesOf(targets), () => held);
 
 /** The first segment of a path: the blocks around it from the inside out, the module, crate names, then the prelude. */
 export function resolveFirst(
@@ -932,23 +951,29 @@ export function resolveFirst(
 		);
 	}
 	addDoubt(doubt, inModule);
+	const [glob, ...others] = doubt.outside;
 	// Behind an import from outside, all that globs from outside may bring is alike, and what a macro that does not hold
 	// the name may make does not count, as in `join`.
-	if (
+	const isAlike =
 		found.length > 0 &&
 		leavesRepo(found) &&
-		doubt.outside.length > 0 &&
-		!doubt.macros?.has(name)
-	) {
+		glob !== undefined &&
+		!doubt.macros?.has(name);
+	if (isAlike) {
 		doubt.macros = null;
-		doubt.outside = doubt.outside.slice(0, 1);
+		doubt.outside = [glob];
 	}
 	const mayBeCrate =
 		found.length === 0 &&
 		(first.length > 1 ||
 			(inUse && ns === "type" && isNothingElse(graph, module, blocks, first)));
-	const further = join(beyondModule(graph, module, first, doubt, mayBeCrate));
-	return found.length > 0 ? settled(further) : further;
+	const further = beyondModule(graph, module, first, doubt, mayBeCrate);
+	const isOfGlob = further.some((t) => t.kind === "outside" && t.path === glob);
+	const besideGlob = (isAlike && isOfGlob ? others : []).map(
+		(path): Target => ({ kind: "outside", path }),
+	);
+	const all = join([...further, ...besideGlob]);
+	return found.length > 0 ? settled(all) : all;
 }
 
 /** Whether a name in a `use` line has no meaning as a value or a macro. */
@@ -1249,13 +1274,20 @@ export function unique(targets: Target[]): Target[] {
 			found.set(key, target);
 			continue;
 		}
-		const others = same.others ?? target.others;
+		const joined = joinedWith(same, target);
 		if (same.only && same.only !== target.only) {
 			const only = target.only && fewest([...same.only, ...target.only]);
-			found.set(key, { ...same, only, others });
-		} else if (others !== same.others) found.set(key, { ...same, others });
+			found.set(key, { ...joined, only });
+		} else found.set(key, joined);
 	}
 	return [...found.values()];
+}
+
+/** `target` with the cases of `other` too, which is the same. */
+function joinedWith(target: Target, other: Target): Target {
+	if (target.kind !== "outside" || other.kind !== "outside") return target;
+	if (target.cases === other.cases) return target;
+	return { ...target, cases: joinCases([target, other]) };
 }
 
 /** `target::name` */
@@ -1267,13 +1299,13 @@ function step(
 	viewer: Module,
 ): Target[] {
 	if (target.kind === "outside") {
-		const { kind, path, isGuess, others } = target;
+		const { kind, path, isGuess, cases } = target;
 		return [
 			{
 				kind,
 				path: [...path, name],
 				...(isGuess && { isGuess }),
-				...(others && { others }),
+				...(cases && { cases }),
 			},
 		];
 	}

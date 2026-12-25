@@ -504,9 +504,11 @@ For the rule that a call takes:
   is never there does not count, and one of another crate that may be there leaves the
   macro unknown. A path is read by the same rule: with `use dep::*` and
   `#[cfg(x)] use log as journal`, `journal::info!` is known under `#[cfg(x)]` alone.
-  Without such a line the name alone tells, and only while nothing in the repo may bring another macro of that name: a line
-  for it from elsewhere, a glob or `#[macro_use]` that may lead to another crate, one of
-  these in a macro, or a file that is not read.
+  Where the `cfg` of several lines and re-exports picks between crates on the way of a
+  path, each crate counts under all the conditions on its own way. Without such a line the
+  name alone tells, and only while nothing in the repo may bring another macro of that
+  name: a line for it from elsewhere, a glob or `#[macro_use]` that may lead to another
+  crate, one of these in a macro, or a file that is not read.
 
 Macros that hand names to one another are followed through the repo until nothing
 changes. There is one budget for that, 2^20 names for the whole repo. When it is

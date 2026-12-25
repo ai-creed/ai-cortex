@@ -17,9 +17,9 @@ import {
 } from "./module-graph.js";
 import { localBlocks, resolveImports } from "./module-imports.js";
 import {
-	aloneUnder,
 	blockBrings,
 	type Brings,
+	casesUnder,
 	declsNamed,
 	isAbsent,
 	isAttributeOfStd,
@@ -248,10 +248,7 @@ export function meaningsOf(
 				undefined,
 				false,
 			);
-			return aloneUnder(
-				leftUnder(found, () => held[i]),
-				held[i],
-			);
+			return casesUnder(found, held[i]);
 		},
 	);
 	const all = unique(readings.flat());
