@@ -481,6 +481,25 @@ describe("Rust analysis of a repo", () => {
 		expect(out.symbols.map((s) => s.qualifiedName)).toEqual(["g"]);
 	});
 
+	it.each([".rs", "a/.rs"])(
+		"reads the other files beside one named %s",
+		async (name) => {
+			const read = async (source: string) =>
+				(
+					await extractCallGraph(
+						root,
+						[name, "b.rs"],
+						new Map([
+							[name, source],
+							["b.rs", "fn b() {}"],
+						]),
+					)
+				).symbols.map((s) => `${s.file}::${s.qualifiedName}`);
+			expect(await read("")).toEqual(["b.rs::b"]);
+			expect(await read("fn a() {}")).toEqual([`${name}::a`, "b.rs::b"]);
+		},
+	);
+
 	it("skips a file that fails and keeps the others", () => {
 		const failing = {
 			parse(source: string) {

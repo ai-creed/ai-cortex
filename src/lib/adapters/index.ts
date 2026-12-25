@@ -15,6 +15,11 @@ export function adapterForFile(filePath: string): LanguageAdapter | undefined {
 	return adapters.get(ext);
 }
 
+/** `ext` with its dot. */
+export function adapterForExtension(ext: string): LanguageAdapter | undefined {
+	return adapters.get(ext);
+}
+
 export function getAdapterForFile(filePath: string): LanguageAdapter | null {
 	return adapterForFile(filePath) ?? null;
 }

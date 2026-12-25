@@ -489,6 +489,15 @@ describe("refresh without Rust changes", () => {
 		);
 	});
 
+	it("keeps every Rust row when an empty file named .rs is added", async () => {
+		const { before, next, full } = await refresh((repo) =>
+			write(repo, ".rs", ""),
+		);
+		expect(next.files.map((f) => f.path)).toContain(".rs");
+		expect(sortedRows(next)).toEqual(sortedRows(full));
+		expect(rustRows(next)).toEqual(rustRows(before));
+	});
+
 	it("leaves no Rust row when the last .rs file goes", async () => {
 		const { next, full } = await refresh((repo) => {
 			for (const file of fs.readdirSync(repo, {

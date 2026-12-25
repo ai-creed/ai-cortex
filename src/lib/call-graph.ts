@@ -1,7 +1,11 @@
 // src/lib/call-graph.ts
 import fs from "node:fs";
 import path from "node:path";
-import { getAdapterForFile, adapterSupports } from "./adapters/index.js";
+import {
+	adapterForExtension,
+	adapterSupports,
+	getAdapterForFile,
+} from "./adapters/index.js";
 import { ensureAdapters } from "./adapters/ensure.js";
 import { extractImports } from "./import-graph.js";
 import { functionsFromSymbols } from "./symbols.js";
@@ -336,8 +340,9 @@ export function analyzeRustRepo(
 	filePaths: string[],
 	contentMap?: Map<string, string>,
 ): RepoAnalysis {
-	const rustFile = filePaths.find((f) => f.endsWith(".rs"));
-	const adapter = rustFile ? getAdapterForFile(rustFile) : null;
+	const hasRust = filePaths.some((f) => f.endsWith(".rs"));
+	// Not by a file of the repo: one that is named only `.rs` has no extension.
+	const adapter = hasRust ? adapterForExtension(".rs") : undefined;
 	if (!adapter?.analyzeRepo) return emptyAnalysis();
 
 	const contents = new Map<string, string>();
