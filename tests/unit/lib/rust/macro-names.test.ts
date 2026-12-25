@@ -751,6 +751,55 @@ pub fn run() { info!(def, helper); helper(); }`,
 		},
 	);
 
+	const Z = "#[derive(Debug)] pub struct Z; impl Z { pub fn go(&self) {} }";
+
+	it.each(
+		table(`
+		a parameter | - | log: &Z | log::info!("{:?}", log); log.go();
+		the variable of a loop | - | logs: &[Z] | for log in logs { log::info!("{:?}", log); log.go(); }
+		a variable of a let | - | x: &Z | let log = x; log::info!("{:?}", log); log.go();
+		the parameter of a closure | - | x: &Z | let f = |log: &Z| { log::info!("{:?}", log); log.go(); }; f(x);
+		a variable of a pattern | - | x: Option<&Z> | if let Some(log) = x { log::info!("{:?}", log); log.go(); }
+		a field of the short form | struct H { log: Z } | h: H | let H { log } = h; log::info!("{:?}", log); log.go();
+		a parameter called tracing | - | tracing: &Z | tracing::info!("{:?}", tracing); tracing.go();
+		another variable of the block | - | log: &Z, x: &Z | log::info!("{:?}", log); x.go();
+		one that format! is given | - | log: &Z | log::info!("{}", format!("{:?}", log)); log.go();
+		one that rules log | macro_rules! say { ${RULES} { log::info!($($t)*); } } | log: &Z | say!("{:?}", log); log.go();
+		a variable of the rules | macro_rules! say { ($e:expr) => { let log = $e; log::info!("{:?}", log); } } | x: &Z | say!(x); x.go();
+		one with the other name of the crate | use log as journal; | journal: &Z | journal::info!("{:?}", journal); journal.go();`),
+	)(
+		"knows log beside a variable of that name: %s",
+		async (_n, items, parameters, body) => {
+			const source = `${items === "-" ? "" : items} ${Z} pub fn run(${parameters}) { ${body} }`;
+			const files = {
+				...manifest('log = "0.4"\ntracing = "0.1"'),
+				"src/lib.rs": source,
+			};
+			expect(await callsOf(files, "src/lib.rs::run", "go")).toEqual([
+				"src/lib.rs::Z.go",
+			]);
+		},
+	);
+
+	it.each(
+		table(`
+		nothing else has it | - | log::info!(bind, x);
+		a glob may have it | use dep::*; | log::info!(bind, x);
+		an import has it in some builds | #[cfg(y)] use dep::journal as log; | log::info!(bind, x);
+		a function has it | fn log() {} | log::info!(bind, x);
+		rules log beside that | macro_rules! both { ($n:ident) => { log::trace!($n); dep::mk_mod!($n); } } | both!(log); log::info!(bind, x);
+		the rules of a macro have the path | ${SAY} | say!(bind, x);`),
+	)(
+		"does not know log where a macro is given the name and %s",
+		async (_n, items, call) => {
+			const source = inside(
+				items === "-" ? "" : items,
+				`dep::mk_mod!(log); ${call}`,
+			);
+			expect(await goIn(source, manifest('dep = "1"'))).toEqual(["::go"]);
+		},
+	);
+
 	const SAY_LOG =
 		'macro_rules! say { ($($t:tt)*) => { log::info!($($t)*); } } #[derive(Debug)] pub struct Z; impl Z { pub fn go(&self) {} } pub fn run(x: &Z) { say!("{:?}", x); x.go(); }';
 	/** A crate of a workspace with a manifest that has the lines for its dependencies. */

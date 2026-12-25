@@ -30,7 +30,7 @@ export type Outcome = {
 	mentioned: Set<string>; // the names that such a macro is given
 	alone: Set<string>; // those of them that stand alone
 	macros: Set<string>; // the macros of the repo that it is given, and so may run
-	mentions: boolean; // and it may be given those of the arguments
+	mentions: Set<string>; // it may be given those of the arguments too: the `startOf` its path
 	unseen: boolean; // it may bring what no name shows that it is given: the items of a file, or those behind a glob
 };
 
@@ -47,7 +47,7 @@ export const newOutcome = (): Outcome => ({
 	mentioned: new Set(),
 	alone: new Set(),
 	macros: new Set(),
-	mentions: false,
+	mentions: new Set(),
 	unseen: false,
 });
 
@@ -179,11 +179,35 @@ function addNames(
 	addAll(into.inPaths, inPaths);
 }
 
-/** Counts the words that a macro of another crate is given. */
+/** The first name of the path of a macro; "" where it has none before its own. */
+export const startOf = (path: readonly string[]): string =>
+	path.length > 1 ? path[0] : "";
+
+/**
+ * `words` without the one that the path of the macro starts with, as in `log::info!("{}", log)`: rustc takes no macro that
+ * gives this name to a module, a type or a crate where it is called. It may do so for the code that it is given, so the
+ * name counts where a path in there starts with it. `starts`: of all the macros that may be given the words.
+ */
+function withoutStart(words: Words, starts: ReadonlySet<string>): Words {
+	const [start] = starts;
+	if (starts.size !== 1 || !words.names.has(start) || words.inPaths.has(start))
+		return words;
+	const without = (names: ReadonlySet<string>): Set<string> =>
+		new Set([...names].filter((name) => name !== start));
+	return {
+		...words,
+		names: without(words.names),
+		alone: without(words.alone),
+	};
+}
+
+/** Counts the words that a macro of another crate is given. `starts`: see `withoutStart`. */
 export function addUnread(
 	into: Outcome,
-	{ names, inPaths, alone, macros, leads }: Words,
+	words: Words,
+	starts: ReadonlySet<string> = new Set(),
 ): void {
+	const { names, inPaths, alone, macros, leads } = withoutStart(words, starts);
 	into.unread = true;
 	into.unseen ||= leads;
 	addAll(into.mentioned, names);
@@ -203,8 +227,11 @@ export type Call = {
 };
 
 export const sizeOf = (outcome: Outcome): number => {
-	const { names, inPaths, mentioned, alone, macros } = outcome;
-	return names.size + inPaths.size + mentioned.size + alone.size + macros.size;
+	const { names, inPaths, mentioned, alone, macros, mentions } = outcome;
+	return [names, inPaths, mentioned, alone, macros, mentions].reduce(
+		(sum, { size }) => sum + size,
+		0,
+	);
 };
 
 /** Adds what a call of the macro that does `from` does. Tells whether that changed `into`. */
@@ -225,13 +252,13 @@ export function addCall(
 	addAll(into.alone, from.alone);
 	addAll(into.macros, from.macros);
 	if (from.given) addNames(into, call.words);
-	if (from.mentions) addUnread(into, call.words);
+	if (from.mentions.size > 0) addUnread(into, call.words, from.mentions);
 	if (!call.isForeign && (call.holdsNames || from.effect === "every"))
 		into.effect = stronger(into.effect, from.effect);
 	if (call.holdsNames) {
 		into.given ||= from.given;
 		into.runsGiven ||= from.runsGiven;
-		into.mentions ||= from.mentions;
+		addAll(into.mentions, from.mentions);
 	}
 	return (
 		sizeOf(into) > size ||
@@ -413,7 +440,8 @@ class StatementReader {
 	private words = NO_WORDS;
 	private wordsUntil = 0; // the end of the arguments that hold `words`
 	private mentionedUntil = 0; // the end of those that a macro of another crate was given
-	private readonly mentioned: [from: number, to: number][] = []; // where all of those stand
+	private readonly mentioned: { from: number; to: number; start: string }[] =
+		[]; // where all of those stand, and the `startOf` its path
 	private held: Int32Array | undefined; // how many metavariables that may hold names stand before each token
 
 	constructor(
@@ -496,8 +524,10 @@ class StatementReader {
 		}
 		if (this.mentioned.length > 0) {
 			const calls = startsOf(this.found.calls);
-			for (const [from, to] of this.mentioned)
-				addUnread(this.found, wordsAt(tokens, from, to, this.known, calls));
+			for (const { from, to, start } of this.mentioned) {
+				const words = wordsAt(tokens, from, to, this.known, calls);
+				addUnread(this.found, words, new Set([start]));
+			}
 		}
 		return this.found;
 	}
@@ -619,8 +649,12 @@ class StatementReader {
 		found.unseen ||= mayInclude(known, path);
 		// Those of a call in the arguments of another one are known.
 		if (end > this.mentionedUntil) {
-			this.mentioned.push([from, end]);
-			for (let i = from; i < end; i++) found.unseen ||= tokens.isVariable(i);
+			let hasVariable = false;
+			for (let i = from; i < end; i++) hasVariable ||= tokens.isVariable(i);
+			found.unseen ||= hasVariable;
+			// A path that a metavariable stands for does not show.
+			const start = hasVariable ? "" : startOf(path);
+			this.mentioned.push({ from, to: end, start });
 		}
 		this.mentionedUntil = Math.max(this.mentionedUntil, end);
 		// `cfg_if!` takes the braces off that it is given. In `(...)` a macro is given expressions, and what is in the braces
@@ -629,7 +663,7 @@ class StatementReader {
 			this.openUntil = Math.max(this.openUntil, end);
 		if (holdsNames) {
 			this.bind("any");
-			found.mentions = true;
+			found.mentions.add(startOf(path));
 		}
 		return from - 1;
 	}

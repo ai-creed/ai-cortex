@@ -480,6 +480,9 @@ For the rule that a call takes:
   is called `log` is not it. The path is not known to lead there where something else may
   bring its first name: a module or a crate with a glob from another crate, a macro that
   is given the name, or, where no `Cargo.toml` has the crate, a glob from another one.
+  A macro whose own path starts with the name, as in `log::info!("{:?}", log)`, cannot
+  give it to something else where it is called, because rustc rejects that. So a variable
+  called `log` does not count there, unless a path in the arguments starts with it.
   All this needs the imports. Until these are resolved no macro counts as one of the two
   crates, and then what macros define in blocks is read again.
 - What a macro holds, in its rules or its arguments, may be written anywhere in its

@@ -37,6 +37,7 @@ import {
 	type Roots,
 	readStatements,
 	sizeOf,
+	startOf,
 	startsOf,
 	type Statements,
 	stronger,
@@ -169,7 +170,7 @@ function statementsOf(definition: Definition, known: Known): Statements[] {
 				splits: true,
 				imports: true,
 				unread: true,
-				mentions: true,
+				mentions: new Set([""]),
 				calls: [],
 			},
 		];
@@ -976,7 +977,8 @@ function addDefined(
 		const isOpen = isThreadLocal || tokens.text(0) === "{";
 		const calls = reader.read(tokens, 1, to, isOpen);
 		if (isUnread) {
-			addUnread(outcome, wordsAt(tokens, 1, to, known, startsOf(calls)));
+			const given = wordsAt(tokens, 1, to, known, startsOf(calls));
+			addUnread(outcome, given, new Set(path && [startOf(path)]));
 			outcome.unseen ||= !path || mayInclude(known, path);
 		}
 		for (const call of calls) reader.add(call);
