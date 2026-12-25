@@ -13,7 +13,7 @@ import {
 	isRead,
 	macrosRun,
 	mayImplement,
-	mayMakeObject,
+	objectsWritten,
 	renamingMacros,
 	writesImpl,
 } from "../macro-calls.js";
@@ -24,7 +24,15 @@ import { implTypes } from "../module-lookup.js";
 import { dynBefore, nodesOf } from "../nodes.js";
 import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
-import { isObject, namesOf, objectOf, traitOf } from "../trait-objects.js";
+import {
+	isObject,
+	namesOf,
+	objectOf,
+	plainNamesOf,
+	type Pointers,
+	pointersBeside,
+	traitOf,
+} from "../trait-objects.js";
 import {
 	GIVEN_FUNCTION,
 	isDeclaredByMacro,
@@ -51,11 +59,14 @@ type Given = { macros: readonly string[] | null; words: ReadonlySet<string> };
 type Openness = {
 	keys: Set<string>;
 	names: Set<string>;
+	implementing: Set<string>; // those of `names` that a macro of another crate may put into an `impl`
 	given: Map<string, Given[]>;
 	filled: Map<ImplDecl, Given[] | null>; // the calls in each `impl` of a trait, null for any method
 	fills: Map<string, Given[]>; // those in each other `impl` of a type, by its key or else by its name
 	headers: Map<string, (Given | null)[]>; // those by the name in the header where the key is known, null for any method
-	rules: Map<string, ReadonlySet<string>[]>; // the words in the rules of each macro that may write an `impl`
+	rules: Map<string, ReadonlySet<string>[]>; // the words in the rules of each macro
+	definitions: string[]; // the text of each macro that runs no other than those whose rules are read
+	isWritten: boolean; // whether each call of those shows for which objects it writes an `impl`
 	renamed: Renamed[];
 	doubts: Map<Given, string[]>; // the names that a macro may make aliases, by the calls that add to them
 	behind: ReadonlyMap<string, readonly string[]>; // what a name may stand for
@@ -73,16 +84,46 @@ type Renamed = {
 const textIn = (source: string, node: Node): string =>
 	source.slice(node.startIndex, node.endIndex);
 
-const namesIn = (text: string, isApart = false): string[] =>
-	namesOf(lexRust(text), isApart);
+function pointersOf({ aliases, cache }: MethodIndex): Pointers {
+	let pointers = cache.get("pointers") as Pointers | undefined;
+	if (!pointers) {
+		const { written, shown } = aliases;
+		pointers = pointersBeside((n) => written.has(n) || shown.has(n));
+		cache.set("pointers", pointers);
+	}
+	return pointers;
+}
+
+const namesIn = (index: MethodIndex, text: string): string[] =>
+	namesOf(lexRust(text), pointersOf(index));
 
 /** The names in a type, that of a trait object also where its `dyn` is no part of the node. */
-const namesInType = (source: string, type: Node): string[] =>
-	namesIn(source.slice((dynBefore(type) ?? type).startIndex, type.endIndex));
+const namesInType = (
+	index: MethodIndex,
+	source: string,
+	type: Node,
+): string[] =>
+	namesIn(
+		index,
+		source.slice((dynBefore(type) ?? type).startIndex, type.endIndex),
+	);
 
-/** The names in the rules of a macro. `isApart`: what these give to another macro may be taken apart. */
-function namesInRules(text: string, isApart: boolean): Set<string> {
-	const names = new Set(namesIn(text));
+/** The names in some text of a macro, each also as the one of a trait object. */
+function anyIn(text: string): Set<string> {
+	const names = plainNamesOf(lexRust(text));
+	return new Set([...names, ...names.map(objectOf)]);
+}
+
+/**
+ * The names in the rules of a macro that runs one of another crate. `isApart`: what the rules give to a macro may be taken
+ * apart.
+ */
+function namesInRules(
+	index: MethodIndex,
+	text: string,
+	isApart: boolean,
+): Set<string> {
+	const names = new Set(namesIn(index, text));
 	if (!isApart) return names;
 	const tokens = Tokens.of(text);
 	let end = 0;
@@ -90,7 +131,7 @@ function namesInRules(text: string, isApart: boolean): Set<string> {
 		end = Math.max(end, tokens.givenBehind(i)?.to ?? 0);
 		return i < end;
 	});
-	for (const name of namesOf(given, true)) names.add(name);
+	for (const name of plainNamesOf(given)) names.add(objectOf(name));
 	return names;
 }
 
@@ -111,10 +152,11 @@ const hasMacroAttribute = (file: FileDecls, node: Node): boolean =>
 
 /** The macro calls among the items of an `impl`; null where one of them may add any method. */
 function fillsOf(
-	{ graph, aliases }: MethodIndex,
+	index: MethodIndex,
 	file: FileDecls,
 	impl: Node,
 ): Given[] | null {
+	const { graph, aliases } = index;
 	const fills: Given[] = [];
 	for (const item of impl.childForFieldName("body")?.namedChildren ?? []) {
 		const call = [item, item?.namedChildren[0]].find(
@@ -129,7 +171,8 @@ function fillsOf(
 		const naming = aliases.writersOf(GIVEN_FUNCTION);
 		const isNaming = macros.some((macro) => naming.has(macro));
 		const names = tokens.filter((_, i) => tokens[i - 1]?.text === "fn");
-		fills.push({ macros, words: new Set(namesOf(isNaming ? tokens : names)) });
+		const words = namesOf(isNaming ? tokens : names, pointersOf(index));
+		fills.push({ macros, words: new Set(words) });
 	}
 	return fills;
 }
@@ -141,18 +184,19 @@ const HOLDING = words(
 
 /** The names in the header of an `impl` that may be the one of its type. */
 function headerNames(
-	{ aliases: { generated } }: MethodIndex,
+	index: MethodIndex,
 	originals: Originals,
 	file: FileDecls,
 	header: Node,
 ): string[] {
+	const { generated } = index.aliases;
 	const type = unwrapped(header);
 	if (HOLDING.has(type.type)) return [];
 	const name = nameOf(type, file.source);
 	// An alias may stand for any type that it is given.
 	return name && !originals.has(name) && !generated.has(name)
 		? [name]
-		: namesInType(file.source, type);
+		: namesInType(index, file.source, type);
 }
 
 /** The name of a type without its path. That of a trait object is none of its trait. */
@@ -212,6 +256,10 @@ function unparsed(node: Node): Node[] {
 	return node.children.flatMap((child) => (child ? unparsed(child) : []));
 }
 
+function listGiven({ given }: Openness, call: Given): void {
+	for (const word of call.words) addTo(given, word, call);
+}
+
 /** Adds the names that macros and unparsed regions of a file are given, and what macros may write in its impls. */
 function addGiven(
 	index: MethodIndex,
@@ -220,17 +268,26 @@ function addGiven(
 	into: Openness,
 ): void {
 	const { graph } = index;
-	const wordsIn = (node: Node | null, isApart = false): Set<string> =>
-		new Set(node ? namesIn(textIn(file.source, node), isApart) : []);
-	const addNames = (names: ReadonlySet<string>): void => {
-		for (const name of names) into.names.add(name);
+	const wordsIn = (node: Node | null): Set<string> =>
+		new Set(node ? namesIn(index, textIn(file.source, node)) : []);
+	const wordsGiven = (node: Node, objects: readonly string[] | null) => {
+		const text = textIn(file.source, node);
+		if (!objects) return anyIn(text);
+		return new Set([...plainNamesOf(lexRust(text)), ...objects]);
 	};
-	const addShown = (given: Given): void => {
-		for (const word of given.words) addTo(into.given, word, given);
+	const addNames = (
+		names: ReadonlySet<string>,
+		isImplementing: boolean,
+	): void => {
+		for (const name of names) {
+			into.names.add(name);
+			if (isImplementing) into.implementing.add(name);
+		}
 	};
+	const addShown = (given: Given): void => listGiven(into, given);
 	for (const node of unparsed(file.tree.rootNode)) {
 		const names = wordsIn(node);
-		if (names.has("impl") || names.has("trait")) addNames(names);
+		if (names.has("impl") || names.has("trait")) addNames(names, true);
 	}
 	const nodes = nodesOf(
 		file.tree,
@@ -250,10 +307,13 @@ function addGiven(
 		if (node.type === "macro_definition") {
 			for (const name of wordsIn(node.childForFieldName("name"))) {
 				const text = textIn(file.source, node);
-				const words = namesInRules(text, isMakingObjects(graph, name));
-				if (writesImpl(graph, name)) addTo(into.rules, name, words);
-				if (isRead(graph, name)) addShown({ macros: null, words });
-				else addNames(words);
+				addTo(into.rules, name, new Set(plainNamesOf(lexRust(text))));
+				if (isRead(graph, name)) into.definitions.push(text);
+				else
+					addNames(
+						namesInRules(index, text, isMakingObjects(graph, name)),
+						writesImpl(graph, name),
+					);
 			}
 			continue;
 		}
@@ -270,15 +330,21 @@ function addGiven(
 		// that runs none of the repo writes nothing of its own.
 		const isPassed = macros && (isPlain || (isValue && macros.length === 0));
 		if (isPassed && !isRenaming) continue;
-		const isApart = mayMakeObject(graph, file, node);
-		const words = wordsIn(given, isApart);
+		const objects = objectsWritten(graph, file, node, pointersOf(index));
+		const words = wordsGiven(given, objects);
 		if (isRenaming) into.renamed.push({ aliases, words, writers });
 		if (isPassed) continue;
-		if (macros) addShown({ macros, words });
+		if (macros) {
+			addShown({ macros, words });
+			into.isWritten &&= objects !== null;
+		}
 		// Most macros in a body are given values or code, which name types for other reasons, but not objects.
 		else if (isPlain)
-			addNames(new Set([...aloneIn(text), ...[...words].filter(isObject)]));
-		else addNames(wordsIn(node, isApart));
+			addNames(
+				new Set([...aloneIn(text), ...[...words].filter(isObject)]),
+				false,
+			);
+		else addNames(wordsGiven(node, objects), !isValue);
 	}
 }
 
@@ -287,20 +353,23 @@ function read(index: MethodIndex): Openness {
 	const open: Openness = {
 		keys: new Set(),
 		names: new Set(),
+		implementing: new Set(),
 		given: new Map(),
 		filled: new Map(),
 		fills: new Map(),
 		headers: new Map(),
 		rules: new Map(),
+		definitions: [],
+		isWritten: true,
 		renamed: [],
 		doubts: new Map(),
 		behind: new Map(),
 		reached: new Set(),
 		byMethod: new Map(),
 	};
-	const { keys, names, given, fills, rules, doubts } = open;
+	const { keys, names, implementing, given, fills, rules, doubts } = open;
 	const files = [...graph.files.values()];
-	const originals = originalsIn(files);
+	const originals = originalsIn(index, files);
 	for (const file of files) {
 		addGiven(index, file, originals, open);
 		for (const decl of file.decls)
@@ -311,6 +380,12 @@ function read(index: MethodIndex): Openness {
 				keys.add(decl.key);
 	}
 	for (const [key, trait] of index.traits) if (trait.anyMethod) keys.add(key);
+	for (const text of open.definitions) {
+		const words = open.isWritten
+			? new Set(plainNamesOf(lexRust(text)))
+			: anyIn(text);
+		listGiven(open, { macros: null, words });
+	}
 	// A macro may be given another name of what it adds to.
 	for (const calls of [given, fills])
 		for (const [word, own] of [...calls]) {
@@ -324,13 +399,18 @@ function read(index: MethodIndex): Openness {
 		for (const original of all) addTo(behind, name, original);
 	open.behind = behind;
 	open.reached = standFor([...doubts.values()].flat(), behind);
-	// A macro that is given one whose rules are not read may run it for what stands in its own rules. The set grows while
-	// it is read.
-	for (const name of names) {
-		for (const next of behindName(behind, name)) names.add(next);
-		for (const words of rules.get(name) ?? [])
-			for (const word of words) names.add(word);
+	// A macro of another crate may run those of the repo that it is given, and give each what stands in the rules of
+	// another one. With the name of a macro as one of an object, those in its rules are too. The sets grow while they are
+	// read.
+	for (const name of implementing) {
+		names.add(name);
+		for (const next of behindName(behind, name)) implementing.add(next);
+		const asGiven = isObject(name) ? objectOf : (word: string) => word;
+		for (const words of rules.get(isObject(name) ? traitOf(name) : name) ?? [])
+			for (const word of words) implementing.add(asGiven(word));
 	}
+	for (const name of names)
+		for (const next of behindName(behind, name)) names.add(next);
 	return open;
 }
 
@@ -407,12 +487,15 @@ function behindAliases(
 /** The names that the aliases of the repo stand for. An alias of `Vec<K>` is none of `K`. */
 type Originals = ReadonlyMap<string, readonly string[]>;
 
-function originalsIn(files: readonly FileDecls[]): Originals {
+function originalsIn(
+	index: MethodIndex,
+	files: readonly FileDecls[],
+): Originals {
 	const found = new Map<string, string[]>();
 	const items: { alias: string; name: string; words: string[] }[] = [];
 	for (const { tree, source, uses, localUses } of files) {
 		const wordsIn = (node: Node | null): string[] =>
-			node ? namesIn(textIn(source, node)) : [];
+			node ? namesIn(index, textIn(source, node)) : [];
 		for (const { alias, path } of [...uses, ...localUses])
 			if (alias && alias !== "_") addTo(found, alias, path.at(-1)!);
 		for (const node of nodesOf(tree, "type_item")) {
@@ -425,7 +508,7 @@ function originalsIn(files: readonly FileDecls[]): Originals {
 			const isBounded = inner.type === "bounded_type";
 			const name = isMade || isBounded ? "" : nameOf(inner, source);
 			if (!alias || name === undefined) continue;
-			const all = namesInType(source, inner);
+			const all = namesInType(index, source, inner);
 			// The default of a parameter may be the type. `dyn Send + D` is an object of `D`, but none of its traits.
 			if (parameters.includes(name))
 				items.push({ alias, name: "", words: parameters });

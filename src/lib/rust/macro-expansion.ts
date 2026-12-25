@@ -373,12 +373,12 @@ class Matcher {
 
 const NOTHING: Token = { start: 0, end: 0, text: "" };
 
-/** What a call is written out for: the items beside it, or also each macro that it leads to. */
-export type Wanted = "items" | "macros";
+/** What a call is written out for: the items beside it, also each macro that it leads to, or all of its text. */
+export type Wanted = "items" | "macros" | "all";
 
 /**
- * Writes the body of a rule with what its metavariables stand for. Braces come out empty if nothing in them matters to what
- * is wanted. A macro may leave the body in which it is defined, and an item does not.
+ * Writes the body of a rule with what its metavariables stand for. Unless all is wanted, braces come out empty if nothing
+ * in them matters. A macro may leave the body in which it is defined, and an item does not.
  */
 class Transcriber {
 	readonly list: Token[] = [];
@@ -452,6 +452,7 @@ class Transcriber {
 		if (this.opensMacro()) this.wholeUntil = Math.max(this.wholeUntil, close);
 		const block = this.rule.blocks.get(i);
 		if (!block || i < this.wholeUntil || this.isOpen()) return i;
+		if (this.wanted === "all") return i;
 		if (this.wanted === "items") return close - 1;
 		if (block.isNeeded) return i;
 		for (const name of block.names) {

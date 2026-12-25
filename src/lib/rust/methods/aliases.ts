@@ -28,6 +28,7 @@ type Body = {
 export type Aliases = {
 	written: ReadonlySet<string>; // type aliases and renamed imports
 	generated: ReadonlySet<string>; // those that a macro may define
+	shown: ReadonlySet<string>; // those of `generated` that the text of a macro or a call shows to be aliases
 	types: ReadonlySet<string>; // the names of the types themselves, also those that macros define
 	traits: ReadonlyMap<string, Body>; // those that macros write, "$" for a name that is given
 	writersOf: (name: string) => ReadonlySet<string>; // the macros of the repo that may write such a function
@@ -259,7 +260,7 @@ function generatedIn(
 	const calls: { name: string; named: Named; atModule: boolean }[] = [];
 	const namers: string[] = []; // the macros that give an alias the name that they are given
 	const definers: string[] = []; // those that give it to a type of their own
-	const generated = new Set<string>();
+	const shown = new Set<string>();
 	const types = new Set<string>();
 	const define = (name: string, named: Named): void => {
 		for (const written of named.functions) addTo(writers, written, name);
@@ -276,7 +277,7 @@ function generatedIn(
 		for (const node of nodesOf(tree, "macro_definition", "macro_invocation")) {
 			const named = namedIn(textIn(source, node), traits);
 			for (const name of named.types) types.add(name);
-			for (const name of named.aliases) generated.add(name);
+			for (const name of named.aliases) shown.add(name);
 			const isCall = node.type === "macro_invocation";
 			const path = node.childForFieldName(isCall ? "macro" : "name");
 			const name = segmentsIn(path, source)?.at(-1);
@@ -303,13 +304,14 @@ function generatedIn(
 	for (const { name, named } of calls)
 		if (mayBe(defining, name) && !mayBe(naming, name))
 			for (const word of named.all) types.add(word);
+	const guessed = new Set<string>();
 	for (const { name, named, atModule } of calls) {
 		const mayName = mayBe(naming, name);
 		const isRead = !mayBe(unread, name) && !(atModule && isUnread(name));
 		if (isRead && !mayName) continue;
 		// What a macro of another crate makes of a name does not show, but most calls only mention the types they hold.
-		const own = mayName ? named.types : types;
-		for (const word of named.all) if (!own.has(word)) generated.add(word);
+		const [own, found] = mayName ? [named.types, shown] : [types, guessed];
+		for (const word of named.all) if (!own.has(word)) found.add(word);
 	}
 	for (const { names, called } of traits.values()) {
 		if ([...called].some((name) => mayBe(unread, name) || isUnread(name)))
@@ -325,7 +327,8 @@ function generatedIn(
 		known.set(name, found);
 		return found;
 	};
-	return { generated, types, traits, writersOf };
+	const generated = new Set([...shown, ...guessed]);
+	return { generated, shown, types, traits, writersOf };
 }
 
 /** Whether a trait of the name that a macro writes may declare the method. */

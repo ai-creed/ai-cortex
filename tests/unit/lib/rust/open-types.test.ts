@@ -527,6 +527,99 @@ macro_rules! items { ($($i:item)*) => { $($i)* } }`;
 	});
 });
 
+describe("a method of a trait object beside a macro", () => {
+	const OBJECT =
+		"trait D{} trait U {fn go(&self);} impl U for dyn D {fn go(&self){}} fn run(x:&'static dyn D){x.go()}";
+	const GO = "{fn go(&self){}}";
+	/** What the call runs beside `items`, where a `#` of its own is the body of an `impl`. */
+	const goBesideObject = (items: string): Promise<string[]> =>
+		callsOf(
+			{
+				"Cargo.toml": MANIFEST,
+				"src/lib.rs": `${OBJECT} ${items.replaceAll(" #", ` ${GO}`)}`,
+			},
+			"src/lib.rs::run",
+			"go",
+		);
+
+	it.each(
+		table(`
+		the word dyn | macro_rules! mk { ($d:ident) => { impl $d D # } } mk!(dyn);
+		the word dyn in a body | macro_rules! mk { ($d:ident) => { impl $d D # } } fn b() { mk!(dyn); }
+		the word dyn in an expression | macro_rules! mk { ($d:ident) => { { impl $d D # 1u8 } } } fn b() { println!("{}", mk!(dyn)); }
+		the word dyn and the method | macro_rules! mk { ($t:ident => $d:ident $n:ident) => { impl $d $t { fn $n(&self) {} } } } mk!(D => dyn go);
+		the word dyn for a trait by its path | macro_rules! mk { ($d:ident) => { impl $d crate::D # } } mk!(dyn);
+		the word dyn for a raw name | macro_rules! mk { ($d:ident) => { impl $d r#D # } } mk!(dyn);
+		the word dyn for another name of the trait | use D as Z; macro_rules! mk { ($d:ident) => { impl $d Z # } } mk!(dyn);
+		the word dyn for any lifetime | macro_rules! mk { ($d:ident) => { impl $d for<'a> D # } } mk!(dyn);
+		the word dyn as a token | macro_rules! mk { ($d:tt) => { impl $d D # } } mk!(dyn);
+		both words | macro_rules! mk { ($a:ident $b:ident) => { impl $a $b # } } mk!(dyn D);
+		both words in groups of its rules | macro_rules! mk { ($t:ty) => { impl ((($t))) # } } mk!((dyn D));
+		both words in a list | macro_rules! mk { ($($a:ident $b:ident),*) => { $(impl $a $b #)* } } mk!(dyn E, dyn D);
+		the word dyn by a second macro | macro_rules! mk { ($d:ident) => { impl $d D # } } macro_rules! b { ($($t:tt)*) => { mk!($($t)*); } } macro_rules! a { () => { b!(dyn); } } a!();
+		the word dyn by itself | macro_rules! mk { (@ $d:ident) => { impl $d D # }; ($($t:tt)*) => { mk!(@ $($t)*); } } mk!(dyn);
+		the word dyn for its second rule | macro_rules! mk { (x $d:ident) => { impl $d E # }; ($d:ident y) => { impl $d D # }; } mk!(dyn y);
+		the word dyn for a macro that it writes | macro_rules! def { ($d:ident) => { macro_rules! mk { () => { impl $d D # } } } } def!(dyn); mk!();
+		the word dyn by another crate | macro_rules! mk { ($d:ident) => { impl $d D # } } dep::run!(mk dyn);
+		the word impl by another crate | macro_rules! mk { ($i:ident, [$($d:tt)*]) => { $i $($d)* D # } } dep::run!(mk impl, [dyn]);
+		both words by one that another crate runs | macro_rules! mk { ([$($d:tt)*]) => { $($d)* D # } } macro_rules! two { ($m:ident) => { $m!([impl dyn]); } } dep::run!(two mk);
+		the trait by one that another crate runs | macro_rules! mk { ($t:tt) => { impl (dyn $t) # } } macro_rules! two { ($m:ident) => { $m!(D); } } dep::run!(two mk);`),
+	)("may be another one where the macro is given %s", async (_n, items) => {
+		expect(await goBesideObject(items)).toEqual(["::go"]);
+	});
+
+	it.each(
+		table(`
+		$t:ty | Box<(dyn D)>
+		$t:ty | Box<dyn D>
+		$t:ty | Box<((dyn D + Send))>
+		$t:ty | &'static (dyn D)
+		$t:ty | &'static (dyn D + Send)
+		$t:ty | *const (dyn D + Send)
+		$t:ty | [&'static dyn D; 1]
+		$t:ty | dyn E
+		$($t:tt)* | Box<(dyn D)>`),
+	)("stays the same where %s of an impl is %s", async (matcher, given) => {
+		const type = matcher.startsWith("$(") ? "$($t)*" : "$t";
+		const rules = `trait E {} trait Mark {fn go(&self);} macro_rules! mk { (${matcher}) => { impl Mark for ${type} # } }`;
+		for (const items of [
+			`mk!(${given});`,
+			`fn b() { mk!(${given}); }`,
+			`macro_rules! two { ($($u:tt)*) => { mk!($($u)*); } } two!(${given});`,
+		])
+			expect(await goBesideObject(`${rules} ${items}`)).toEqual([
+				"src/lib.rs::D.go",
+			]);
+	});
+
+	it.each(
+		table(`
+		an item with a group | macro_rules! items { ($($i:item)*) => { $($i)* } } items! { pub fn go(_: &(dyn D + Send)) {} }
+		tokens with a group | macro_rules! tts { ($($t:tt)*) => { $($t)* } } tts! { pub fn go(_: &(dyn D + Send)) {} }
+		the word dyn for a rule that names another trait | trait E {} macro_rules! mk { (x $d:ident) => { impl $d E # }; ($d:ident y) => { impl $d D # }; } mk!(x dyn);
+		the word dyn for another method | macro_rules! mk { ($d:ident) => { impl $d D { fn other(&self) {} } } } mk!(dyn);`),
+	)("stays the same where the macro is given %s", async (_n, items) => {
+		expect(await goBesideObject(items)).toEqual(["src/lib.rs::D.go"]);
+	});
+
+	it.each(
+		table(`
+		an alias | type Box<T> = T;
+		an alias of another module | mod o { pub type Box<T> = T; } use o::Box;
+		another name of an alias | mod o { pub type Id<T> = T; } use o::Id as Box;
+		an alias of a macro | macro_rules! al { ($n:ident) => { type $n<T> = T; } } al!(Box);`),
+	)("may be another one where Box is %s", async (_n, items) => {
+		const rules = "macro_rules! mk { ($t:ty) => { impl $t # } }";
+		for (const call of [
+			"mk!(Box<dyn D>);",
+			"dep::items! { impl Box<dyn D> # }",
+		])
+			expect(await goBesideObject(`${items} ${rules} ${call}`)).toEqual([
+				"::go",
+			]);
+	});
+});
+
 describe("an impl of a trait that a macro may fill", () => {
 	const ITEMS = `pub struct X; impl X { pub fn go(&self) {} pub fn new() {} }
 pub struct Y; pub trait U { fn go(&self) {} fn hit(&self) {} fn new() {} } impl U for Y {}

@@ -25,6 +25,7 @@ import {
 	type Matched,
 	mayInclude,
 	mayLeave,
+	type Meanings,
 	meaningsOf,
 	namesBehind,
 	NO_WORDS,
@@ -56,7 +57,7 @@ import { nodesOf } from "./nodes.js";
 import { CORE_MACROS, STD_CRATES } from "./prelude.js";
 import { heldBy, isTooDeep, LISTED_MACROS, type RepoMacros } from "./source.js";
 import { words } from "./std-table.js";
-import { hasLoneDyn, makesObject } from "./trait-objects.js";
+import { hasLoneDyn, objectsOf, type Pointers } from "./trait-objects.js";
 
 type Source = Pick<FileDecls, "file" | "source">;
 
@@ -64,7 +65,7 @@ type Macros = Known & {
 	definitions: Definitions;
 	outcomes: ReadonlyMap<string, Outcome>;
 	implementing: ReadonlySet<string>; // those that may write an `impl`
-	making: ReadonlySet<string>; // those that may make an object of a trait that they are given otherwise
+	making: ReadonlySet<string>; // those with a `dyn` in their rules
 	opaque: ReadonlySet<string>; // those that may run a macro whose rules are not read
 	renaming: ReadonlyMap<string, Renaming>; // those that may write an alias
 };
@@ -506,8 +507,8 @@ function renamingOf(all: Map<string, Renaming>, macro: string): Renaming {
 }
 
 /**
- * The macros with an `impl` or an alias in their text, and those that may run one whose rules are not read. Each with
- * those that name or write one of them.
+ * The macros with an `impl`, a `dyn` or an alias in their text, and those that may run one whose rules are not read. Each
+ * with those that name or write one of them.
  */
 function textsRead(
 	known: Known,
@@ -532,12 +533,6 @@ function textsRead(
 		for (const definition of list) addTo(byFile, definition.tokens, definition);
 		// What another macro writes into its rules does not show.
 		if (list.some((d) => d.writtenBy !== "source")) opaque.add(name);
-		const mayMake = list.some(
-			({ tokens, open }) =>
-				textsOf(tokens, open)?.some((rule) => makesObject(rule, tokens)) ??
-				true,
-		);
-		if (mayMake) making.add(name);
 	}
 	for (const [tokens, list] of byFile) {
 		const starts = new Map(list.map((d) => [d.open, d.name]));
@@ -551,6 +546,7 @@ function textsRead(
 			const alias = aliasAt(i);
 			if (by !== undefined) {
 				if (isImpl(tokens, i)) implementing.add(by);
+				if (tokens.text(i) === "dyn") making.add(by);
 				if (mayRunUnread(known, tokens, i, attributes.get(by)!)) opaque.add(by);
 				if (alias !== undefined) renamingOf(renaming, by).aliases.add(alias);
 				const word = tokens.name(i);
@@ -1056,49 +1052,117 @@ export function aliasesGiven(
 	return tokens.list.flatMap((_, i) => read(i) ?? []);
 }
 
-/**
- * Whether the macro call at `node` may run one of the macros of the kind, by its name or by one in its arguments, or has
- * arguments of which `also` is true.
- */
-function mayRun(
+/** A macro call at a node: what it may be, and its arguments with the brackets around them. */
+type CallAt = { all: Macros; known: Known; meanings: Meanings; tokens: Tokens };
+
+function callAt(
 	graph: ModuleGraph,
 	file: FileDecls,
 	node: Node,
-	kind: "implementing" | "making",
-	also: (tokens: Tokens) => boolean,
-): boolean {
+): CallAt | null {
 	const tree = heldBy(node);
-	if (!tree) return true;
+	if (!tree) return null;
 	const all = macrosOf(graph);
 	const path = segmentsIn(node.childForFieldName("macro"), file.source);
 	const known = knownAt(all, file, node.startIndex);
-	const isOne = (name: string): boolean => all[kind].has(name);
-	if (path && meaningsOf(known, path).own.some(isOne)) return true;
+	const meanings = path
+		? meaningsOf(known, path)
+		: { own: [], isUnread: true, isThreadLocal: false };
 	const tokens = Tokens.of(textIn(file.source, tree));
+	return { all, known, meanings, tokens };
+}
+
+/** Whether the call may run one of `macros`, by its name or by one in its arguments. */
+function mayRun(
+	{ known, meanings, tokens }: CallAt,
+	macros: ReadonlySet<string>,
+): boolean {
+	const isOne = (name: string): boolean => macros.has(name);
 	return (
-		also(tokens) ||
+		meanings.own.some(isOne) ||
 		macrosIn(known, wordsAt(tokens, 1, tokens.list.length, known)).some(isOne)
 	);
 }
 
 /** Whether the macro call at `node` may write an `impl`. */
-export const mayImplement = (
+export function mayImplement(
 	graph: ModuleGraph,
 	file: FileDecls,
 	node: Node,
-): boolean =>
-	mayRun(graph, file, node, "implementing", (tokens) =>
-		tokens.list.some((_, i) => isImpl(tokens, i)),
+): boolean {
+	const call = callAt(graph, file, node);
+	if (!call) return true;
+	const { all, tokens } = call;
+	return (
+		mayRun(call, all.implementing) ||
+		tokens.list.some((_, i) => isImpl(tokens, i))
 	);
+}
 
-/** Whether the macro call at `node` may make an object of a trait that it is given in another way. */
-export const mayMakeObject = (
-	graph: ModuleGraph,
-	file: FileDecls,
-	node: Node,
-): boolean =>
-	mayRun(graph, file, node, "making", ({ list }) => hasLoneDyn(list));
-
-/** Whether a macro of the repo may make an object of a trait that is named in its rules in another way. */
+/** Whether the rules of a macro of the repo, or of one that they name, hold a `dyn`. */
 export const isMakingObjects = (graph: ModuleGraph, macro: string): boolean =>
 	macrosOf(graph).making.has(macro);
+
+/**
+ * The trait objects for which the macro call at `node` may write an `impl`, read from what it becomes once every macro of
+ * the repo in it is written out. A macro of another crate is taken to write what it is given as it is. Null where the
+ * call cannot be written out, or where another crate may take its arguments apart: then any name in them may be the one of
+ * an object.
+ */
+export function objectsWritten(
+	graph: ModuleGraph,
+	file: FileDecls,
+	node: Node,
+	pointers: Pointers,
+): readonly string[] | null {
+	const call = isTooDeep(node) ? null : callAt(graph, file, node);
+	if (!call) return null;
+	const { all, known, meanings, tokens } = call;
+	const hasDyn = tokens.list.some(({ text }) => text === "dyn");
+	if (!hasDyn && !mayRun(call, all.making)) return [];
+	const budget = budgetFor(tokens.list.length);
+	const texts: Tokens[] = [];
+	const writeOut = (
+		own: readonly string[],
+		args: Tokens,
+		from: number,
+		to: number,
+	): boolean => {
+		const definitions = own.flatMap((name) => all.definitions.get(name) ?? []);
+		const written = definitions.map((definition) => {
+			const rules = rulesOf(definition);
+			return rules && expand(rules, args, from, to, budget, "all");
+		});
+		for (const text of written) {
+			if (!text) return false;
+			// rustc rejects such a call, so it is another one of the name that is called.
+			if (text !== "no") texts.push(text);
+		}
+		return written.some((text) => text !== "no");
+	};
+	const mayTakeApart = (args: Tokens, from: number, to: number): boolean =>
+		macrosIn(known, wordsAt(args, from, to, known)).length > 0 ||
+		hasLoneDyn(args.list.slice(from, to));
+	const { own, isUnread } = meanings;
+	const end = tokens.closers.get(0) ?? tokens.list.length;
+	if (own.length > 0 && !writeOut(own, tokens, 1, end)) return null;
+	if (isUnread && mayTakeApart(tokens, 1, end)) return null;
+	if (own.length === 0 || isUnread) texts.push(tokens);
+	const objects: string[] = [];
+	// The list grows while it is read.
+	for (const text of texts) {
+		const left: Token[] = []; // without what macros of the repo are given
+		for (let i = 0; i < text.list.length; i++) {
+			left.push(text.list[i]);
+			const given = text.isWord(i) ? text.givenBehind(i + 1) : undefined;
+			if (!given) continue;
+			const { own, isUnread } = meaningsOf(known, pathTo(text, i).path);
+			if (own.length > 0 && !writeOut(own, text, given.from, given.to))
+				return null;
+			if (isUnread && mayTakeApart(text, given.from, given.to)) return null;
+			if (own.length > 0 && !isUnread) i = given.last;
+		}
+		objects.push(...objectsOf(left, pointers));
+	}
+	return objects;
+}
