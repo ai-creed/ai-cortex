@@ -413,9 +413,11 @@ function isImpl(tokens: Tokens, i: number): boolean {
 	if (!["(", ","].includes(tokens.text(i - 1))) return true;
 	// In a list only a header has parameters or `for`, and only a macro is given the word alone.
 	if (tokens.text(i + 1) === "<") return true;
-	let at = i + 1;
-	while (at < tokens.list.length && !/^[,;){]$|^for$/u.test(tokens.text(at)))
-		at = (tokens.closers.get(at) ?? at) + 1;
+	// The first `for` of `impl for<'a> Go<'a>` names lifetimes.
+	let at =
+		tokens.text(i + 1) === "for" ? tokens.behindArguments(i + 2) : i + 1;
+	while (at < tokens.list.length && !/^[,;){+]$|^for$/u.test(tokens.text(at)))
+		at = tokens.behindGroup(at);
 	return at === i + 1 || ["for", "{"].includes(tokens.text(at));
 }
 
@@ -426,7 +428,7 @@ function endOfBody(tokens: Tokens, i: number): number {
 		at < tokens.list.length &&
 		!/^(?:[{;]|impl|trait)$/u.test(tokens.text(at))
 	)
-		at = (tokens.closers.get(at) ?? at) + 1;
+		at = tokens.behindGroup(at);
 	return tokens.closers.get(at) ?? i;
 }
 

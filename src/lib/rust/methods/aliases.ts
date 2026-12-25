@@ -121,15 +121,9 @@ class FunctionNames {
 /** The `{` of the trait whose `trait` stands at `at`, or a place without one. */
 function bodyOf(tokens: Tokens, at: number): number {
 	let i = at + 1;
-	while (i < tokens.list.length && !/^(?:;|trait)$/u.test(tokens.text(i))) {
-		const behind = tokens.treeEnd(i) ?? i + 1;
-		// Braces are the value of a constant too: `<const N: usize = { 3 }>`.
-		const isValue =
-			/^[=<]$/u.test(tokens.text(i - 1)) || tokens.text(behind) === ">";
-		if (tokens.text(i) === "{" && !isValue) return i;
-		i = behind;
-	}
-	return -1;
+	while (i < tokens.list.length && !/^(?:[{;]|trait)$/u.test(tokens.text(i)))
+		i = tokens.behindGroup(i);
+	return tokens.text(i) === "{" ? i : -1;
 }
 
 // What stands around a part of an item that the macro is given, where the part is no item itself.

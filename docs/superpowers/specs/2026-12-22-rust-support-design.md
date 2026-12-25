@@ -299,8 +299,9 @@ that an unproved call through an alias can have several, as described below:
   alias. A call that matches a rule of a macro of the repo is written out, with the
   calls that it makes, and an `impl` in the result is read like one in the source. So
   `mk!(dyn D)`, `mk!(D)` and `mk!(dyn)` each add methods to the object where the rules
-  write an `impl` for it, and none where they write one for a pointer to it. Where the
-  call cannot be written out, any name in it may be the one of an object.
+  write an `impl` for it, and none where they write one for a pointer to it. Brackets
+  tell where a type ends, so `dyn for<'a, 'b> D<'a, 'b>` is one object. Where the call
+  cannot be written out, any name in it may be the one of an object.
 - A place that is read neither as items nor as a call may hold such a call too: the
   guard of a `matches!`, the type arguments of a struct pattern, the arguments of an
   attribute of another crate, code that does not parse. If it names a macro that may

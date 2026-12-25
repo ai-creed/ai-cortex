@@ -218,6 +218,12 @@ export class Tokens {
 		return end === undefined ? i : end + 1;
 	}
 
+	/** The place behind the token at `i`, or behind the brackets or type arguments that it opens. */
+	behindGroup(i: number): number {
+		const behind = this.behindArguments(i);
+		return behind > i ? behind : (this.closers.get(i) ?? i) + 1;
+	}
+
 	/** Whether the bracket at `i` opens an `extern` block. What is in there is an item of the module around it. */
 	opensExtern(i: number): boolean {
 		if (this.text(i) !== "{") return false;

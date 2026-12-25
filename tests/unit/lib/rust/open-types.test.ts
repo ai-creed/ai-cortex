@@ -81,6 +81,10 @@ describe("a type that a macro of the repo is given", () => {
 		a trait with the method as a default that it is given | ${DEFAULT} macro_rules! mk { ($g:path, $t:ty) => { impl $g for $t {} } } | mk!(Go, K);
 		a trait of another macro | macro_rules! def { ($n:ident) => { pub trait $n { fn go(self) where Self: Sized {} } } } def!(Go); macro_rules! mk { ($g:path, $t:ty) => { impl $g for $t {} } } | mk!(Go, K);
 		a trait that another impl needs | ${GO} pub trait Mark {} impl<X: Mark> Go for X { fn go(self) {} } macro_rules! mk { ($t:ty) => { impl Mark for $t {} } } | mk!(K);
+		an impl of a trait with two types | pub trait Go<A, B> { fn go(self); } macro_rules! mk { ($i:item) => { $i } } | mk! { impl Go<u8, u8> for K { fn go(self) {} } }
+		an impl of a trait with two types in tokens | pub trait Go<A, B> { fn go(self); } macro_rules! mk { ($($t:tt)*) => { $($t)* } } | mk! { impl Go<u8, u8> for K { fn go(self) {} } }
+		an impl of a trait with two types behind an argument | pub trait Go<A, B> { fn go(self); } macro_rules! mk { ($e:expr, $i:item) => { $i } } | mk!(1, impl Go<u8, u8> for K { fn go(self) {} });
+		an impl of a trait with two constants | pub trait Go<const A: u8, const B: u8> { fn go(self); } macro_rules! mk { ($i:item) => { $i } } | mk! { impl Go<{ 1 }, { 2 }> for K { fn go(self) {} } }
 		a macro that it is given | macro_rules! one { ($t:ty) => { impl $t { pub fn go(&self) {} } } } macro_rules! mk { ($m:ident, $t:ty) => { $m!($t); } } | mk!(one, K);
 		a macro that it defines | macro_rules! def { ($n:ident) => { macro_rules! mk { ($t:ty) => { impl $t { pub fn $n(&self) {} } } } } } def!(go); | mk!(K);`);
 
@@ -235,6 +239,7 @@ describe("a type that a macro of the repo is given", () => {
 		an alias that no macro is given | ${AL} al!(Q, K); mk!(Z);
 		an associated type | pub trait Tr { type Out; } macro_rules! out { ($t:ty, $o:ty) => { impl Tr for $t { type Out = $o; } } } out!(K, Z); mk!(Z);
 		an associated type of several impls | pub trait Tr { type Out; } macro_rules! out { ($($t:ty),*) => { $(impl<'a, 'b> Tr for $t { type Out = Z; })* } } out!(K); mk!(Z); mk!(Out);
+		an associated type of an impl with a constant | pub trait Tr<const N: u8> { type Out; } macro_rules! out { ($t:ty, $o:ty) => { impl Tr<{ 1 }> for $t { type Out = $o; } } } out!(K, Z); mk!(Z);
 		an associated type that it is given |pub trait Tr { type Out; } ${ITEMS} items! { impl Tr for K { type Out = Z; } } mk!(Z);
 		the type of a trait | macro_rules! def { ($n:ident, $t:ty) => { pub trait $n { type Out; fn of(_: &$t); } } } def!(Tr, K); mk!(Z);
 		the word alone | macro_rules! word { (type $a:ident $t:ty) => { word!(type $a) }; (type $a:ident) => {}; } word!(type Q K); macro_rules! mq { ($q:ident) => { impl Z { pub fn go(&self) {} } } } mq!(Q);
@@ -597,7 +602,13 @@ describe("a method of a trait object beside a macro", () => {
 		an item with a group | macro_rules! items { ($($i:item)*) => { $($i)* } } items! { pub fn go(_: &(dyn D + Send)) {} }
 		tokens with a group | macro_rules! tts { ($($t:tt)*) => { $($t)* } } tts! { pub fn go(_: &(dyn D + Send)) {} }
 		the word dyn for a rule that names another trait | trait E {} macro_rules! mk { (x $d:ident) => { impl $d E # }; ($d:ident y) => { impl $d D # }; } mk!(x dyn);
-		the word dyn for another method | macro_rules! mk { ($d:ident) => { impl $d D { fn other(&self) {} } } } mk!(dyn);`),
+		the word dyn for another method | macro_rules! mk { ($d:ident) => { impl $d D { fn other(&self) {} } } } mk!(dyn);
+		a function type with a lifetime beside a box | trait M { fn go(&self); } macro_rules! mk { ($t:ty, $u:ty) => { impl M for ($t, $u) # } } mk!(for<'a> fn(&'a u8), Box<dyn D>);
+		an object with a lifetime beside a box | trait T<'a, A> {} trait M { fn go(&self); } macro_rules! mk { ($t:ty, $u:ty) => { impl M for (Box<$t>, $u) # } } mk!(dyn for<'a> T<'a, u8>, Box<dyn D>);
+		an impl with a constant beside a box | trait T<const N: u8> {} trait M { fn go(&self); } macro_rules! items { ($($i:item)*) => { $($i)* } } items! { impl T<{ 1 }> for u8 {} impl M for Box<dyn D> # }
+		an impl with a lifetime as a type | trait T<'a, A: ?Sized> {} macro_rules! mk { ($e:expr, $t:ty) => { mod q { use super::*; fn go(_: $t) {} } } } fn b() { mk!(1, impl for<'a> T<'a, dyn D>); }
+		a sum with a lifetime as a type | trait T<'a, A: ?Sized> {} macro_rules! mk { ($e:expr, $t:ty) => { mod q { use super::*; fn go(_: $t) {} } } } fn b() { mk!(1, impl Send + for<'a> T<'a, dyn D>); }
+		another object with a bound | trait E {} struct Z; impl D for Z {} macro_rules! mk { ($t:ty) => { impl $t where Z: D # } } mk!(dyn E);`),
 	)("stays the same where the macro is given %s", async (_n, items) => {
 		expect(await goBesideObject(items)).toEqual(["src/lib.rs::D.go"]);
 	});
@@ -638,6 +649,56 @@ macro_rules! mk { () => { impl dyn D { fn go(&self) {} } } } include!("t.in"); p
 		"beside a file that is not read, where a macro is given %s",
 		async (_n, items, row) => {
 			expect(await goBesideObject(`${items} include!("t.in");`)).toEqual([row]);
+		},
+	);
+
+	it.each(
+		table(`
+		two lifetimes | trait D<'a,'b>{} | dyn for<'a,'b> D<'a,'b>
+		one lifetime | trait D<'a>{} | dyn for<'a> D<'a>
+		two types | trait D<A,B>{} | dyn D<u8,u8>
+		a list of types | trait D<A,B>{} | dyn D<(u8,u8),[u8;2]>
+		a constant | trait D<const N:usize,const M:usize>{} | dyn D<{ 1 },{ 2 }>
+		a type of its own | trait D{type A; type B;} | dyn D<A=u8,B=u8>
+		a marker in front | trait D<A,B>{} | dyn Send+D<u8,u8>
+		parentheses | trait D<A,B>{} | (dyn (D<u8,u8>)+Send)`),
+	)(
+		"may be another one where a macro writes an impl for one with %s",
+		async (_n, trait, object) => {
+			const type = object.startsWith("(") ? object : `(${object})`;
+			const shown = `${trait} trait U{fn go(&self);} impl U for ${object}{fn go(&self){}} fn run(x:&'static ${type}){x.go()}`;
+			for (const mk of [
+				`macro_rules! mk {()=>{impl ${object}{fn go(&self){}}}} mk!();`,
+				`macro_rules! mk {($t:ty)=>{impl $t{fn go(&self){}}}} mk!(${object});`,
+				`dep::mk!(${object});`,
+			])
+				expect(
+					await callsOf(
+						{ "src/lib.rs": `${shown} ${mk}` },
+						"src/lib.rs::run",
+						"go",
+					),
+				).toEqual(["::go"]);
+		},
+	);
+
+	it.each(
+		table(`
+		in a box | Box<dyn for<'a,'b> D<'a,'b>>
+		behind a reference | &'static dyn for<'a,'b> D<'a,'b>
+		behind another one | dyn for<'a,'b> E<'a,'b>, Box<dyn for<'a,'b> D<'a,'b>>
+		in a list | K, Box<dyn for<'a,'b> D<'a,'b>>, K`),
+	)(
+		"stays the same where a macro is given one with two lifetimes %s",
+		async (_n, given) => {
+			const items =
+				"struct K; trait D<'a,'b>{} trait E<'a,'b>{} trait Mark{fn go(&self);} trait U{fn go(&self);} impl U for dyn for<'a,'b> D<'a,'b>{fn go(&self){}} fn run(x:&'static dyn for<'a,'b> D<'a,'b>){x.go()}";
+			const mk =
+				"macro_rules! mk {($($t:ty),*)=>{$(impl Mark for $t{fn go(&self){}})*}}";
+			const files = { "src/lib.rs": `${items} ${mk} mk!(${given});` };
+			expect(await callsOf(files, "src/lib.rs::run", "go")).toEqual([
+				"src/lib.rs::D.go",
+			]);
 		},
 	);
 

@@ -287,6 +287,10 @@ export class Fragments {
 			case "dyn":
 			case "impl":
 				return this.bounds(i + 1);
+			case "for": {
+				const end = this.typeArguments(i + 1);
+				return end === null ? null : this.type(end);
+			}
 			case "(":
 			case "[":
 				return this.group(i);
@@ -311,6 +315,11 @@ export class Fragments {
 		let i = start;
 		for (;;) {
 			if (i >= this.to) return null;
+			if (this.text(i) === "for") {
+				const names = this.typeArguments(i + 1);
+				if (names === null) return null;
+				i = names;
+			}
 			if (this.text(i) === "?") i++;
 			let end: number | null = i + 1;
 			if (this.text(i) === "(") end = this.group(i);
@@ -461,10 +470,9 @@ export class Fragments {
 				? this.macroItem(path + 1)
 				: null;
 		}
-		for (let at = i; at < this.to; at++) {
+		for (let at = i; at < this.to; at = this.tokens.behindGroup(at)) {
 			if (this.text(at) === ";") return at + 1;
 			if (this.text(at) === "{" && !isUpToSemicolon) return this.group(at);
-			at = this.tokens.closers.get(at) ?? at;
 		}
 		return null;
 	}
