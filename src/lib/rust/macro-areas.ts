@@ -59,9 +59,16 @@ export class Areas {
 		return own ? this.of(own) : other;
 	}
 
+	/** Whether a proc macro may write what stands in the macros and strings of a file. */
+	writesTokens({ file }: FileDecls): boolean {
+		const own = [...(this.cratesOf.get(file) ?? [])];
+		return own.some(({ crate }) => crate?.writesTokens);
+	}
+
 	/** Where what stands in the rules of a macro at an offset of a file is written. */
 	ofRules(file: FileDecls, at: number, other = this.all): Area {
 		if (!this.cratesOf.has(file.file)) return other;
+		if (this.writesTokens(file)) return this.withCallers(this.ofFile(file));
 		// `at` may be where the macro starts.
 		return around(this.macrosIn(file), at + 0.5)?.area ?? this.ofFile(file);
 	}

@@ -21,6 +21,7 @@ export type Crate = {
 	unclear: ReadonlySet<string>; // declared names that may be in the repo but have no usable root
 	package: string; // what marks the `cfg` names of its package
 	turnsOn: (name: string) => readonly string[]; // the features that a feature turns on, as marked `cfg` names
+	writesTokens: boolean; // it holds proc macros, or functions that may give a proc macro what that writes
 };
 
 type Table = Record<string, unknown>;
@@ -67,6 +68,9 @@ const TARGET_KINDS = [
 ] as const;
 
 const LINKABLE = new Set(["lib", "rlib", "dylib", "proc-macro"]);
+
+// Only with one of these can another library than one of proc macros make tokens.
+const TOKEN_CRATES = new Set(["quote", "proc-macro2"]);
 
 function isTable(value: unknown): value is Table {
 	return (
@@ -300,6 +304,25 @@ function libraryOf(repo: Repo, dir: string): Library | undefined {
 	const linkable =
 		types.length === 0 || types.some((type) => LINKABLE.has(type));
 	return { name, root, linkable };
+}
+
+function writesTokens(repo: Repo, dir: string): boolean {
+	const manifest = repo.parsed.get(dir)!;
+	const lib = table(manifest.lib);
+	const types = texts(lib["crate-type"] ?? lib.crate_type);
+	return (
+		(lib["proc-macro"] ?? lib.proc_macro) === true ||
+		types.includes("proc-macro") ||
+		dependencyTables(manifest).some(
+			({ group, entries }) =>
+				group === "normal" &&
+				Object.entries(entries).some(([key, value]) => {
+					const { spec } =
+						specification(key, value, dir, rootOf(repo, dir)) ?? {};
+					return TOKEN_CRATES.has(text(spec?.package) ?? key);
+				}),
+		)
+	);
 }
 
 /** Packages that `[patch]` replaces with code in the repo. */
@@ -610,6 +633,7 @@ export function readCrates(
 				...usable,
 				package: ownPackage.id,
 				turnsOn: featuresOf(ownPackage, USED_GROUPS[target.kind]),
+				writesTokens: target.kind === "lib" && writesTokens(repo, dir),
 			});
 		}
 	}

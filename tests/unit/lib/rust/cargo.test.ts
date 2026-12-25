@@ -56,6 +56,20 @@ it.each([
 	expect(all.map((c) => [c.kind, c.root])).toEqual([[kind, root]]);
 });
 
+it.each([
+	["proc-macro = true", "[lib]\nproc-macro = true\n", true],
+	["the old key", "[lib]\nproc_macro = true\n", true],
+	["its crate type", '[lib]\ncrate-type = ["proc-macro"]\n', true],
+	["quote", '[dependencies]\nquote = "1"\n', true],
+	["a renamed one", '[dependencies]\npm = { package = "proc-macro2" }\n', true],
+	["quote for its tests", '[dev-dependencies]\nquote = "1"\n', false],
+	["another dependency", '[dependencies]\nquoted = "1"\n', false],
+])("tells whether a library may write tokens: %s", (_n, rest, want) => {
+	const files = ["src/lib.rs", "tests/t.rs"];
+	const all = crates({ "Cargo.toml": pkg("app", rest) }, files);
+	expect(all.map((c) => c.writesTokens)).toEqual([want, false]);
+});
+
 it("does not take tests/common/mod.rs as a target", () => {
 	const all = crates({ "Cargo.toml": pkg("app") }, [
 		"tests/common/mod.rs",

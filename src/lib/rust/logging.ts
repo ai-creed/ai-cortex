@@ -14,8 +14,9 @@ import {
 	type FileDecls,
 	type UseDecl,
 } from "./declarations.js";
-import { lexRust, plain } from "./lexer.js";
+import { lexRust, plain, stringValue, type Token } from "./lexer.js";
 import { type Area, Areas, isShared } from "./macro-areas.js";
+import { useTreeEnd } from "./macro-fragments.js";
 import { type Known, mayLeave, rootOf } from "./macro-statements.js";
 import {
 	addTo,
@@ -81,29 +82,54 @@ function broughtBy(file: FileDecls, use: UseDecl): Brought[] {
 /** The name behind the word `mod` in the text of a macro. `$` or `#`: a macro makes one up. */
 type WrittenModule = { name: string; macro: Place };
 
-/** The modules in the calls and rules of macros and in attributes, and what the lines there may bring. */
-function writtenInMacros(file: FileDecls): {
+type MacroText = { text: string; at: number; isString: boolean };
+
+/** The calls and rules of macros and the attributes of a file; with `inStrings` its strings too, which code may parse. */
+function macroTexts(file: FileDecls, inStrings: boolean): MacroText[] {
+	const { tree, source } = file;
+	const strings: Token[] = [];
+	if (inStrings) lexRust(source, strings);
+	return [
+		...nodesOf(
+			tree,
+			"macro_invocation",
+			"macro_definition",
+			"attribute_item",
+		).map((node) => ({
+			text: textIn(source, node),
+			at: node.startIndex,
+			isString: false,
+		})),
+		...strings.map(({ text, start }) => ({
+			text: stringValue(text)?.replace(/\\./gsu, " ") ?? "",
+			at: start,
+			isString: true,
+		})),
+	];
+}
+
+/** The modules in `texts` of a file, and what the lines there may bring. */
+function writtenInMacros(
+	file: FileDecls,
+	texts: readonly MacroText[],
+): {
 	lines: Brought[];
 	modules: WrittenModule[];
 } {
 	const lines: Brought[] = [];
 	const modules: WrittenModule[] = [];
-	const nodes = nodesOf(
-		file.tree,
-		"macro_invocation",
-		"macro_definition",
-		"attribute_item",
-	);
-	for (const node of nodes) {
-		const text = textIn(file.source, node);
-		const macro = { file, at: node.startIndex };
+	for (const { text, at, isString } of texts) {
+		const macro = { file, at };
 		for (const [, name] of text.matchAll(/\bmod\s+([$#]|\w+)/gu))
 			modules.push({ name, macro });
 		if (!/\b(?:use|extern)\b/u.test(text)) continue;
 		const tokens = lexRust(text);
+		// A message may speak of what to use.
+		const isLine = (i: number): boolean =>
+			!isString || tokens[useTreeEnd(tokens, i + 1) ?? -1]?.text === ";";
 		tokens.forEach((token, i) => {
 			const next = tokens[i + 1]?.text;
-			if (token.text === "use" && next !== "<")
+			if (token.text === "use" && next !== "<" && isLine(i))
 				for (const { name, path } of linePaths(tokens, i, tokens.length)) {
 					const isShown = isName(name) && path.at(-2) !== NO_NAME;
 					lines.push({ name: isShown ? name : "*", path, macro });
@@ -203,14 +229,16 @@ export function loggingIn(
 			if (brought.name !== "*") addTo(byName, brought.name, brought);
 		}
 	}
-	const inMacros = files.map(writtenInMacros);
+	const areas = new Areas(graph);
+	const inMacros = files.map((file) =>
+		writtenInMacros(file, macroTexts(file, areas.writesTokens(file))),
+	);
 	const linesInMacros = inMacros.flatMap(({ lines }) => lines);
 	const modulesInMacros = inMacros.flatMap(({ modules }) => modules);
 	const brought = [...lines, ...linesInMacros];
 	const isUnseen = ({ name, path }: Brought): boolean =>
 		name === "*" && !isOfStd(path) && mayLeadOut(path);
 
-	const areas = new Areas(graph);
 	const read = new Map<Area, ReturnType<typeof readArea>>();
 	const readArea = (area: Area) => {
 		const { crates, files: own } = area;

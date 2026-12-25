@@ -489,11 +489,14 @@ For the rule that a call takes:
 - What a macro holds, in its rules or its arguments, may be written anywhere in its
   crate. The rules of a macro with `#[macro_export]`, or of one that may write such a
   macro, may also be written in each crate of the repo that depends on that crate, itself
-  or through another one. There the path leads to one of the two crates only if it does so
+  or through another one. So may all that the macros and strings of a crate of proc macros
+  hold, and of a library that depends on `quote` or `proc-macro2`, because a proc macro
+  may write it. There the path leads to one of the two crates only if it does so
   from every module and body of these crates from which it leads anywhere, those of the
   definition and of the call among them. One that starts with `crate` is looked up in each
-  of these crates instead. No other crate has a say. No line and no module in the text of
-  a macro that may be written there may give the first name to something else, and where no
+  of these crates instead. The code of any other crate has no say. No line and no module in
+  the text of a macro, of any crate, that may be written into one of these may give the
+  first name to something else, and where no
   `Cargo.toml` of these crates has that name, none may do so unseen. A path that starts
   with `self`, `super` or a metavariable is not known to lead there. A file that no crate
   reaches has a say only if something in it may give that name; in the rules and arguments

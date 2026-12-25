@@ -1012,6 +1012,83 @@ pub fn run() { info!(def, helper); helper(); }`,
 		expect(await callsOf(files, "app/src/lib.rs::run", "go")).toEqual(["::go"]);
 	});
 
+	const PROC_MACRO = "\n[lib]\nproc-macro = true\n";
+	const QUOTE =
+		"macro_rules! quote { ($($t:tt)*) => { stringify!($($t)*).parse::<TokenStream>().unwrap() } }";
+	/** An attribute macro that writes the tokens in front of its item. */
+	const attribute = (tokens: string): string =>
+		`extern crate proc_macro; use proc_macro::TokenStream; ${QUOTE} #[proc_macro_attribute] pub fn with(_: TokenStream, item: TokenStream) -> TokenStream { let mut all: TokenStream = ${tokens}; all.extend(item); all }`;
+	const USE_LOG = "quote! { use dep::log; }.into()";
+	const LOG = 'log = "0.4"\n';
+	const USES_LIB2 = 'lib2 = { path = "../lib2" }\n';
+	const OPTIONAL = 'log = { version = "0.4", optional = true }\n';
+	const ON_RUN = `${SAY} ${YZ} #[lib2::with] fn run() { let x = Z; say!(bind, x); x.go(); }`;
+	const ON_STRUCT = `${SAY} ${YZ} #[lib2::with] struct Q; fn run() { let x = Z; say!(bind, x); x.go(); }`;
+	const goBesideMacros = (
+		app: Record<string, string>,
+		...others: Record<string, string>[]
+	): Promise<string[]> =>
+		callsOf(workspace(app, ...others), "app/src/lib.rs::run", "go");
+
+	it.each([
+		["in front of a function", LOG, ON_RUN, USE_LOG],
+		[
+			"in front of a struct, where log is optional",
+			OPTIONAL,
+			ON_STRUCT,
+			USE_LOG,
+		],
+		[
+			"from a string",
+			LOG,
+			ON_RUN,
+			'"use dep::log;\\nuse dep::x;".parse().unwrap()',
+		],
+		[
+			"from a string with places",
+			LOG,
+			ON_RUN,
+			'format!("mod log {{ pub use {}::info; }}", "dep").parse().unwrap()',
+		],
+		["from a raw string", LOG, ON_RUN, 'r#"use dep::log;"#.parse().unwrap()'],
+	])(
+		"does not know log where a proc macro of the repo writes the name %s",
+		async (_n, log, source, tokens) => {
+			const app = member("app", `dep = "1"\n${log}${USES_LIB2}`, source);
+			const macros = member("lib2", PROC_MACRO, attribute(tokens));
+			expect(await goBesideMacros(app, macros)).toEqual(["::go"]);
+		},
+	);
+
+	it("does not know log where a proc macro takes the name from a library", async () => {
+		const app = member("app", `dep = "1"\n${LOG}${USES_LIB2}`, ON_RUN);
+		const uses = `lib3 = { path = "../lib3" }${PROC_MACRO}`;
+		const macros = member("lib2", uses, attribute("lib3::line().into()"));
+		const line =
+			"pub fn line() -> proc_macro2::TokenStream { quote::quote! { use dep::log; } }";
+		const library = member("lib3", 'quote = "1"\nproc-macro2 = "1"', line);
+		expect(await goBesideMacros(app, macros, library)).toEqual(["::go"]);
+	});
+
+	it.each([
+		["writes nothing of the name", "quote! { const _: () = (); }.into()"],
+		[
+			"only speaks of the name",
+			'{ let _ = "use log or dep"; quote! {} }.into()',
+		],
+		["cannot be called there", USE_LOG, ""],
+	])(
+		"knows log beside a proc macro of the repo that %s",
+		async (_n, tokens, uses = USES_LIB2) => {
+			const source = uses ? ON_RUN : ON_RUN.replace("#[lib2::with]", "");
+			const app = member("app", `dep = "1"\n${LOG}${uses}`, source);
+			const macros = member("lib2", PROC_MACRO, attribute(tokens));
+			expect(await goBesideMacros(app, macros)).toEqual([
+				"app/src/lib.rs::Z.go",
+			]);
+		},
+	);
+
 	it("reads the rules of a crate of the repo that is named log", async () => {
 		const info = "macro_rules! info { ($m:ident, $x:ident) => { $m!($x); } }";
 		const files = {
