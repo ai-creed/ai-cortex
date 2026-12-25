@@ -1,6 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import type { SymbolKind } from "../models.js";
-import { eitherOf, opposite, type Ways } from "./cfg.js";
+import { eitherOf, opposite, untold, type Ways } from "./cfg.js";
 import { allHold, type Held, oneHolds, whether } from "./conditions.js";
 import type { Decl, FileDecls, ImplDecl } from "./declarations.js";
 import {
@@ -216,21 +216,28 @@ const isMadeByAny = (t: Target): boolean =>
 const isNamedByMacro = (t: Target): boolean =>
 	t.kind === "unknown" && t.made === "named";
 
-// More of them only rule out less.
+// More of them take too long to compare.
 const MOST_WAYS = 16;
 
-/** `ways` without those that hold only where another of them does; undefined for too many. */
-function fewest(ways: Ways): Ways | undefined {
+/** What is left of too many `ways`: what all of them share, and that it is not known when one of them holds. */
+function manyOf([first, ...rest]: Ways): Ways {
+	const shared = first.filter((c) => rest.every((way) => way.includes(c)));
+	const texts = [first, ...rest].map((way) => [...way].sort().join());
+	return [[...shared, untold(texts.sort().join("\n"))]];
+}
+
+/** `ways` without those that hold only where another of them does. */
+function fewest(ways: Ways): Ways {
 	const kept: (readonly string[])[] = [];
 	for (const way of [...ways].sort((a, b) => a.length - b.length))
 		if (!kept.some((other) => other.every((c) => way.includes(c))))
 			kept.push(way);
-	return kept.length > MOST_WAYS ? undefined : kept;
+	return kept.length > MOST_WAYS ? manyOf(kept) : kept;
 }
 
-/** The conditions under which one of `a` and one of `b` holds; undefined for too many. */
-export function bothOf(a: Ways, b: Ways): Ways | undefined {
-	if (a.length * b.length > MOST_WAYS ** 2) return undefined;
+/** The conditions under which one of `a` and one of `b` holds. */
+export function bothOf(a: Ways, b: Ways): Ways {
+	if (a.length * b.length > MOST_WAYS ** 2) return bothOf(fewest(a), fewest(b));
 	return fewest(a.flatMap((x) => b.map((y) => [...new Set([...x, ...y])])));
 }
 
@@ -241,7 +248,7 @@ function reachedBy(
 ): Target {
 	if ((!only && !unless) || target === TOO_MANY) return target;
 	const both = { ...target };
-	if (only) both.only = (target.only && bothOf(target.only, only)) ?? only;
+	if (only) both.only = target.only ? bothOf(target.only, only) : only;
 	if (unless)
 		both.unless = target.unless ? [...unless, ...target.unless] : unless;
 	return both;
@@ -800,7 +807,7 @@ function orElsewhere(
 }
 
 /** `targets` without the conditions under which alone each of them is there. */
-export const forAll = (targets: Target[]): Target[] =>
+const forAll = (targets: Target[]): Target[] =>
 	targets.map((t) => (t.only ? { ...t, only: undefined } : t));
 
 /** What a name means to a module that does not have it, besides what its globs bring. */

@@ -117,7 +117,7 @@ export type Meaning = { trait: TraitRef; ways: Ways | null };
 function waysTo({ only, unless }: Target): Ways | null {
 	if (!unless) return only ?? null;
 	const rest: Ways = [[opposite(eitherOf(unless))]];
-	return only ? (bothOf(only, rest) ?? null) : rest;
+	return only ? bothOf(only, rest) : rest;
 }
 
 /** Each trait that a written path may name, seen from `scope`: more than one where a `cfg` or a macro decides. */

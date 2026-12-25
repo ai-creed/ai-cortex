@@ -507,6 +507,14 @@ it.each<[string, Record<string, string>, string, (number | string)[], string?]>(
 			PROVED,
 		],
 		[
+			"a function that an import brings under many cfg",
+			{
+				[LIB]: `mod a { pub fn go() {} }\nmod z { pub fn go() {} }\nmod b { pub type go = u8; ${Array.from({ length: 17 }, (_, i) => `#[cfg(v${i})] pub use crate::z::go;`).join(" ")} }\nuse a::*;\nuse b::go;\nfn run() { go(); }\n`,
+			},
+			"z.go",
+			UNPROVED,
+		],
+		[
 			"a method that a function in the arguments of a macro calls",
 			{
 				[LIB]:

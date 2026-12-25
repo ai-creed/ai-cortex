@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /** Lists of `cfg(...)` texts, of which one has to hold as a whole. */
 export type Ways = readonly (readonly string[])[];
 
@@ -117,6 +119,10 @@ export const eitherOf = (
 /** The condition that not all of `conditions` hold. */
 export const opposite = (conditions: readonly string[]): string =>
 	`cfg(not(${allOf(conditions)}))`;
+
+/** A condition of which only this is known: no `cfg` implies it or its opposite. `about`: what tells it from others. */
+export const untold = (about: string): string =>
+	`cfg(?${createHash("sha256").update(about).digest("hex").slice(0, 16)})`;
 
 const certainIn = (predicate: Predicate): string[] =>
 	predicate.k === "atom"

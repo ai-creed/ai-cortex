@@ -1,3 +1,4 @@
+import { untold } from "./cfg.js";
 import { conditionsOf, heldAt } from "./conditions.js";
 import type { UseDecl } from "./declarations.js";
 import {
@@ -16,7 +17,6 @@ import {
 import {
 	crateNamed,
 	describe,
-	forAll,
 	isAbsent,
 	isLikelyAbsent,
 	isOnlyValue,
@@ -31,7 +31,7 @@ import { importOf } from "./module-tree.js";
 // How often what an import brings may change. Only imports that depend on themselves go on for ever.
 const MAX_CHANGES = 32;
 
-// After that it no longer counts under which `cfg` it is there, which can change for longer than what it is.
+// After that it is no longer known under which `cfg` it is there, which can change for longer than what it is.
 const MAX_CHANGES_OF_CFG = 8;
 
 const signature = (targets: Target[] | null): string =>
@@ -44,13 +44,23 @@ const signature = (targets: Target[] | null): string =>
 /** An import, and how to find what it brings into a namespace while others may still change. */
 type Pending = {
 	imp: Import;
+	module: Module;
 	resolve: (ns: Namespace) => Target[];
 	changes: Record<Namespace, number>; // how often it changed; Infinity when it was given up
 	readers: Set<number>; // the places in the list of those that read it
 };
 
+/** `targets` with a condition of its own, which stays the same, for each that is not always there. */
+function withoutCfg({ imp, module }: Pending, targets: Target[]): Target[] {
+	const line = `${module.id} ${imp.use.node.startIndex} ${imp.name}`;
+	return targets.map((t) =>
+		t.only ? { ...t, only: [[untold(`${line} ${describe(t)}`)]] } : t,
+	);
+}
+
 /** Resolves an import again, and gives the namespaces in which that changed what it brings. */
-function settle({ imp, resolve, changes }: Pending): Namespace[] {
+function settle(pending: Pending): Namespace[] {
+	const { imp, resolve, changes } = pending;
 	return NAMESPACES.filter((ns) => {
 		if (changes[ns] === Infinity) return false;
 		const before = signature(imp[ns]);
@@ -59,7 +69,8 @@ function settle({ imp, resolve, changes }: Pending): Namespace[] {
 		const bringsNone = ns !== "type" && (imp.use.glob || imp.use.onlyType);
 		if (bringsNone) imp.absent[ns] = true;
 		const found = bringsNone ? [] : resolve(ns);
-		imp[ns] = changes[ns] > MAX_CHANGES_OF_CFG ? forAll(found) : found;
+		imp[ns] =
+			changes[ns] > MAX_CHANGES_OF_CFG ? withoutCfg(pending, found) : found;
 		return (
 			before !== signature(imp[ns]) ||
 			mayBeType !== imp.mayBeType ||
@@ -73,7 +84,7 @@ function settle({ imp, resolve, changes }: Pending): Namespace[] {
  */
 function settleAll(
 	graph: ModuleGraph,
-	imports: readonly Pick<Pending, "imp" | "resolve">[],
+	imports: readonly Pick<Pending, "imp" | "module" | "resolve">[],
 ): void {
 	const list = imports.map(
 		(entry): Pending => ({
@@ -122,6 +133,7 @@ export function resolveImports(graph: ModuleGraph): void {
 		graph.modules.flatMap((module) =>
 			module.imports.map((imp) => ({
 				imp,
+				module,
 				resolve: (ns: Namespace) => resolveUse(graph, module, imp, ns),
 			})),
 		),
@@ -291,7 +303,11 @@ export function localBlocks(
 	};
 	settleAll(
 		graph,
-		imports.map((imp) => ({ imp, resolve: (ns) => resolve(imp, ns) })),
+		imports.map((imp) => ({
+			imp,
+			module,
+			resolve: (ns) => resolve(imp, ns),
+		})),
 	);
 	graph.blocks.set(key, blocks);
 	return blocks;

@@ -658,6 +658,91 @@ describe("an import of what is something else under another cfg", () => {
 	});
 });
 
+describe("an import that is there under many cfg", () => {
+	const Z = `${A} mod z { pub fn go() {} }`;
+	const lines = (
+		count: number,
+		line: string,
+		cfg = (i: number) => `#[cfg(v${i})]`,
+	): string =>
+		Array.from({ length: count }, (_, i) =>
+			`${cfg(i)} ${line}`.replaceAll("@", String(i)),
+		).join(" ");
+	const NOT_KNOWN = ["::go"];
+
+	it.each([16, 17])("may bring no function: %i", async (count) => {
+		const b = `mod b { pub type go = u8; ${lines(count, "pub use crate::z::go;")} }`;
+		const source = `${Z} ${b} use a::*; use b::go;`;
+		expect(await callsIn(`${source} fn run() { go(); }`)).toEqual(NOT_KNOWN);
+		const inBody = `${Z} ${b} fn run() { use a::*; use b::go; go(); }`;
+		expect(await callsIn(inBody)).toEqual(NOT_KNOWN);
+	});
+
+	it.each([16, 17])("may bring no type: %i", async (count) => {
+		const type = "pub struct T; impl T { pub fn go() {} }";
+		const b = `mod b { pub fn T() {} ${lines(count, "pub use crate::z::T;")} }`;
+		const source = `mod a { ${type} } mod z { ${type} } ${b} use a::*; use b::T;`;
+		expect(await callsIn(`${source} fn run() { T::go(); }`)).toEqual(NOT_KNOWN);
+	});
+
+	const K = `pub struct J; impl J { pub fn go(&self) {} } pub struct K; impl std::ops::Deref for K { type Target = J; fn deref(&self) -> &J { &J } }
+mod a { pub trait T { fn go(&self); } impl T for crate::K { fn go(&self) {} } } mod z { pub struct T; }`;
+	it.each([
+		["the trait", 16, "a", "use b::T;"],
+		["the trait", 17, "a", "use b::T;"],
+		["what hides it", 16, "z", "use a::*; use b::T;"],
+		["what hides it", 17, "z", "use a::*; use b::T;"],
+	])("may not bring %s: %i", async (_n, count, from, uses) => {
+		const b = `mod b { pub fn T() {} ${lines(count, `pub use crate::${from}::T;`)} }`;
+		expect(await callsIn(`${K} ${b} ${uses} fn run() { K.go(); }`)).toEqual(
+			NOT_KNOWN,
+		);
+	});
+
+	it.each([16, 17])("may not be the trait of an impl: %i", async (count) => {
+		const trait = "pub trait T { fn go(&self) {} }";
+		const b = `mod b { pub fn T() {} ${lines(count, "pub use crate::z::T;")} }`;
+		const source = `pub struct K; mod a { ${trait} } mod z { ${trait} } ${b} mod i { use crate::a::*; use crate::b::T; impl T for crate::K {} } use a::T as A; use z::T as B;`;
+		expect(await callsIn(`${source} fn run() { K.go(); }`)).toEqual(NOT_KNOWN);
+	});
+
+	it("is not there where what they share does not hold", async () => {
+		const shared = lines(
+			17,
+			"pub use crate::z::go;",
+			(i) => `#[cfg(y)] #[cfg(v${i})]`,
+		);
+		const items = `${Z} mod b { pub type go = u8; ${shared} } use a::*; use b::go;`;
+		expect(await callsUnder(items, "go();")).toEqual(["::go", "::go", "a.go"]);
+	});
+
+	it("is not known where the cfg of two imports multiply", async () => {
+		const b = `mod b { pub type go = u8; ${lines(5, "pub use crate::z::go;")} }`;
+		const c = `mod c { pub type go = u8; ${lines(5, "pub use crate::b::go;", (i) => `#[cfg(w${i})]`)} }`;
+		const source = `${Z} ${b} ${c} use a::*; use c::go;`;
+		expect(await callsIn(`${source} fn run() { go(); }`)).toEqual(NOT_KNOWN);
+	});
+
+	it("is not known where they are found one after the other", async () => {
+		const chains = Array.from({ length: 12 }, (_, i) =>
+			Array.from(
+				{ length: i + 1 },
+				(_, j) =>
+					`mod c${i}_${j} { pub use crate::${j < i ? `c${i}_${j + 1}` : "z"}::go; }`,
+			).join(" "),
+		).join(" ");
+		const source = `${Z} mod d { pub use crate::b::go; } mod b { pub type go = u8; ${lines(12, "pub use crate::c@_0::go;")} } ${chains} use a::*; use d::go;`;
+		expect(await callsIn(`${source} fn run() { go(); }`)).toEqual(NOT_KNOWN);
+	});
+
+	it("is there where one more way has no cfg", async () => {
+		const ways = lines(17, "use crate::m@::*;");
+		const modules = lines(17, "mod m@ { pub use crate::z::*; }", () => "");
+		const source = `${Z} ${modules} ${ways} use z::*;`;
+		expect(await callsIn(`${source} fn run() { go(); }`)).toEqual(["z.go"]);
+	});
+});
+
 describe("a constructor through Self", () => {
 	const TWO =
 		"mod a { pub struct E(pub u8); } mod b { pub struct E(pub u8); } #[cfg(x)] use a::E; #[cfg(not(x))] use b::E; trait T { fn go() -> Self; }";

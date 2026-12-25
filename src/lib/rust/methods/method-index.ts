@@ -472,7 +472,9 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 				trait,
 				ways: isOnly
 					? header.ways
-					: ((ways && bothOf(header.ways, ways)) ?? unknown(i)),
+					: ways
+						? bothOf(header.ways, ways)
+						: unknown(i),
 			});
 			for (const name of byName.keys()) nameTrait(index, name, trait);
 		}
