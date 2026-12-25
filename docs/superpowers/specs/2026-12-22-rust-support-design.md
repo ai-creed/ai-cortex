@@ -140,9 +140,12 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   name gets none while another one goes on. A file that has a module of the name and
   under another `cfg` something else, such as a re-export, gets an edge beside that of
   the module, except where the `cfg` of the module holds wherever the `use` line does:
-  the `cfg` of the line and of the code around it counts there. It rules no module
-  out: `#[cfg(not(x))] use crate::m::sub;` has an edge to a `sub` that is there only
-  under `x`. A file never has an edge to itself.
+  the `cfg` of the line, of the code around it and of the modules on the path counts
+  there. Between two crates it counts for what means the same in both: a name such as
+  `unix` always, a feature or another name where both are of one package, and a
+  feature that one of the other package turns on. It rules no module out:
+  `#[cfg(not(x))] use crate::m::sub;` has an edge to a `sub` that is there only under
+  `x`. A file never has an edge to itself.
 - All `cfg` branches are read. No platform or feature is assumed. What stands
   under a `cfg` gives a name for certain in two cases: where the conditions of the
   code that uses it imply its own, and where the branches that give the name cover

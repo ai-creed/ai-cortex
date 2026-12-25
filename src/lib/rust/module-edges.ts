@@ -68,11 +68,13 @@ function namedModules(
 		ended.push(
 			...modules.filter((m, j) => {
 				const ways = deeper[j].map(({ conditions }) => conditions);
-				const isAlways =
-					oneHolds(m.held, ways) ||
-					(module.crate === m.crate && oneHolds(held, ways));
+				// The line does not compile without the modules on its path. Each condition is marked by whose it is, so one
+				// that another crate decides for itself never holds here.
+				const both = held.of.hold([...held.conditions, ...m.held.conditions]);
 				const known = deeper[j].map(({ target }) => target);
-				return !isAlways && !hasNone(graph, m, name, spaces, from, known);
+				return (
+					!oneHolds(both, ways) && !hasNone(graph, m, name, spaces, from, known)
+				);
 			}),
 		);
 		modules = deeper

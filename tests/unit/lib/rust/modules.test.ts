@@ -938,6 +938,70 @@ it.each<[string, string, string[]]>([
 	},
 );
 
+it.each<[string, string, string, string[]]>([
+	["the target", "unix", "unix", ["m/sub"]],
+	[
+		"the target, in other words",
+		"windows",
+		'target_os = "windows"',
+		["m/sub"],
+	],
+	["a feature", 'feature = "f"', 'feature = "f"', ["m/sub"]],
+	["a name of the package", "x", "x", ["m/sub"]],
+	["another feature", 'feature = "f"', 'feature = "g"', ["m", "m/sub"]],
+	["what the crate decides", "test", "test", ["m", "m/sub"]],
+	["what the crate decides beside the target", "all(unix, doc)", "all(unix, doc)", ["m", "m/sub"]],
+])(
+	"compares the cfg of a module with that of an importer in another crate of the package: %s",
+	(_n, own, user, want) => {
+		const found = edges({
+			"Cargo.toml": pkg("app"),
+			"src/lib.rs": "pub mod m; pub mod other { pub fn go(){} }",
+			"src/m.rs": `#[cfg(${own})] pub mod sub; #[cfg(not(${own}))] pub use crate::other as sub;`,
+			"src/m/sub.rs": "pub fn go(){}",
+			"src/main.rs": `#[cfg(${user})] use app::m::sub::go;`,
+		}).filter((edge) => edge.startsWith("src/main.rs"));
+		expect(found).toEqual(want.map((name) => `src/main.rs -> src/${name}.rs`));
+	},
+);
+
+it.each<[string, string, string, string[]]>([
+	["the target", "unix", "unix", ["m/sub"]],
+	["a feature that turns it on", 'feature = "f"', 'feature = "all"', ["m/sub"]],
+	["a feature of the name", 'feature = "f"', 'feature = "f"', ["m", "m/sub"]],
+	["a name of the package", "x", "x", ["m", "m/sub"]],
+])(
+	"compares the cfg of a module with that of an importer in another package: %s",
+	(_n, own, user, want) => {
+		const found = edges({
+			"Cargo.toml": pkg(
+				"app",
+				'[dependencies]\nutil = { path = "util" }\n[features]\nall = ["util/f"]\nf = []\n',
+			),
+			"util/Cargo.toml": pkg("util", "[features]\nf = []\n"),
+			"util/src/lib.rs": "pub mod m; pub mod other { pub fn go(){} }",
+			"util/src/m.rs": `#[cfg(${own})] pub mod sub; #[cfg(not(${own}))] pub use crate::other as sub;`,
+			"util/src/m/sub.rs": "pub fn go(){}",
+			"src/main.rs": `#[cfg(${user})] use util::m::sub::go;`,
+		}).filter((edge) => edge.startsWith("src/main.rs"));
+		expect(found).toEqual(
+			want.map((name) => `src/main.rs -> util/src/${name}.rs`),
+		);
+	},
+);
+
+it("compares the cfg of a module with that of the importer and of the modules on the way", () => {
+	const found = edges({
+		"src/lib.rs": "#[cfg(x)] mod m; mod other; mod client;",
+		"src/m.rs":
+			"#[cfg(all(x, y))] pub mod sub; #[cfg(not(all(x, y)))] pub use crate::other as sub;",
+		"src/m/sub.rs": "pub fn go() {}",
+		"src/other.rs": "pub fn go() {}",
+		"src/client.rs": "#[cfg(y)] use crate::m::sub::go;",
+	}).filter((edge) => edge.startsWith("src/client.rs"));
+	expect(found).toEqual(["src/client.rs -> src/m/sub.rs"]);
+});
+
 it.each([
 	["both files", "pub fn go() {}"],
 	["one file", ""],
