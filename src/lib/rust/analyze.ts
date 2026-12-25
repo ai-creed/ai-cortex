@@ -13,6 +13,7 @@ import { maskRust, parseRust } from "./source.js";
 import { syntaxRefs } from "./refs.js";
 import { sweepCalls } from "./sweep.js";
 import { type TrackedCall, trackFile } from "./tracker.js";
+import { hasUnreadFiles } from "./unread-files.js";
 import { sweepValues } from "./values.js";
 
 type NumberOf = ReturnType<typeof definitionNumbers>;
@@ -78,8 +79,9 @@ export function analyzeRust(
 ): RepoAnalysis {
 	const lexed = lexFiles(contents);
 	if (lexed.length === 0) return emptyAnalysis();
+	const hasUnread = hasUnreadFiles(lexed);
 	// A repo macro with a listed name switches masking off everywhere, so all names come before the first mask.
-	const repoMacros = listedMacrosMade(lexed);
+	const repoMacros = listedMacrosMade(lexed, hasUnread);
 
 	const trees: Tree[] = [];
 	const files: FileDecls[] = [];
@@ -104,6 +106,7 @@ export function analyzeRust(
 		const graph = buildModules(
 			readCrates(contents, new Set(contents.keys())),
 			new Map(files.map((f) => [f.file, f])),
+			hasUnread,
 		);
 		setContainers(graph);
 		const index = buildMethodIndex(graph.files, graph);

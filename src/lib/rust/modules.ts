@@ -50,8 +50,9 @@ export { PRELUDE_TRAITS } from "./prelude.js";
 export function buildModules(
 	crates: Crate[],
 	files: ReadonlyMap<string, FileDecls>,
+	hasUnread = false,
 ): ModuleGraph {
-	const graph = buildTree(crates, files);
+	const graph = buildTree(crates, files, hasUnread);
 	readGenerated(graph);
 	resolveImports(graph);
 	graph.frozen = true;

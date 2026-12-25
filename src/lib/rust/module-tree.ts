@@ -476,9 +476,11 @@ export function importOf(use: UseDecl, conditions: readonly string[]): Import {
 export function buildTree(
 	crates: Crate[],
 	files: ReadonlyMap<string, FileDecls>,
+	hasUnread: boolean,
 ): ModuleGraph {
 	const graph: ModuleGraph = {
 		files,
+		hasUnread,
 		modules: [],
 		byScope: new Map(),
 		libraries: new Map(),

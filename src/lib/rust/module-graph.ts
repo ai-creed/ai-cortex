@@ -214,6 +214,7 @@ export type CrateContext = {
 
 export type ModuleGraph = {
 	files: ReadonlyMap<string, FileDecls>;
+	hasUnread: boolean; // whether the repo may have code beside `files`
 	modules: Module[];
 	byScope: Map<string, Module[]>;
 	libraries: Map<string, CrateContext>;

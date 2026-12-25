@@ -459,6 +459,7 @@ type Before = {
 	makers: Makers;
 	aliases: Names;
 	open: ReadonlySet<string> | null; // `unshown`, or null as long as `callable` may lack some
+	hasUnread: boolean; // whether code that is not read may call any of them
 };
 
 /** Reads the calls that may define or rename a macro. */
@@ -466,7 +467,7 @@ class CallReader {
 	readonly made = new Map<string, Definition[]>();
 	readonly aliases: Map<string, Set<string>>;
 	readonly unshown = new Set<string>(); // the names that calls may give to a macro and do not show to which
-	isShown = true; // whether the calls show each macro that they define
+	isShown: boolean; // whether the calls show each macro that they define
 	readonly taking: ReadonlySet<string>; // the names of macros that may take a line apart
 
 	private readonly makers: ReadonlySet<string>;
@@ -482,6 +483,7 @@ class CallReader {
 
 	constructor(private readonly before: Before) {
 		const { aliases, makers } = before;
+		this.isShown = !before.hasUnread;
 		this.aliases = new Map([...aliases].map(([k, v]) => [k, new Set(v)]));
 		this.makers = this.withAliases(makers.all);
 		this.naming = this.withAliases(makers.naming);
@@ -565,8 +567,25 @@ class CallReader {
 				i = tokens.closers.get(i + 3) ?? tokens.list.length;
 			} else if (isCalled(tokens, i) && OPENERS.has(tokens.text(i + 2))) {
 				this.readCall(tokens, i, places, budget);
+			} else if (tokens.opensAttribute(i)) {
+				const to = tokens.closers.get(i) ?? tokens.list.length;
+				this.readForeign(tokens, i, i + 1, to, places);
 			}
 		}
+	}
+
+	/** An attribute or a macro of another crate is taken to write the calls, lines and macros that it is given as they are. */
+	private readForeign(
+		tokens: Tokens,
+		at: number,
+		from: number,
+		to: number,
+		places: Places,
+	): void {
+		const holds = (kind: keyof Places): boolean =>
+			hasOne(places[kind], from, to);
+		if (holds("loose") || holds("parts"))
+			this.giveUp(tokens, at, to, holds("naming") ? this.handed : null);
 	}
 
 	private addMade(tokens: Tokens, at: number): void {
@@ -626,13 +645,9 @@ class CallReader {
 			(mayTakeLine &&
 				(holds("taking") || this.takesOne(own, tokens, from, to)));
 		if (!isMaker && !takesLine && !holds("makers") && !holds("parts")) return;
+		if (own.length === 0 && !isMaker)
+			return this.readForeign(tokens, at, from, to, places);
 		const isNaming = this.naming.has(name) || holds("naming");
-		if (own.length === 0 && !isMaker) {
-			// One of another crate is taken to write the calls, lines and macros that it is given as they are.
-			if (holds("loose") || holds("parts"))
-				this.giveUp(tokens, at, to, isNaming ? this.handed : null);
-			return;
-		}
 		const isOther = (n: string): boolean =>
 			open!.has(n) ||
 			written.get(n)?.some((d) => d.writtenBy === "macro") === true;
@@ -725,10 +740,12 @@ class CallReader {
 					done = Math.max(done, to);
 				}
 			}
+		const { written, makers, hasUnread } = this.before;
+		if (hasUnread) for (const macro of makers.naming) this.unread.add(macro);
 		// The set grows while it is read.
 		for (const macro of this.unread) {
-			const isNaming = this.before.makers.naming.has(macro);
-			for (const { tokens, open } of this.before.written.get(macro) ?? []) {
+			const isNaming = makers.naming.has(macro);
+			for (const { tokens, open } of written.get(macro) ?? []) {
 				const end = tokens.closers.get(open) ?? tokens.list.length;
 				for (let i = open; i < end; i++)
 					add(tokens, i, isNaming || this.mayBeNew(tokens, i));
@@ -739,8 +756,8 @@ class CallReader {
 
 	/** Finds the macros that the calls may run which show nothing, and what the rules of those define and rename. */
 	private findWritten(): void {
-		const { aliases, written } = this.before;
-		const run = new Set<string>();
+		const { aliases, written, hasUnread } = this.before;
+		const run = new Set(hasUnread ? written.keys() : []);
 		const add = (tokens: Tokens, from: number, to: number): void => {
 			const opened = this.inRules.get(tokens) ?? new Set();
 			this.inRules.set(tokens, opened);
@@ -812,13 +829,15 @@ function fromSource(definitions: Definitions): Definitions {
 /**
  * Finds the macros that those in `written`, which stand in the source, define and rename. What stands in the rules of one
  * counts where a call writes it, or may do so. `aliases`: the names that `use` lines outside of rules give. `isOutside`:
- * whether a path that starts with this name leads to another crate.
+ * whether a path that starts with this name leads to another crate. `hasUnread`: whether the repo may have code beside
+ * `files`.
  */
 export function madeBy(
 	written: Definitions,
 	files: Iterable<SourceText>,
 	aliases: Names,
 	isOutside: (root: string) => boolean,
+	hasUnread: boolean,
 ): Made {
 	const read = new Map<string, Tokens>();
 	for (const { file, tokens } of [...written.values()].flat())
@@ -848,6 +867,7 @@ export function madeBy(
 		makers: makersIn(written, aliases, isOutside),
 		aliases,
 		open: null,
+		hasUnread,
 	};
 	const { makers } = before;
 	const taking = [...new CallReader(before).taking];
@@ -898,6 +918,7 @@ export function madeBy(
 			makers,
 			aliases: reader.aliases,
 			open: isKnown ? unshown : before.open,
+			hasUnread,
 		};
 	}
 	return {

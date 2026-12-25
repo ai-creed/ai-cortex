@@ -146,6 +146,12 @@ export class Tokens {
 		);
 	}
 
+	/** Whether an attribute opens with the bracket at `i`. */
+	opensAttribute(i: number): boolean {
+		if (this.text(i) !== "[") return false;
+		return this.text(this.text(i - 1) === "!" ? i - 2 : i - 1) === "#";
+	}
+
 	/** The bracket that the one at `i` closes, if it closes one. */
 	openerOf(i: number): number | undefined {
 		this.openersByEnd ??= new Map([...this.closers].map(([a, b]) => [b, a]));

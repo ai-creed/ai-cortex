@@ -115,6 +115,91 @@ fn helper() {} fn run() { bail!(helper()); }`;
 	});
 });
 
+describe("a macro in the rules of one that code may run which is not read", () => {
+	const DROPS = "macro_rules! drop_it { ($e:expr) => {} }";
+	const DEFINES =
+		"macro_rules! mk { () => { macro_rules! bail { ($e:expr) => {} } } }";
+	const RENAMES = `mod q { ${DROPS} pub(crate) use drop_it; } macro_rules! mk { () => { use q::drop_it as bail; } }`;
+	const HELPER = "pub fn helper() -> bool { true }";
+	const RUN = "pub fn run() { bail!(helper()); }";
+
+	const helpersIn = (files: Record<string, string>): Promise<string[]> =>
+		callsOf(files, "src/lib.rs::run", "helper");
+
+	it.each([
+		["an included file", 'include!("t.in");', "src/t.in"],
+		["one of Rust", 'include!("t2.rs");', "src/t2.rs"],
+		[
+			"one that the build writes",
+			'include!(concat!(env!("OUT_DIR"), "/made.rs"));',
+			"src/other.txt",
+		],
+		[
+			"one by another name of the macro",
+			'use std::include as inc; inc!("t.in");',
+			"src/t.in",
+		],
+		[
+			"one that a macro includes",
+			'macro_rules! inc { ($f:literal) => { include!($f); } } inc!("t.in");',
+			"src/t.in",
+		],
+		[
+			"one that a given macro includes",
+			'macro_rules! on { ($m:ident) => { $m!("t.in"); } } on!(include);',
+			"src/t.in",
+		],
+		[
+			"the file of a module without .rs",
+			'#[macro_use] #[path = "t.in"] mod t;',
+			"src/t.in",
+		],
+		["the missing file of a module", "#[macro_use] mod t;", "src/other.txt"],
+		["an attribute of another crate", "#[dep::run(mk)] mod t {}", "src/t.in"],
+		[
+			"an attribute inside of another one",
+			"#[cfg_attr(x, dep::run(mk))] mod t {}",
+			"src/t.in",
+		],
+	])("may be there by %s", async (_n, items, file) => {
+		for (const macros of [DEFINES, RENAMES]) {
+			const source = `${HELPER} ${macros} ${items} ${RUN}`;
+			const files = { "src/lib.rs": source, [file]: "mk!();" };
+			expect(await helpersIn(files)).toEqual(UNPROVED);
+		}
+	});
+
+	it("may have a name that the rules of a second one give it", async () => {
+		const macros = `macro_rules! def { ($n:ident) => { macro_rules! $n { ($e:expr) => {} } } }
+macro_rules! mk { () => { def!(bail); } }`;
+		const source = `${HELPER} ${macros} include!("t.in"); ${RUN}`;
+		const files = { "src/lib.rs": source, "src/t.in": "mk!();" };
+		expect(await helpersIn(files)).toEqual(UNPROVED);
+	});
+
+	it.each([
+		["a module", "mod t;", "src/t.rs"],
+		["a module in a folder", "mod t;", "src/t/mod.rs"],
+		["an included file of Rust", 'include!("in/t.rs");', "src/in/t.rs"],
+		["an attribute that does not name it", "#[dep::run(two)] mod t {}", "a"],
+	])("is not there beside %s", async (_n, items, file) => {
+		const source = `${HELPER} ${DEFINES} ${items} ${RUN}`;
+		const files = { "src/lib.rs": source, [file]: "pub fn other() {}" };
+		expect(await helpersIn(files)).toEqual(LINKED);
+	});
+
+	it("is not there beside the module of a module", async () => {
+		const files = {
+			"src/lib.rs": `${HELPER} ${DEFINES} mod a; ${RUN}`,
+			"src/a.rs": "mod b;",
+			"src/a/b.rs": "mod c;",
+			"src/a/b/c/mod.rs": "mod d;",
+			"src/a/b/c/d.rs": "",
+		};
+		expect(await helpersIn(files)).toEqual(LINKED);
+	});
+});
+
 const MANIFEST = (name: string, dependency = ""): string =>
 	`[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n${dependency}`;
 

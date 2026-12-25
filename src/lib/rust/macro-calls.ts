@@ -229,10 +229,11 @@ const NO_MACROS: RepoMacros = { everywhere: new Set(), imported: new Set() };
 
 /**
  * The macros of std whose arguments are read as code, but under whose name the repo has or may have another: by a
- * `macro_rules!`, by one of its macros, or by a `use` line.
+ * `macro_rules!`, by one of its macros, or by a `use` line. `hasUnread`: whether it may have code beside `files`.
  */
 export function listedMacrosMade(
 	files: readonly (Source & { tokens: Token[] })[],
+	hasUnread = false,
 ): RepoMacros {
 	const aliases = new Map<string, Set<string>>();
 	for (const { tokens } of files)
@@ -267,6 +268,7 @@ export function listedMacrosMade(
 		})),
 		aliases,
 		(root) => STD_CRATES.has(root) && !modules.has(root) && !aliases.has(root),
+		hasUnread,
 	);
 	const hasMacroUse = files.some(({ tokens }) => bringsMacros(tokens));
 	const everywhere = new Set<string>();
@@ -652,7 +654,7 @@ function macrosOf(graph: ModuleGraph): Macros {
 				.map((node) => textIn(source, node))
 				.filter((text) => /\b(?:use|macro_rules)\b/u.test(text)),
 	}));
-	const made = madeBy(source, sources, renamed, isOutside);
+	const made = madeBy(source, sources, renamed, isOutside, graph.hasUnread);
 	const { definitions, aliases, mayBe: isMade } = made;
 	const taken = new Set(files.flatMap((file) => [...takenIn(file, roots)]));
 	const own = new Set(definitions.keys());
