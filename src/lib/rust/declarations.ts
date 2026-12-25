@@ -53,6 +53,7 @@ export type ImplDecl = {
 	generics: Node | null;
 	methods: Decl[];
 	members: Decl[]; // the methods, associated consts and associated types
+	ofMacro: boolean; // a macro writes its type, and the name of its members is that of the macro
 };
 
 type Visibility = { visibility: Decl["visibility"]; exported: boolean };
@@ -372,7 +373,9 @@ export function collectDeclarations(
 	}
 
 	/** The bare name of the type of an `impl`, and whether that name can mean a type of this file. */
-	function implType(type: Node): { name: string; local: boolean } | null {
+	function implType(
+		type: Node,
+	): { name: string; local: boolean; ofMacro?: true } | null {
 		const inner = (node: Node | null) => (node ? implType(node) : null);
 		const builtIn = (name: string) => ({ name, local: false });
 		switch (type.type) {
@@ -404,7 +407,7 @@ export function collectDeclarations(
 				// The type that it writes is not known, even where a type of this file has the name of the macro.
 				const macro = type.childForFieldName("macro");
 				const name = macro?.childForFieldName("name") ?? macro;
-				return name && builtIn(nameOf(name));
+				return name && { ...builtIn(nameOf(name)), ofMacro: true };
 			}
 			case "higher_ranked_trait_bound":
 				return inner(type.childForFieldName("type"));
@@ -461,6 +464,7 @@ export function collectDeclarations(
 			generics,
 			methods: members.filter((decl) => decl.kind === "method"),
 			members,
+			ofMacro: target.ofMacro ?? false,
 		});
 	}
 

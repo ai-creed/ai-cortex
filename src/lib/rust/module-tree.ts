@@ -101,6 +101,10 @@ function blocksOf(
 	};
 	const root = file.tree.rootNode;
 	blockAt([]).unparsed = unparsedWords(root, file.source);
+	// An item of the file may have the name of the macro, and does not have these.
+	const ofMacros = new Set(
+		file.impls.flatMap(({ ofMacro, members }) => (ofMacro ? members : [])),
+	);
 	for (const decl of file.decls) {
 		const qualified = decl.symbol.qualifiedName;
 		if (decl.kind === "namespace") {
@@ -113,7 +117,7 @@ function blocksOf(
 		} else if (qualified === [...decl.modPath, decl.name].join(".")) {
 			const { items, macros } = blockAt(decl.modPath);
 			(decl.kind === "macro" ? macros : items).push(decl);
-		} else {
+		} else if (!ofMacros.has(decl)) {
 			const owner = qualified.slice(0, -decl.name.length - 1);
 			const key = memberKey(decl.file, decl.modPath, owner);
 			const list = members.get(key);

@@ -245,6 +245,11 @@ it.each([
 		Array(3).fill("::go"),
 	],
 	[
+		"a trait without the method in a use line",
+		"pub trait ty { fn other(&self); }\nuse ty::go;\npub fn call() { go(); }",
+		["::go"],
+	],
+	[
 		"a trait that inherits the method",
 		"pub trait Base { fn go(&self); }\npub trait ty: Base {}\npub fn call<T: ty>(v: &T) { v.go(); T::go(v); }",
 		Array(2).fill("Base.go+trait"),

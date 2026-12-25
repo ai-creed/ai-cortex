@@ -29,7 +29,6 @@ import {
 	importedAs,
 	namesAlias,
 	namesFor,
-	unwrapped,
 } from "./aliases.js";
 import {
 	type BoundRef,
@@ -364,14 +363,10 @@ export function listImpl(to: ImplsOfTrait, impl: TraitImpl): void {
 	addTo(to.byTarget, targetKey(impl.target) ?? "*", impl);
 }
 
-/** Whether a macro writes the type of an `impl`. Its name is that of the macro, which does not tell what the type is. */
-const isOfMacro = ({ type }: ImplDecl): boolean =>
-	unwrapped(type).type === "macro_invocation";
-
 function addTraitImpl(index: MethodIndex, impl: TraitImpl): void {
 	index.written.push(impl);
 	// `addRest` lists it as one that may be for any type.
-	if (isOfMacro(impl.item)) return;
+	if (impl.item.ofMacro) return;
 	listImpl(index.traitImpls, impl);
 	if (impl.trait.k === "unknown") listImpl(index.unnamed, impl);
 	let own = index.traitImpls.byTrait.get(impl.trait.id);
@@ -438,7 +433,7 @@ function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
 	const { graph } = index;
 	const known = new Set<number>();
 	for (const impl of file.impls) {
-		if (!isOfMacro(impl)) known.add(impl.type.startIndex);
+		if (!impl.ofMacro) known.add(impl.type.startIndex);
 		else if (!impl.trait) continue;
 		const header = headerOf(graph, file, impl, aliases);
 		const byName = new Map<string, Method[]>();
