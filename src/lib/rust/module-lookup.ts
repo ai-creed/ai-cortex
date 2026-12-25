@@ -1319,6 +1319,18 @@ function step(
 	);
 }
 
+/** Whether `viewer` certainly finds nothing of the name in a module. */
+export const hasNone = (
+	graph: ModuleGraph,
+	module: Module,
+	name: string,
+	spaces: readonly Namespace[],
+	viewer: Module,
+): boolean =>
+	spaces.every((ns) =>
+		step(graph, { kind: "module", module }, name, ns, viewer).every(isAbsent),
+	);
+
 /** What a type alias stands for. The caller guards against aliases that name each other. */
 function aliased(graph: ModuleGraph, decl: Decl): Target[] {
 	const { source } = graph.files.get(decl.file)!;

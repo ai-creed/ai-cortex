@@ -132,7 +132,11 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   followed until they end or repeat.
 - `imports` gets one edge per distinct repo file that a file reaches by `use` or
   `mod name;`. The edge points at the module named in the path, not at the file
-  behind a re-export. A file never has an edge to itself.
+  behind a re-export. Where `cfg` gives a name several modules, the path is
+  followed in each on its own: it may end at a re-export in one file and go on in
+  another, and both get an edge. A module that certainly has nothing of the next
+  name gets none while another one goes on. The `cfg` of the `use` line itself is
+  not compared. A file never has an edge to itself.
 - All `cfg` branches are read. No platform or feature is assumed. What stands
   under a `cfg` gives a name for certain in two cases: where the conditions of the
   code that uses it imply its own, and where the branches that give the name cover

@@ -712,6 +712,93 @@ it.each([
 	).toContain("src/user.rs -> src/store/disk.rs");
 });
 
+const SUB = "pub mod sub { pub fn go() {} }";
+const SUB_AGAIN = "pub use crate::other::sub;";
+
+it.each<[string, string, string, string, string[]]>([
+	["a re-export", "sub::go", SUB, SUB_AGAIN, ["a", "b"]],
+	["a re-export in the first", "sub::go", SUB_AGAIN, SUB, ["a", "b"]],
+	["a re-export in both", "sub::go", SUB_AGAIN, SUB_AGAIN, ["a", "b"]],
+	["a module in both", "sub::go", SUB, SUB, ["a", "b"]],
+	["a glob", "sub::go", SUB, "pub use crate::other::*;", ["a", "b"]],
+	["a glob of a crate", "sub::go", SUB, "pub use dep::*;", ["a", "b"]],
+	["an import of a crate", "sub::go", SUB, "pub use dep::sub;", ["a", "b"]],
+	["a macro of a crate", "sub::go", SUB, "dep::make!();", ["a", "b"]],
+	["an enum", "sub::go", SUB, "pub enum sub { go }", ["a", "b"]],
+	["the last name", "sub", SUB, SUB_AGAIN, ["a", "b"]],
+	["a function as the last name", "sub", SUB, "pub fn sub() {}", ["a", "b"]],
+	[
+		"a macro as the last name",
+		"sub",
+		SUB,
+		"macro_rules! sub { () => {} } pub(crate) use sub;",
+		["a", "b"],
+	],
+	["a glob of the path", "sub::*", SUB, SUB_AGAIN, ["a", "b"]],
+	[
+		"a file below the first",
+		"sub::deep::go",
+		"pub mod sub;",
+		SUB_AGAIN,
+		["b", "sub"],
+	],
+	[
+		"a re-export below a module",
+		"sub::deep::go",
+		"pub mod sub;",
+		"pub mod sub { pub use crate::other::sub::deep; }",
+		["b", "sub"],
+	],
+	["a private import", "sub::go", SUB, "use crate::other::sub;", ["a", "b"]],
+	["a private module", "sub::go", SUB, "mod sub { fn go() {} }", ["a", "b"]],
+	["a function before the last name", "sub::go", SUB, "fn sub() {}", ["a"]],
+	["a function before a glob", "sub::*", SUB, "pub fn sub() {}", ["a"]],
+	["a function beside self", "sub::{self}", SUB, "pub fn sub() {}", ["a"]],
+	["nothing of the name", "sub::go", SUB, "", ["a"]],
+	["nothing of the last name", "sub", SUB, "", ["a"]],
+])(
+	"follows a path in each file that cfg gives a module: %s",
+	(_n, path, a, b, want) => {
+		const from = (source: string): string[] =>
+			edges({
+				"src/lib.rs": `#[cfg(x)] #[path = "a.rs"] mod m; #[cfg(not(x))] #[path = "b.rs"] mod m;
+					mod user; mod other;`,
+				"src/a.rs": a,
+				"src/b.rs": b,
+				"src/sub.rs": "pub mod deep { pub fn go() {} }",
+				"src/other.rs": "pub mod sub { pub mod deep { pub fn go() {} } }",
+				"src/user.rs": source,
+			}).filter((edge) => edge.startsWith("src/user.rs"));
+		const all = want.map((name) => `src/user.rs -> src/${name}.rs`);
+		expect(from(`use crate::m::${path};`)).toEqual(all);
+		expect(from(`fn f() { use crate::m::${path}; }`)).toEqual(all);
+	},
+);
+
+it.each([
+	["both files", "pub fn go() {}"],
+	["one file", ""],
+])(
+	"keeps the edges of an import under cfg to a module of two files: %s",
+	(_n, b) => {
+		expect(
+			edges({
+				"src/lib.rs":
+					'#[cfg(x)] #[path = "a.rs"] mod m; #[cfg(not(x))] #[path = "b.rs"] mod m; mod user;',
+				"src/a.rs": "pub fn go() {}",
+				"src/b.rs": b,
+				"src/user.rs": "#[cfg(x)] use crate::m::go;",
+			}),
+		).toEqual([
+			"src/lib.rs -> src/a.rs",
+			"src/lib.rs -> src/b.rs",
+			"src/lib.rs -> src/user.rs",
+			"src/user.rs -> src/a.rs",
+			"src/user.rs -> src/b.rs",
+		]);
+	},
+);
+
 const DEPENDENCIES: Files = {
 	"Cargo.toml": pkg(
 		"app",
