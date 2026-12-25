@@ -609,6 +609,44 @@ describe("an import of what is something else under another cfg", () => {
 		expect(inBody.slice(0, 2)).toEqual(["b.go", "b.go"]);
 	});
 
+	const ANYHOW = {
+		"Cargo.toml": `${MANIFEST}anyhow = "1.0.105"\n`,
+		"Cargo.lock": '[[package]]\nname = "anyhow"\nversion = "1.0.105"\n',
+	};
+	it.each([
+		["a trait of std", "std::fmt::Debug", ["::go", "b.go", "a.go"]],
+		["a module of std", "std::mem", ["::go", "b.go", "a.go"]],
+		["a macro of std", "std::println", ["::go", "b.go", "a.go"]],
+		["a trait of a dependency", "anyhow::Context", ["::go", "b.go", "a.go"]],
+		["a struct of std", "std::rc::Rc", ["::go", "b.go", "::go"]],
+		["something of a dependency", "util::x", ["::go", "b.go", "::go"]],
+		["a function of std", "std::mem::drop", ["::go", "b.go", "none"]],
+	])(
+		"leaves a function to the glob where it brings %s",
+		async (_n, path, want) => {
+			const items = `${A} mod b { #[cfg(y)] pub fn go() {} #[cfg(not(y))] pub use ${path} as go; }`;
+			const lines = "use a::*; use b::go;";
+			for (const [around, inBody] of [
+				[lines, ""],
+				["", lines],
+			])
+				expect(
+					await callsUnder(`${items} ${around}`, `${inBody} go();`, ANYHOW),
+				).toEqual(want);
+		},
+	);
+
+	it.each([
+		["a trait of std", "std::fmt::Debug", ["::go", "b.go", "a.go"]],
+		["something of a dependency", "util::x", ["::go", "b.go", "::go"]],
+	])(
+		"leaves a function to a second glob where it brings %s",
+		async (_n, path, want) => {
+			const items = `${A} mod b { #[cfg(y)] pub fn go() {} #[cfg(not(y))] pub use ${path} as go; } mod c { pub use crate::a::*; pub use crate::b::go; } use c::*;`;
+			expect(await callsUnder(items, "go();")).toEqual(want);
+		},
+	);
+
 	it("gives way to a module or type of the glob", async () => {
 		const items =
 			"mod a { pub mod m { pub fn go() {} } } mod b { #[cfg(y)] pub mod m { pub fn go() {} } #[cfg(not(y))] pub fn m() {} } use a::*; use b::m;";
@@ -974,6 +1012,54 @@ impl std::fmt::Write for K { fn write_str(&mut self, s: &str) -> std::fmt::Resul
 		const items = `${ONE} pub mod b { #[cfg(y)] pub use crate::a::T; #[cfg(not(y))] pub fn T() {} } use b::T;`;
 		expect(await under(items)).toEqual(["::go", "a.K.go", "J.go"]);
 	});
+
+	const OPEN_ELSE = ["::go", "J.go", "::go"];
+	it.each([
+		["a function of std", "std::mem::drop", BY_CFG],
+		["a macro of std", "std::println", BY_CFG],
+		["a trait of std", "std::fmt::Debug", HIDDEN],
+		["a struct of std", "std::rc::Rc", HIDDEN],
+		["a module of std", "std::mem", HIDDEN],
+		["a trait of a dependency", "anyhow::Context", HIDDEN],
+		["a type of C", "std::ffi::c_int", HIDDEN],
+		["a variant of std", "std::option::Option::None", HIDDEN],
+		["a constant of std", "std::f64::consts::PI", OPEN_ELSE],
+		["a function with the name of a module", "std::alloc::alloc", OPEN_ELSE],
+		["a macro of a dependency", "anyhow::bail", OPEN_ELSE],
+		["something of a dependency", "util::T", OPEN_ELSE],
+	])(
+		"is hidden by an import where that brings a type, and not %s",
+		async (_n, path, want) => {
+			const items = `${ONE} pub mod b { #[cfg(y)] pub struct T; #[cfg(not(y))] pub use ${path} as T; }`;
+			const lines = "use a::*; use b::T;";
+			const all = `${items} ${lines}`;
+			expect(await callsUnder(all, "K.go();", ANYHOW)).toEqual(want);
+			expect(await callsUnder(items, `${lines} K.go();`, ANYHOW)).toEqual(want);
+		},
+	);
+
+	it.each([
+		["a function of std", "std::mem::drop", ["a.K.go", "a.K.go", "a.K.go"]],
+		["a trait of std", "std::fmt::Debug", HIDDEN],
+		["a trait of a dependency", "anyhow::Context", HIDDEN],
+		["something of a dependency", "util::T", ["::go", "::go", "::go"]],
+	])("counts beside an import that brings %s", async (_n, path, want) => {
+		const lines = `use a::*; use ${path} as T;`;
+		const all = `${ONE} ${lines}`;
+		expect(await callsUnder(all, "K.go();", ANYHOW)).toEqual(want);
+		expect(await callsUnder(ONE, `${lines} K.go();`, ANYHOW)).toEqual(want);
+	});
+
+	it.each([
+		["a function of std", "std::mem::drop", ["::go", "a.K.go", "J.go"]],
+		["something of a dependency", "util::T", ["::go", "a.K.go", "::go"]],
+	])(
+		"is in scope through an import only where that does not bring %s",
+		async (_n, path, want) => {
+			const items = `${ONE} pub mod b { #[cfg(y)] pub use crate::a::T; #[cfg(not(y))] pub use ${path} as T; } use b::T;`;
+			expect(await under(items)).toEqual(want);
+		},
+	);
 
 	it("counts in a body beside another one of its name outside", async () => {
 		expect(await under(`${ONE} ${OTHER} use b::*;`, "use a::*;")).toEqual(

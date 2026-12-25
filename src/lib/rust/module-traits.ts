@@ -6,14 +6,12 @@ import {
 	whether,
 } from "./conditions.js";
 import type { Decl } from "./declarations.js";
-import { DEP_TRAITS } from "./dep-traits.js";
 import {
 	addTo,
 	type BodyBlock,
 	conditionsIn,
 	type Import,
 	type LocalBlock,
-	locksTo,
 	mayGenerate,
 	type Module,
 	type ModuleGraph,
@@ -31,12 +29,12 @@ import {
 	leftUnder,
 	visible,
 } from "./module-lookup.js";
+import { keyInDependency, keyInStd } from "./module-outside.js";
 import {
 	PRELUDE_TRAIT_MODULES,
 	PRELUDE_TRAITS,
 	STD_CRATES,
 } from "./prelude.js";
-import { STD_TRAIT_MODULES } from "./std-names.js";
 
 /** An import in effect in a scope that can matter for traits or leads out of the repo. */
 type Brought = {
@@ -75,32 +73,6 @@ function hideMade(
 
 // More ways to one module than this leave open what it brings.
 const MOST_WAYS = 16;
-
-/** What tells the trait of std at a path from others; undefined when there is none. */
-function keyInStd(path: readonly string[]): string | undefined {
-	const name = path.at(-1)!;
-	const module =
-		path[1] === "prelude" ? PRELUDE_TRAIT_MODULES.get(name) : path[1];
-	const key = `${module}::${name}`;
-	const isTrait =
-		STD_CRATES.has(path[0]) &&
-		module !== undefined &&
-		(STD_TRAIT_MODULES.get(name) === module || STD_TRAIT_MODULES.has(key));
-	return isTrait ? key : undefined;
-}
-
-/** The same for a trait of a dependency whose source was read. */
-function keyInDependency(
-	module: Module,
-	path: readonly string[],
-): string | undefined {
-	const [crate] = path;
-	const name = path.at(-1)!;
-	const table = DEP_TRAITS.get(crate);
-	return table?.traits.has(name) && locksTo(module, crate, table.version)
-		? `${crate}::${name}`
-		: undefined;
-}
 
 /** Of several traits that globs bring to one place under one name, rustc takes one, and it is open which. */
 function doubtRivals(found: readonly Brought[], module: Module): void {
@@ -172,9 +144,11 @@ function broughtInto(
 		for (const imp of imports) {
 			const { name, type } = imp;
 			if (!name || !type?.length) continue;
-			if (type.some((t) => hides(t, "type")))
-				addTo(ways, name, conditionsIn(imp, "type"));
-			else hide(names, name, "maybe");
+			const sure = type.filter((t) => hides(t, "type"));
+			if (sure.length > 0) addTo(ways, name, conditionsIn(imp, "type", sure));
+			if (sure.length === type.length) continue;
+			const others = type.filter((t) => !sure.includes(t));
+			if (!isOff(conditionsIn(imp, "type", others))) hide(names, name, "maybe");
 		}
 		for (const [name, all] of ways) hide(names, name, whether([held], all));
 		for (const imp of imports) {
@@ -203,7 +177,7 @@ function broughtInto(
 						found.push({ decl: target.decl, name, conditional });
 				}
 				// An outside import has a value half as well, which names the same thing.
-				if (!imp.type?.length)
+				if (!imp.type?.length && !imp.absent.type)
 					for (const target of imp.value ?? []) {
 						if (target.kind === "outside")
 							found.push({

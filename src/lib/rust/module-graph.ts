@@ -72,19 +72,23 @@ const isTaken = (imp: Import, ns: Namespace): boolean =>
 	(imp[ns]?.length !== 0 || NAMESPACES.every((n) => !imp[n]?.length));
 
 /**
- * The `cfg` conditions under which an import brings what it does in a namespace. Where its path means something in
- * another namespace only, the line compiles without that.
+ * The `cfg` conditions under which an import brings `targets`, some of what it does in a namespace. Where its path means
+ * something else only, the line compiles without them.
  */
-export function conditionsIn(imp: Import, ns: Namespace): readonly string[] {
+export function conditionsIn(
+	imp: Import,
+	ns: Namespace,
+	targets: readonly Target[] = imp[ns] ?? [],
+): readonly string[] {
 	const ways: (readonly string[])[] = [];
-	for (const { only } of imp[ns] ?? []) {
+	for (const { only } of targets) {
 		if (!only) return imp.conditions;
 		ways.push(...only);
 	}
 	const isThere = ({ only = [[]] }: Target): boolean =>
 		only.every((way) => coversAll(ways, way));
 	return ways.length === 0 ||
-		NAMESPACES.every((n) => n === ns || (imp[n] ?? []).every(isThere))
+		NAMESPACES.every((n) => (imp[n] ?? []).every(isThere))
 		? imp.conditions
 		: [...imp.conditions, ...eitherOf(ways)];
 }
@@ -112,7 +116,8 @@ export type Namespace = (typeof NAMESPACES)[number];
 export type Target = (
 	| { kind: "decl"; decl: Decl }
 	| { kind: "module"; module: Module }
-	| { kind: "outside"; path: readonly string[] }
+	// `isTrait`: a table of a crate whose source was read says so.
+	| { kind: "outside"; path: readonly string[]; isTrait?: true }
 	| { kind: "body"; item: Node } // an item of a function body, or a variant of one
 	// `made`: there is a macro that may define the name; "named": what can be read of it does so. `absent`: see `ABSENT`;
 	// "likely": a macro would have to define a name of the prelude, and holds no word of it

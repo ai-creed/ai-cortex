@@ -1,6 +1,7 @@
 import { conditionsOf, heldAt } from "./conditions.js";
 import type { UseDecl } from "./declarations.js";
 import {
+	ABSENT,
 	type BodyBlock,
 	type Import,
 	type LocalBlock,
@@ -19,12 +20,12 @@ import {
 	isAbsent,
 	isLikelyAbsent,
 	isOnlyValue,
-	isOutsideModule,
 	leftUnder,
 	resolveSegments,
 	startsAtRoot,
 	useBase,
 } from "./module-lookup.js";
+import { isOutsideModule, outsideIn } from "./module-outside.js";
 import { importOf } from "./module-tree.js";
 
 // How often what an import brings may change. Only imports that depend on themselves go on for ever.
@@ -176,8 +177,12 @@ function broughtBy(
 	module: Module,
 	imp: Import,
 	ns: Namespace,
-	targets: Target[],
+	meant: Target[],
 ): Target[] {
+	const left = meant.flatMap(
+		(t) => (t.kind === "outside" ? outsideIn(t, ns, module) : t) ?? [],
+	);
+	const targets = left.length > 0 || meant.length === 0 ? left : [ABSENT];
 	imp.absent[ns] =
 		targets.every(isAbsent) || (targets.every(isLikelyAbsent) && "likely");
 	const isNothing = targets.every(

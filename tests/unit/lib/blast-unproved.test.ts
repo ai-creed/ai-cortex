@@ -498,6 +498,15 @@ it.each<[string, Record<string, string>, string, (number | string)[], string?]>(
 			[0, 2, "partial"],
 		],
 		[
+			"a function of a glob beside an import that brings a trait of std",
+			{
+				[LIB]:
+					"mod a { pub fn go() {} }\nmod b { #[cfg(y)] pub fn go() {} #[cfg(not(y))] pub use std::fmt::Debug as go; }\nuse a::*;\nuse b::go;\n#[cfg(not(y))] fn run() { go(); }\n",
+			},
+			"a.go",
+			PROVED,
+		],
+		[
 			"a method that a function in the arguments of a macro calls",
 			{
 				[LIB]:

@@ -28,6 +28,7 @@ import {
 	type Visibility,
 	segmentsIn,
 } from "./module-graph.js";
+import { isCertain, isOutsideModule } from "./module-outside.js";
 import { mayBringUnseen } from "./module-unseen.js";
 import {
 	BUILT_IN_CRATES,
@@ -58,11 +59,6 @@ function addDoubt(to: Doubt, from: Doubt): void {
 
 const isOpen = (doubt: Doubt): boolean =>
 	doubt.unresolved || doubt.hidden || doubt.macros !== null;
-
-/** An outside path that is certainly a type or a module: a crate, or a module at the root of a std crate. */
-export const isOutsideModule = (path: readonly string[]): boolean =>
-	path.length === 1 ||
-	(path.length === 2 && STD_CRATES.has(path[0]) && STD_MODULES.has(path[1]));
 
 export const isConditional = (
 	conditions: readonly string[],
@@ -130,7 +126,21 @@ const mayBringMore = (imp: Import, ns: Namespace): boolean =>
 
 /** Whether something from outside the repo may be of another namespace only, such as a derive macro. */
 const mayBeOther = (target: Target, ns: Namespace): boolean =>
-	target.kind === "outside" && !isCertain(target.path, ns);
+	target.kind === "outside" && !isCertain(target, ns);
+
+/** What an import brings, and apart from that what may be of another namespace only. */
+function withoutOthers(
+	{ use }: Import,
+	targets: Target[],
+	ns: Namespace,
+): [Target[], others: Target[]] {
+	if (use.onlyType || !targets.some((t) => mayBeOther(t, ns)))
+		return [targets, []];
+	return [
+		targets.filter((t) => !mayBeOther(t, ns)),
+		targets.filter((t) => mayBeOther(t, ns)),
+	];
+}
 
 /**
  * Whether a module has a type or trait of the repo wherever it has this import of the same name. rustc rejects two of
@@ -140,15 +150,16 @@ export function isTypeElsewhere(at: Module, imp: Import): boolean {
 	if (imp.name === null) return false;
 	const isWithin = (conditions: readonly string[]): boolean =>
 		conditions.every((c) => imp.conditions.includes(c));
+	const isWithinIt = (other: Import): boolean => {
+		const ours = other.type?.filter(isOurs) ?? [];
+		return ours.length > 0 && isWithin(conditionsIn(other, "type", ours));
+	};
 	return (
 		(at.items.get(imp.name) ?? []).some(
 			(entry) => entry.type && isWithin(entry.conditions),
 		) ||
 		(at.named.get(imp.name) ?? []).some(
-			(other) =>
-				other !== imp &&
-				other.type?.some(isOurs) &&
-				isWithin(conditionsIn(other, "type")),
+			(other) => other !== imp && isWithinIt(other),
 		)
 	);
 }
@@ -354,7 +365,7 @@ function lookup(
 				!isConditional(conditions, at) &&
 				!targets.every(
 					(t) =>
-						(t.kind === "outside" && !isSure && !isCertain(t.path, ns)) ||
+						(!isSure && mayBeOther(t, ns)) ||
 						(pastUnknown && t.kind === "unknown"),
 				)
 			)
@@ -376,10 +387,11 @@ function lookup(
 				addUnknown([...under, ...imp.conditions]);
 			} else if (mayBringMore(imp, ns)) {
 				others.push({ imp, targets: [UNKNOWN], isMore: true });
-			} else if (!onlyType && targets.some((t) => mayBeOther(t, ns))) {
-				others.push({ imp, targets, isMore: false });
-			} else if (targets.length > 0) {
-				take(targets, visibility, conditionsIn(imp, ns), onlyType);
+			} else {
+				const [sure, rest] = withoutOthers(imp, targets, ns);
+				if (rest.length > 0) others.push({ imp, targets: rest, isMore: false });
+				if (sure.length > 0)
+					take(sure, visibility, conditionsIn(imp, ns, sure), onlyType);
 			}
 			mayBeType ||= ns === "type" && imp.mayBeType;
 		}
@@ -535,32 +547,9 @@ export function declsNamed(
 	return found.flatMap((t) => (t.kind === "decl" ? [t.decl] : []));
 }
 
-/**
- * Whether an outside path certainly names something in the namespace. The source of `use dep::parse;` does not show
- * whether that is a function or a module, and what stands behind the name in the other namespace may be meant.
- */
-function isCertain(path: readonly string[], ns: Namespace): boolean {
-	const last = path.at(-1)!;
-	const ofStd = STD_CRATES.has(path[0]);
-	if (ns === "type")
-		return (
-			isOutsideModule(path) ||
-			(ofStd && (/^_*[A-Z]/u.test(last) || STD_MODULES.has(last)))
-		);
-	return (
-		ns === "value" &&
-		ofStd &&
-		(STD_VARIANTS.get(path.at(-2)!)?.includes(last) ||
-			// Besides functions the list holds the C types and the modules of constants.
-			(path[1] !== "ffi" &&
-				last !== "consts" &&
-				STD_LOWER_NAMES.get(path[1])?.includes(last) === true))
-	);
-}
-
 /** Whether a target certainly has the name in the namespace, and then hides what comes from further out. */
 export const hides = (target: Target, ns: Namespace): boolean =>
-	isOurs(target) || (target.kind === "outside" && isCertain(target.path, ns));
+	isOurs(target) || (target.kind === "outside" && isCertain(target, ns));
 
 /**
  * Whether the case of an outside name tells of a type. It may be a derive macro only, as `thiserror::Error` is, so what
@@ -622,9 +611,7 @@ function* ranksOf(
 			rank.ways = [...rank.ways, ...ways.map((w) => [...conditions, ...w])];
 		if (gated || conditions.length > 0) return;
 		rank.gated = false;
-		rank.sure ||= targets.some(
-			(t) => t.kind !== "outside" || isSure || isCertain(t.path, ns),
-		);
+		rank.sure ||= targets.some((t) => isSure || !mayBeOther(t, ns));
 	};
 
 	rank = start();
@@ -637,7 +624,8 @@ function* ranksOf(
 	rank.unresolved = imports.length < read.length;
 	for (const imp of imports) {
 		if (imp.use.glob) continue;
-		add(broughtInto(imp, ns)!, conditionsIn(imp, ns), imp.use.onlyType);
+		for (const targets of withoutOthers(imp, broughtInto(imp, ns)!, ns))
+			add(targets, conditionsIn(imp, ns, targets), imp.use.onlyType);
 		rank.veiled ||= ns === "type" && imp.mayBeType;
 	}
 	const isTaken = rank.sure;

@@ -760,9 +760,15 @@ it.each([
 	],
 	[
 		"an outside import with a function in the module",
-		"fn fmt() {} fn t() { use std::fmt; }",
+		"fn fmt() {} fn t() { use dep::fmt; }",
 		"fmt",
 		"unknown",
+	],
+	[
+		"not where it brings a module of std only",
+		"fn fmt() {} fn t() { use std::fmt; }",
+		"fmt",
+		"src/lib.rs::fmt",
 	],
 	[
 		"an outside import alone",
