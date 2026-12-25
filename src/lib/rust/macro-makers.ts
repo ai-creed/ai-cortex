@@ -79,6 +79,19 @@ const isWhole = (tokens: readonly Token[], i: number): boolean =>
 /** A line up to its `;`, one with metavariables, words without that `;`, or no import. `end`: the place behind its last word. */
 type UseLine = { kind: "whole" | "given" | "part" | "none"; end: number };
 
+const IN_IMPORT = words(":: { } , * $");
+
+/** Whether an import may consist of these tokens as they stand, where each `$` is that of `$crate`. */
+const mayBeImport = (tokens: readonly Token[]): boolean =>
+	tokens.length > 0 &&
+	tokens.every((token, i) => {
+		if (!isIdentifier(token)) return IN_IMPORT.has(token.text);
+		const next = tokens[i + 1];
+		return (
+			!next || !isIdentifier(next) || token.text === "as" || next.text === "as"
+		);
+	});
+
 /** What the `use` at `i` starts. */
 function useAt(tokens: readonly Token[], i: number): UseLine {
 	if (textAt(tokens, i + 1) === "<") return { kind: "none", end: i };
@@ -87,8 +100,13 @@ function useAt(tokens: readonly Token[], i: number): UseLine {
 	let end = i + 1;
 	for (; end < tokens.length; end++) {
 		const text = textAt(tokens, end);
-		if (text === ";" && depth === 0)
-			return { kind: isGiven ? "given" : "whole", end };
+		if (text === ";" && depth === 0) {
+			if (isGiven) return { kind: "given", end };
+			return {
+				kind: mayBeImport(tokens.slice(i + 1, end)) ? "whole" : "part",
+				end,
+			};
+		}
 		if (OPENERS.has(text)) depth++;
 		else if (/^[)\]}]$/u.test(text) && --depth < 0) break;
 		else if (text === "$" && textAt(tokens, end + 1) !== "crate")

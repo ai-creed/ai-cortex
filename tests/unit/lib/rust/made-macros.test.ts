@@ -289,6 +289,38 @@ describe("a macro of another crate that is given the name of one", () => {
 	});
 });
 
+describe("a use line in the arguments of another crate", () => {
+	const HELPER = "fn helper()->bool{true}";
+	const RUN = "fn run() { bail!(helper()); }";
+
+	it("may rename a macro where nothing stands behind the word", async () => {
+		const source = `macro_rules! def { ($n:ident) => { macro_rules! $n { ($e:expr) => {} } } } ${HELPER} fn run(){ dep::run!(use ; bail); bail!(helper()); }`;
+		expect(await helpers(source)).toEqual(UNPROVED);
+	});
+
+	it.each([
+		["words behind it", "use ; q drop_it bail"],
+		["another sign", "use = q drop_it bail;"],
+		["words without a sign", "use q drop_it bail;"],
+		["brackets", "use (q drop_it) as bail;"],
+		["a field", "use q.drop_it = bail;"],
+		["no end", "use q drop_it bail"],
+	])("may rename one where it is no import: %s", async (_n, given) => {
+		const source = `${DROP} dep::us!(${given}); ${HELPER} ${RUN}`;
+		expect(await helpers(source)).toEqual(UNPROVED);
+	});
+
+	it.each([
+		["one name", "use crate::o::bail;"],
+		["a list", "use crate::o::{self, bail};"],
+		["more of them", "use a::*; use ::b as c; use {d, e::f as _}; use r#g;"],
+		["one of the crate of a macro", "use $crate::o::bail;"],
+	])("stays one as it stands: %s", async (_n, given) => {
+		const source = `${DROP} dep::none!(${given}); ${HELPER} ${RUN}`;
+		expect(await helpers(source)).toEqual(LINKED);
+	});
+});
+
 describe("a word in the rules of a macro that another crate may run", () => {
 	const DEF =
 		"macro_rules! def { ($n:ident) => { macro_rules! $n { ($e:expr) => {} } } }";
