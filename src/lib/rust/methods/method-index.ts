@@ -8,6 +8,7 @@ import {
 	type FileDecls,
 	type ImplDecl,
 } from "../declarations.js";
+import { parameterAt } from "../gated-parameters.js";
 import {
 	boundsOf,
 	entriesOf,
@@ -296,17 +297,42 @@ function holdsParameters(
 	return new Set(alone).size > 1;
 }
 
+// Far more than real code has. Past them both meanings of a name count in one header.
+const MOST_HEADERS = 16;
+
+/**
+ * The scope of the header of an `impl`, once for the builds in which each of its parameters is there. Without one that a
+ * `cfg` leaves out, the header may name a type of the module in its place, so it is another one.
+ */
+function headerScopes(
+	graph: ModuleGraph,
+	file: FileDecls,
+	impl: ImplDecl,
+): Scope[] {
+	let scopes = [implScope(file, impl)];
+	for (const name of new Set(parameterNames(file, impl.generics))) {
+		if (scopes.length > MOST_HEADERS) break;
+		scopes = scopes.flatMap((scope) => {
+			const builds = parameterAt(graph, scope, impl.type, name);
+			return [builds.present, builds.absent].filter((s) => s !== null);
+		});
+	}
+	return scopes;
+}
+
 /** What the header of an `impl` says about the types that it covers. */
 function headerOf(
 	graph: ModuleGraph,
 	file: FileDecls,
 	impl: ImplDecl,
+	scope: Scope,
 	aliases: Aliases,
 ): ImplHeader {
 	const owner = impl.type.parent!;
-	const names = parameterNames(file, impl.generics);
+	const names = parameterNames(file, impl.generics).filter(
+		(name) => parameterAt(graph, scope, impl.type, name).present,
+	);
 	const generics = new Map(names.map((n) => [n, parameterType(n)]));
-	const scope = implScope(file, impl);
 	const read = (node: Node) => typeOf(node, scope, UNKNOWN, generics, graph);
 	const target = targetOf(graph, scope, impl.type, read, aliases);
 	const params = new Map<string, Param>();
@@ -357,7 +383,7 @@ function headerOf(
 		fixed: isFixed(impl.type) || (isAliased && losesDetail(target)),
 		words: namesFor(graph, scope, impl.type, names, aliases),
 		generic: holdsParameters(owner, impl.type, names, file.source),
-		ways: waysOf(graph, file, impl.modPath, owner),
+		ways: waysOf(graph, file, impl.modPath, owner, scope.under),
 	};
 }
 
@@ -435,73 +461,87 @@ export function buildMethodIndex(
 	return index;
 }
 
-const methodIn = (graph: ModuleGraph, file: FileDecls, decl: Decl): Method => ({
+/** `under`: what holds besides in the builds that are looked at. */
+const methodIn = (
+	graph: ModuleGraph,
+	file: FileDecls,
+	decl: Decl,
+	under?: readonly string[],
+): Method => ({
 	decl,
 	form: selfForm(decl.node, file.source),
-	ways: waysOf(graph, file, decl.modPath, decl.node),
+	ways: waysOf(graph, file, decl.modPath, decl.node, under),
 });
 
 function addImpls(index: MethodIndex, file: FileDecls, aliases: Aliases): void {
-	const { graph } = index;
 	const known = new Set<number>();
 	for (const impl of file.impls) {
 		if (!impl.ofMacro) known.add(impl.type.startIndex);
 		else if (!impl.trait) continue;
-		const header = headerOf(graph, file, impl, aliases);
-		const byName = new Map<string, Method[]>();
-		for (const decl of impl.methods) {
-			addTo(byName, decl.name, methodIn(graph, file, decl));
-			index.methodNames.add(decl.name);
-		}
-		if (!impl.trait) {
-			addInherent(index, file, impl, { ...header, methods: byName });
-			continue;
-		}
-		const scope = implScope(file, impl);
-		const segments = segmentsIn(impl.trait, file.source);
-		const traits: Meaning[] = segments
-			? traitsAt(graph, scope, segments)
-			: [{ trait: { k: "unknown", id: "u:", name: "" }, ways: null }];
-		const generics = new Map(
-			[...header.params.keys()].map((n) => [n, parameterType(n)]),
-		);
-		// `cfg` may pick between several targets.
-		const targets = impl.members
-			.filter((m) => m.kind === "type" && m.name === "Target")
-			.flatMap((m) => m.node.childForFieldName("type") ?? [])
-			.map((node) => typeOf(node, scope, header.target, generics, graph));
-		const own = {
-			...header,
-			item: impl,
-			scope,
-			plain: !hasTraitArgs(impl.trait),
-			written: byName,
-			writtenWays: header.ways,
-			derefTarget: targets.length === 0 ? null : targets.reduce(common),
-		};
-		// A condition that no `cfg` around a call implies.
-		const unknown = (i: number): Ways => [
-			[`cfg(?${impl.type.startIndex}.${i})`],
-		];
-		for (const [i, { trait, ways }] of traits.entries()) {
-			const isOnly = traits.length === 1;
-			addTraitImpl(index, {
-				...own,
-				trait,
-				ways: isOnly
-					? header.ways
-					: ways
-						? bothOf(header.ways, ways)
-						: unknown(i),
-			});
-			for (const name of byName.keys()) nameTrait(index, name, trait);
-		}
-		const names = new Set(traits.map(({ trait }) => trait.id));
-		for (const trait of traits.flatMap((t) => namesakesInStd(t.trait)))
-			if (!names.has(trait.id))
-				addTraitImpl(index, { ...own, trait, ways: unknown(traits.length) });
+		for (const { name } of impl.methods) index.methodNames.add(name);
+		for (const scope of headerScopes(index.graph, file, impl))
+			addImpl(index, file, impl, scope, aliases);
 	}
 	addRest(index, file, known, aliases);
+}
+
+/** Adds what an `impl` is in the builds of `scope`. */
+function addImpl(
+	index: MethodIndex,
+	file: FileDecls,
+	impl: ImplDecl,
+	scope: Scope,
+	aliases: Aliases,
+): void {
+	const { graph } = index;
+	const header = headerOf(graph, file, impl, scope, aliases);
+	const byName = new Map<string, Method[]>();
+	for (const decl of impl.methods)
+		addTo(byName, decl.name, methodIn(graph, file, decl, scope.under));
+	if (!impl.trait) {
+		addInherent(index, file, impl, { ...header, methods: byName });
+		return;
+	}
+	const segments = segmentsIn(impl.trait, file.source);
+	const traits: Meaning[] = segments
+		? traitsAt(graph, scope, segments)
+		: [{ trait: { k: "unknown", id: "u:", name: "" }, ways: null }];
+	const generics = new Map(
+		[...header.params.keys()].map((n) => [n, parameterType(n)]),
+	);
+	// `cfg` may pick between several targets.
+	const targets = impl.members
+		.filter((m) => m.kind === "type" && m.name === "Target")
+		.flatMap((m) => m.node.childForFieldName("type") ?? [])
+		.map((node) => typeOf(node, scope, header.target, generics, graph));
+	const own = {
+		...header,
+		item: impl,
+		scope,
+		plain: !hasTraitArgs(impl.trait),
+		written: byName,
+		writtenWays: header.ways,
+		derefTarget: targets.length === 0 ? null : targets.reduce(common),
+	};
+	// A condition that no `cfg` around a call implies.
+	const unknown = (i: number): Ways => [[`cfg(?${impl.type.startIndex}.${i})`]];
+	for (const [i, { trait, ways }] of traits.entries()) {
+		const isOnly = traits.length === 1;
+		addTraitImpl(index, {
+			...own,
+			trait,
+			ways: isOnly
+				? header.ways
+				: ways
+					? bothOf(header.ways, ways)
+					: unknown(i),
+		});
+		for (const name of byName.keys()) nameTrait(index, name, trait);
+	}
+	const names = new Set(traits.map(({ trait }) => trait.id));
+	for (const trait of traits.flatMap((t) => namesakesInStd(t.trait)))
+		if (!names.has(trait.id))
+			addTraitImpl(index, { ...own, trait, ways: unknown(traits.length) });
 }
 
 function addInherent(

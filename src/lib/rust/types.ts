@@ -2,6 +2,7 @@ import type { Node } from "web-tree-sitter";
 import { coversAll, opposite } from "./cfg.js";
 import { conditionsOf } from "./conditions.js";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
+import { parameterAt } from "./gated-parameters.js";
 import { entriesOf, genericsIn, rangesOf, subjectOf } from "./lists.js";
 import {
 	locksTo,
@@ -222,11 +223,14 @@ function declaresType(context: Context, name: string): boolean {
 	);
 }
 
-/** The path of a type or trait, resolved; null when it starts with a name that module paths cannot answer for. */
-function resolve(context: Context, segments: string[]) {
+/** The path of a trait, resolved; null when it starts with a name that module paths cannot answer for. */
+function resolve(context: Context, node: Node, segments: string[]) {
+	const { graph, scope, generics } = context;
 	const [head] = segments;
-	if (head === "Self" || context.generics.get(head)) return null;
-	return resolvePath(context.graph, context.scope, segments, "type");
+	const isParameter =
+		generics.get(head) && parameterAt(graph, scope, node, head).present;
+	if (head === "Self" || isParameter) return null;
+	return resolvePath(graph, scope, segments, "type");
 }
 
 const isAssociated = (decl: Decl): boolean =>
@@ -387,20 +391,39 @@ function named(context: Context, node: Node, inExpression = false): Ty {
 	const { segments, args } = path;
 	const [head] = segments;
 	const alone = segments.length === 1 && !args;
-	const unread = (...of: Ty[]): Ty =>
-		unknownOf([...of, ...argumentsOf(context, args)]);
 	if (head === "_") return HOLE;
-	if (head === "Self") return alone ? context.self : unread(context.self);
+	if (head === "Self")
+		return alone
+			? context.self
+			: unknownOf([context.self, ...argumentsOf(context, args)]);
 	const generic = context.generics.get(head);
-	if (generic) {
-		if (alone) return generic;
+	if (!generic) return namedInModule(context, path, inExpression);
+	const { graph, scope } = context;
+	const { present, absent } = parameterAt(graph, scope, node, head);
+	const types: Ty[] = [];
+	if (present && alone) types.push(generic);
+	else if (present) {
 		const given = argumentsOf(context, args);
 		// Any part of an alias of a body may be the argument that is given for its parameter.
 		const largest = Math.max(1, ...given.map((t) => partsIn([t])));
-		return unknownWith(1 + partsIn([generic]) * largest, [generic, ...given]);
+		types.push(
+			unknownWith(1 + partsIn([generic]) * largest, [generic, ...given]),
+		);
 	}
-	const found = resolve(context, segments);
-	if (!found || found.kind === "body") return unread();
+	if (absent)
+		types.push(namedInModule({ ...context, scope: absent }, path, inExpression));
+	return types.reduce(common);
+}
+
+/** `named` for a path whose first name is no generic parameter. */
+function namedInModule(context: Context, path: Path, inExpression: boolean): Ty {
+	const { segments, args } = path;
+	const [head] = segments;
+	const alone = segments.length === 1 && !args;
+	const unread = (): Ty => unknownOf(argumentsOf(context, args));
+	const { graph, scope } = context;
+	const found = resolvePath(graph, scope, segments, "type");
+	if (found.kind === "body") return unread();
 	// A primitive's name stays the primitive beside a module of that name, such as after `use std::str;`, and where
 	// only an item macro or a glob could bring another type.
 	if (
@@ -466,7 +489,7 @@ function traitBringsSized(
 	);
 	return bounds.some((bound) => {
 		const path = pathOf(inside, bound);
-		const found = path && resolve(inside, path.segments);
+		const found = path && resolve(inside, bound, path.segments);
 		if (found?.kind === "outside") return isStdSized(found.path);
 		return (
 			found?.kind === "decls" &&
@@ -539,7 +562,7 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 			}
 		}
 		const path = pathOf(context, bound);
-		const found = path && resolve(context, path.segments);
+		const found = path && resolve(context, bound, path.segments);
 		const args = childrenOf(path?.args ?? null);
 		if (args.some((a) => a.type !== "lifetime")) {
 			lossy = true;

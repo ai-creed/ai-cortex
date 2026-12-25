@@ -68,6 +68,10 @@ function gatesIn(tree: Tree, source: string): readonly Gate[] {
 	return nested;
 }
 
+/** The innermost gate around the code that starts at `at`, which may be a single letter such as the type `T`. */
+const gateAt = (tree: Tree, source: string, at: number): Gate | null =>
+	around(gatesIn(tree, source), at + 0.5);
+
 /** The `cfg` attributes of a gate and of those around it, as far as they start behind `start`. */
 function conditionsOfGate(innermost: Gate | null, start = -1): string[] {
 	const found: string[] = [];
@@ -92,7 +96,7 @@ export const conditionsOf = (
 	inFunction = false,
 ): string[] =>
 	conditionsOfGate(
-		around(gatesIn(node.tree, source), node.startIndex + 1),
+		gateAt(node.tree, source, node.startIndex),
 		inFunction ? functionStart(node) : -1,
 	);
 
@@ -277,15 +281,16 @@ export const NOTHING_HELD: readonly Held[] = [
 	new CrateConditions(null, "").hold([]),
 ];
 
-/** What holds in a module for its code at the offset `at`. */
+/** What holds in a module for its code at the offset `at`, in the builds that are `under` some conditions. */
 export function heldAt(
 	graph: ModuleGraph,
 	module: Module,
 	at: number | undefined,
+	under: readonly string[] = [],
 ): Held {
-	if (at === undefined) return module.held;
 	const { tree, source } = graph.files.get(module.file)!;
-	const written = conditionsOfGate(around(gatesIn(tree, source), at + 1));
+	const gate = at === undefined ? null : gateAt(tree, source, at);
+	const written = [...conditionsOfGate(gate), ...under];
 	if (written.length === 0) return module.held;
 	const { conditions } = module.crate;
 	const own = written.map((condition) =>
@@ -307,12 +312,12 @@ function isCrowded({ crowded }: ModuleGraph, module: Module): boolean {
 /** What holds for the code of a scope, for each module that its file is. */
 export function heldInEach(
 	graph: ModuleGraph,
-	{ file, modPath, at }: Scope,
+	{ file, modPath, at, under }: Scope,
 ): readonly Held[] {
 	const modules = modulesAt(graph, file, modPath);
 	return modules.some((m) => isCrowded(graph, m))
 		? modules.map(() => NOTHING_HELD[0])
-		: modules.map((module) => heldAt(graph, module, at));
+		: modules.map((module) => heldAt(graph, module, at, under));
 }
 
 /** What holds for the code of a scope, in every case. */
@@ -341,7 +346,7 @@ export function waysOf(
 		answers = new Map();
 		known.set(graph, answers);
 	}
-	const gate = around(gatesIn(tree, source), item.startIndex + 1);
+	const gate = gateAt(tree, source, item.startIndex);
 	const key = [scopeKey(file, modPath), gate?.from, gate?.to, ...more].join(
 		"\0",
 	);

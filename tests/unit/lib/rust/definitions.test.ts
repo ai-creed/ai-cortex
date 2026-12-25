@@ -298,6 +298,135 @@ it.each([
 	},
 );
 
+const TK =
+	"struct T; impl T { fn go(&self){} } struct K; impl K { fn go(&self){} }";
+const OF_TRAIT =
+	"pub trait Tr { fn go(&self) {} } pub struct T; impl T { pub fn go(&self) {} } impl Tr for T {}";
+const HOLDER = "pub struct D<A>(A);";
+
+it.each([
+	["a field", `${TK} struct D<#[cfg(x)] T=K>{v:T} fn run(d:&D){d.v.go();}`],
+	["an alias", `${TK} type D<#[cfg(x)] T=K> = T; fn run(d:&D){d.go();}`],
+	["a tuple field", `${TK} struct D<#[cfg(x)] T=K>(T); fn run(d:&D){d.0.go();}`],
+	[
+		"a field of a variant",
+		`${TK} enum D<#[cfg(x)] T=K>{A(T)} fn run(d:&D){match d { D::A(t) => t.go() }}`,
+	],
+	[
+		"what a list holds",
+		`${TK} struct D<#[cfg(x)] T=K>{v:Vec<T>} fn run(d:&D){for t in &d.v { t.go(); }}`,
+	],
+	[
+		"the default of another parameter",
+		`${TK} struct D<#[cfg(x)] T=K, U=T>{#[cfg(x)] a:T, v:U} fn run(d:&D){d.v.go();}`,
+	],
+	[
+		"the parameter of a function",
+		`${OF_TRAIT} fn run<#[cfg(x)] T: Tr>(d:&T){d.go();}`,
+	],
+	[
+		"a path with it as the head",
+		`${OF_TRAIT} fn run<#[cfg(x)] T: Tr>(d:&T){T::go(d);}`,
+	],
+	[
+		"the result of a method",
+		`${TK} ${HOLDER} impl<#[cfg(x)] T> D<T> { fn get(&self) -> &T { &self.0 } } #[cfg(x)] fn run(d:&D<K>){d.get().go();}`,
+	],
+	[
+		"an argument in the header of an impl",
+		`struct T; struct K; ${HOLDER} trait P { fn go(&self) {} } trait Q { fn go(&self) {} } impl<#[cfg(x)] T> P for D<T> {} #[cfg(not(x))] impl Q for D<K> {} fn run(d:&D<K>){d.go();}`,
+	],
+	[
+		"the type of an impl",
+		"struct T; struct K; trait P { fn go(&self) {} } trait Q { fn go(&self) {} } impl<#[cfg(x)] T> P for T {} #[cfg(not(x))] impl Q for K {} fn run(d:&K){d.go();}",
+	],
+	[
+		"what a closure is given",
+		`${TK} type F = fn(&T); fn take<#[cfg(x)] F: Fn(&K)>(f: F) {} fn run(){take(|k| k.go())}`,
+	],
+	[
+		"a constant",
+		"struct T; impl T { fn go(&self){} } static N: T = T; fn run<#[cfg(x)] const N: usize>(){N.go();}",
+	],
+	[
+		"an import of the name",
+		"mod m { pub struct T; impl T { pub fn go(&self){} } } #[cfg(not(x))] use m::T; struct K; impl K { fn go(&self){} } struct D<#[cfg(x)] T=K>{v:T} fn run(d:&D){d.v.go();}",
+	],
+])(
+	"counts what the name of a parameter means without it where a cfg may leave it out: %s",
+	async (_n, source) => {
+		expect(await calls(source, "go", "run")).toEqual(["::go"]);
+	},
+);
+
+it.each([
+	[
+		"the use is under its cfg",
+		`${TK} struct D<#[cfg(x)] T=K>{#[cfg(x)] v:T} #[cfg(x)] fn run(d:&D){d.v.go();}`,
+		"K.go",
+	],
+	[
+		"the use is under a cfg that implies its",
+		`${TK} struct D<#[cfg(any(x, y))] T=K>{#[cfg(x)] v:T} #[cfg(x)] fn run(d:&D){d.v.go();}`,
+		"K.go",
+	],
+	[
+		"the use is under the opposite cfg",
+		`${TK} struct D<#[cfg(x)] T=K>{#[cfg(not(x))] v:T, #[cfg(x)] a:T} #[cfg(not(x))] fn run(d:&D){d.v.go();}`,
+		"T.go",
+	],
+	[
+		"the path is under its cfg",
+		`${OF_TRAIT} fn run<#[cfg(x)] T: Tr>(d:&T){#[cfg(x)] T::go(d);}`,
+		"Tr.go+trait",
+	],
+	[
+		"the path is under the opposite cfg",
+		`${OF_TRAIT} fn run<#[cfg(x)] T: Tr>(d:&T){#[cfg(not(x))] T::go(d);}`,
+		"T.go",
+	],
+	[
+		"nothing else has the name",
+		"struct K; impl K { fn go(&self){} } struct D<#[cfg(x)] T=K>{v:T} fn run(d:&D){d.v.go();}",
+		"K.go",
+	],
+	[
+		"it is the same type both ways",
+		"struct K; impl K { fn go(&self){} } type T = K; struct D<#[cfg(x)] T=K>{v:T} fn run(d:&D){d.v.go();}",
+		"K.go",
+	],
+	[
+		"the cfg always holds",
+		`${TK} struct D<#[cfg(all())] T=K>{v:T} fn run(d:&D){d.v.go();}`,
+		"K.go",
+	],
+	[
+		"the attribute is no cfg",
+		`${TK} struct D<#[allow(unused)] T=K>{v:T} fn run(d:&D){d.v.go();}`,
+		"K.go",
+	],
+	[
+		"an impl is for one type both ways",
+		`${TK} ${HOLDER} impl<#[cfg(x)] T> D<T> { fn go(&self) {} } fn run(d:&D<T>){d.go();}`,
+		"D.go",
+	],
+	[
+		"an impl of a trait is for one type both ways",
+		"struct T; trait P { fn go(&self) {} } impl<#[cfg(x)] T> P for T {} fn run(d:&T){d.go();}",
+		"P.go",
+	],
+	[
+		"a method gives back one type both ways",
+		`${TK} ${HOLDER} impl<#[cfg(x)] T> D<T> { fn get(&self) -> &T { &self.0 } } fn run(d:&D<T>){d.get().go();}`,
+		"T.go",
+	],
+])(
+	"links through a parameter that a cfg may leave out where %s",
+	async (_n, source, want) => {
+		expect(await calls(source, "go", "run")).toEqual([want]);
+	},
+);
+
 const REFS = `
 use super::Foo;
 pub trait Bar { fn bar(&self); }

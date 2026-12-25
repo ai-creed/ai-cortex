@@ -189,7 +189,7 @@ function madeAs(
 	const [head] = segments;
 	if (head === "Self" && segments.length === 1)
 		return madeBySelf(walk, context);
-	const local = lookupName(walk, frame, head, "type", context);
+	const local = lookupName(walk, frame, head, "type", context, type);
 	const isReadable = !local || (local.k === "item" && !isAlias(local));
 	const found =
 		head !== "Self" && isReadable
@@ -466,7 +466,7 @@ export function pathCall(
 	};
 
 	if (segments.length === 1) {
-		const named = lookupName(walk, frame, head, "value", context);
+		const named = lookupName(walk, frame, head, "value", context, callee);
 		if (named?.k === "item")
 			return {
 				...localTarget,
@@ -518,7 +518,7 @@ export function pathCall(
 	}
 
 	const names = typeNames(walk, frame, context);
-	const local = lookupName(walk, frame, head, "type", context);
+	const local = lookupName(walk, frame, head, "type", context, callee);
 	const alias = isAlias(local) ? names.get(head) : undefined;
 	const type = head === "Self" ? context.self : alias;
 	if (type) {

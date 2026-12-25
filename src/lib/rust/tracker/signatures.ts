@@ -1,5 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import type { Decl } from "../declarations.js";
+import { parameterAt } from "../gated-parameters.js";
 import { boundsOf, byPlace, entriesOf, isReceiver } from "../lists.js";
 import { type Found, parameterNames } from "../methods.js";
 import { words } from "../std-table.js";
@@ -72,8 +73,10 @@ function parameterTypes(
 			node.type === "parameter" ? node.childForFieldName("type") : null;
 		if (!type || isReceiver(node)) return UNKNOWN;
 		const name = file.source.slice(type.startIndex, type.endIndex);
+		const isOwn =
+			own.includes(name) && !parameterAt(walk.graph, scope, type, name).absent;
 		const signatures = (
-			own.includes(name) ? boundsOf(decl.node, name, file.source) : [type]
+			isOwn ? boundsOf(decl.node, name, file.source) : [type]
 		).flatMap((bound) => signatureOf(bound) ?? []);
 		if (signatures.length === 0) return read(type);
 		return join(

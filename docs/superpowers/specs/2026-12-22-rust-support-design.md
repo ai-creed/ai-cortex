@@ -277,7 +277,14 @@ that an unproved call through an alias can have several, as described below:
   parts. The parameter itself may not be there, so a difference in its argument rules
   no `impl` out. Where `impl Tr for W<A>` and `impl Other for W<B>` both have the
   method, the builds with and without `x` run different ones, and the call is
-  unproved. A field of the type `T` is there only with `T`, and its type is known.
+  unproved.
+- In a build without such a parameter its name means what it means in the module. A
+  use of the name under a `cfg` that implies the one of the parameter is the
+  parameter. Any other use has both meanings: with a type `T` in the module, the
+  field of `struct D<#[cfg(x)] T = K> { v: T }` is a `K` or that `T`, and a call on it
+  is linked only if both lead to one definition. Where the module has nothing of the
+  name, that build does not compile, and the use is the parameter. The header of an
+  `impl` counts once for each meaning.
 - An `impl` counts for each trait that its path may name, under the `cfg` of that
   meaning. So the methods of `impl Default for X` are known also where a feature
   picks between `std::default::Default` and `core::default::Default`. The paths of

@@ -3,6 +3,7 @@ import { rangeFromNode } from "../../adapters/_range.js";
 import type { CallEdge } from "../../models.js";
 import { blockAt } from "../blocks.js";
 import { type Decl, isFunction, type UseDecl } from "../declarations.js";
+import { parameterAt } from "../gated-parameters.js";
 import { genericsIn } from "../lists.js";
 import { boundIn, namesIn } from "../macro-bindings.js";
 import { macroEffect } from "../macro-calls.js";
@@ -223,7 +224,8 @@ const DOUBT: Named = { k: "doubt" };
 /**
  * What a name means inside a function, as a value or as a type and the head of a path. This is the one walk over the
  * blocks for all that module paths do not see. As in rustc the innermost block wins, and in a block its variables come
- * first, then its items and named imports, then its globs, before anything of the block around it.
+ * first, then its items and named imports, then its globs, before anything of the block around it. `node`: where the name
+ * stands, to tell whether a parameter under a `cfg` is there. Without a `node` it is.
  */
 export function lookupName(
 	walk: Walk,
@@ -231,6 +233,7 @@ export function lookupName(
 	name: string,
 	ns: "value" | "type",
 	context: Context,
+	node?: Node,
 ): Named {
 	let outside = false;
 	// What the inner blocks have under `cfg`, and whether their `use` lines may bring the name. After either, what a
@@ -248,7 +251,12 @@ export function lookupName(
 			ns === "type"
 				? at.generics?.types.get(name)
 				: at.generics?.consts.has(name) && UNKNOWN;
-		if (generic) return unsure ? DOUBT : { k: "generic", type: generic };
+		if (generic) {
+			const scope = scopeOf(walk, at, context);
+			const builds = node && parameterAt(walk.graph, scope, node, name);
+			if (unsure || (builds?.present && builds.absent)) return DOUBT;
+			if (!builds || builds.present) return { k: "generic", type: generic };
+		}
 		outside ||= at.boundary;
 		if (!at.block || KEYWORD_SEGMENTS.has(name)) continue;
 		const entries = at.block.items.get(name)?.[ns] ?? [];

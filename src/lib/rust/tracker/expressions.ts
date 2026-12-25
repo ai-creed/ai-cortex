@@ -280,7 +280,7 @@ function pathValue(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			: selfConstant(walk, segments, context);
 	}
 	const ns = segments.length === 1 ? "value" : "type";
-	const named = lookupName(walk, frame, head, ns, context);
+	const named = lookupName(walk, frame, head, ns, context, node);
 	if (named) {
 		if (segments.length > 1) return UNKNOWN;
 		if (named.k === "variable") return named.type;

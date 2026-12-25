@@ -6,6 +6,7 @@ import {
 	readVisibility,
 	traitAround,
 } from "../declarations.js";
+import { parameterAt } from "../gated-parameters.js";
 import { byPlace, entriesOf, genericsIn, rangesOf } from "../lists.js";
 import {
 	bindings,
@@ -207,7 +208,12 @@ function patternOf(
 		const file = walk.graph.files.get(scope.file)!;
 		const names = parameterNames(file, impl.generics);
 		const markers = new Map(names.map((n) => [n, parameterType(n)]));
-		const pattern = typeOf(impl.type, scope, UNKNOWN, markers, walk.graph);
+		// What each parameter stands for is asked of the builds that have it.
+		const inAll = names.reduce(
+			(at, name) => parameterAt(walk.graph, at, impl.type, name).present ?? at,
+			scope,
+		);
+		const pattern = typeOf(impl.type, inAll, UNKNOWN, markers, walk.graph);
 		known = { names, pattern };
 		patterns.set(impl, known);
 	}
@@ -363,7 +369,9 @@ export function constructorOf(
 	const [head, ...rest] = segments;
 	const isSelf = head === "Self";
 	const headNs = rest.length > 0 ? "type" : ns;
-	const named = isSelf ? null : lookupName(walk, frame, head, headNs, context);
+	const named = isSelf
+		? null
+		: lookupName(walk, frame, head, headNs, context, node);
 	if (isSelf || isAlias(named)) {
 		const type = isSelf
 			? context.self

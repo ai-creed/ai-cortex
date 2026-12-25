@@ -101,6 +101,7 @@ export type Scope = {
 	modPath: readonly string[];
 	locals: readonly BodyBlock[]; // the blocks around, from the inside out
 	at?: number; // an offset in the file under the `cfg` attributes that hold for the code
+	under?: readonly string[]; // more of them, for the builds that are looked at
 };
 
 /** The scope of what is written in `decl`. */
