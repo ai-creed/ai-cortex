@@ -185,9 +185,14 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   is judged on its own: that a line certainly brings a module does not tell that
   it brings no function. The `cfg` of what the path leads to counts as well as that
   of the line. Where `b::f` is a function under one `cfg` and a type under another,
-  `use b::f;` hides the `f` of a glob only under the first. Of what comes from `std`
-  the tables tell the kind, so `use std::fmt;` hides no function `fmt`. Of what comes
-  from a crate that is not read the kind is open.
+  `use b::f;` hides the `f` of a glob only under the first.
+- What a path into `std` names is looked up in a table of the public names of `core`,
+  `alloc` and `std`, never told by its letter case. So `use std::fmt;` hides no
+  function `fmt`, and `use std::os::raw::c_int;` hides no function `c_int`. A name
+  that the table lacks may be a function, a type or a module. A glob of a module in
+  the table brings what is listed and nothing else, one of any other module, such as
+  `std::arch`, may bring any name. Of what comes from a crate that is not read the
+  kind is open, except that a name in CamelCase counts as a type.
 - A `use` line in a body that brings a name from outside the repo settles it there,
   unless the repo has something of that name in reach and the line may bring another
   kind of thing. Globs from outside and macros without the name in the module around
@@ -257,6 +262,11 @@ that an unproved call through an alias can have several, as described below:
   `std::ops` and a raw borrow (`&raw const x`), which is a pointer. Where a `cfg`
   picks between two types, what they have in common is known and the rest is not:
   `W<A, u8>` or `W<A, u16>` still has the methods of `impl<T> W<A, T>`.
+- A type parameter under a `cfg` moves the arguments of those behind it. Each of them
+  may then have any argument that can reach it, and its default where there may be
+  too few. In `struct W<#[cfg(x)] T = A, U = B>` the `U` of `W` is `B`, and that of
+  `W<C>` is `C` or `B`. All that a parameter may be counts for the limit of 256
+  parts.
 - An `impl` counts for each trait that its path may name, under the `cfg` of that
   meaning. So the methods of `impl Default for X` are known also where a feature
   picks between `std::default::Default` and `core::default::Default`. The paths of
@@ -275,11 +285,17 @@ that an unproved call through an alias can have several, as described below:
   add any method to what it is given and to an `impl` without a trait that it stands
   in.
 - A trait object is a type of its own there, under each name of its trait and each
-  alias. `mk!(dyn D)` may add methods to it. So may `mk!(D)`, where the rules write
-  `dyn` in front of what they are given. Where something points to the object, as in
-  `mk!(Tr for Box<dyn D>)`, the `impl` is for the pointer, and the object counts only
-  if the rules may take the type apart. The rules of a macro of another crate are not
-  read, so one that writes `dyn` itself or takes the type apart is not seen.
+  alias. A call that matches a rule of a macro of the repo is written out, with the
+  calls that it makes, and an `impl` in the result is read like one in the source. So
+  `mk!(dyn D)`, `mk!(D)` and `mk!(dyn)` each add methods to the object where the rules
+  write an `impl` for it, and none where they write one for a pointer to it. Where the
+  call cannot be written out, any name in it may be the one of an object.
+- The rules of a macro of another crate are not read. What it is given counts as it
+  stands: `mk!(dyn D)` may add methods to the object, and `mk!(Tr for Box<dyn D>)` only
+  to the pointer. One that writes `dyn` itself or takes the type apart is not seen.
+  Where the call gives it a `dyn` that stands alone or the name of a macro of the repo,
+  any name in it may be the one of an object. `Box` and its like count as pointers
+  only while no alias of the repo has the name.
 - In the `impl` of a trait a macro can write only what the trait has, because rustc
   takes nothing else there. Where the methods of the trait are known, as for one of
   the repo, of `std` or of a dependency in the table, a method that the trait does not
@@ -373,8 +389,18 @@ A macro of another crate is taken to write the calls, the `use` lines and the
 Where the name of a macro that defines or renames others is among them, or
 `macro_rules` or `use` without a whole definition or line, each word may be such a
 name, except a field, the start of a path, and the name of a call that is there
-without it. A macro in the rules of another one counts where a call writes it, or
-where a call that is not matched may run the other one.
+without it. A line is whole only if it can be an import as it stands, which
+`use ; q drop_it bail` cannot. The words in the rules of each macro of the repo that
+such a call may run count too. This goes for every macro that the repo does not
+define, those of `std` and `log` included. A macro in the rules of another one counts
+where a call writes it, or where a call that is not matched may run the other one.
+
+The new macro may have the name of one of `core`, such as `assert`. A call by the bare
+name is still the one of `core`, because rustc rejects it as ambiguous where both are
+in reach. A call by a path, an import or another name may be the new one, and in a
+repo with `#[macro_use]` on an `extern crate` so may one by the bare name. The names
+that only `std` has, such as `println`, have no such rule, because a crate with
+`#![no_std]` can use them for its own.
 
 For the rule that a call takes:
 
@@ -393,8 +419,11 @@ For the rule that a call takes:
   less closely: where the rule binds a name that the call gives, each name in the
   arguments counts as bound, as `go` does in `bind!(a, go)` with the body
   `let $n = $e;`.
-- The macros of `std` and the logging macros of `log` and `tracing` define nothing,
-  except `thread_local!`, which defines the names behind `static`.
+- The macros of `std` define nothing, except `thread_local!`, which defines the names
+  behind `static`. Those of `log` and `tracing` define nothing either. A macro is one
+  of these two crates where its path, its `use` line or `Cargo.toml` leads there. One
+  that only `#[macro_use]` can bring is told by its name, unless another crate may
+  bring it.
 
 Macros that hand names to one another are followed through the repo until nothing
 changes. There is one budget for that, 2^20 names for the whole repo. When it is
