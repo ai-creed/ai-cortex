@@ -136,7 +136,11 @@ export type Target = (
 ) & {
 	only?: Ways; // it is there only where one of these holds
 	unless?: Ways; // something of the repo, which has the name where one of these holds, hides it there
+	others?: Others;
 };
+
+/** The crates outside the repo that have the name as well, where none of `unless` holds. For a link they are all alike. */
+export type Others = { crates: readonly string[]; unless: Ways };
 
 export type Visibility = Decl["visibility"];
 

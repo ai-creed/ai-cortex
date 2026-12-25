@@ -1,7 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import type { SymbolKind } from "../models.js";
 import { eitherOf, opposite, untold, type Ways } from "./cfg.js";
-import { allHold, type Held, oneHolds, whether } from "./conditions.js";
+import { allHold, ALWAYS, type Held, oneHolds, whether } from "./conditions.js";
 import type { Decl, FileDecls, ImplDecl } from "./declarations.js";
 import {
 	ABSENT,
@@ -792,7 +792,7 @@ function orElsewhere(
 	const more: Target[] = [...others(), ...beside];
 	if (more.length === 0 || oneHolds(module.held, ways)) return found;
 	// What is outside the repo is alike here: none of it gives a link.
-	if (isOutside([...found, ...more])) return forAll(found);
+	if (isOutside([...found, ...more])) return forAll(found, more);
 	const known = unique(found);
 	// What is found under a `cfg` alone may be among the rest too, and then it is there without that `cfg` as well.
 	return unique([...known, ...more]).map((t, i) =>
@@ -800,9 +800,28 @@ function orElsewhere(
 	);
 }
 
-/** `targets` without the conditions under which alone each of them is there. */
-const forAll = (targets: Target[]): Target[] =>
-	targets.map((t) => (t.only ? { ...t, only: undefined } : t));
+/** The crates that `targets` may lead to. */
+const cratesOf = (targets: readonly Target[]): string[] => [
+	...new Set(
+		targets.flatMap((t) => [
+			...(t.kind === "outside" ? [t.path[0]] : []),
+			...(t.others?.crates ?? []),
+		]),
+	),
+];
+
+/** `targets` without the conditions under which alone each of them is there; elsewhere the name is one of `rest`. */
+function forAll(targets: Target[], rest: readonly Target[]): Target[] {
+	if (!targets.some((t) => t.only)) return targets;
+	const own = cratesOf(targets);
+	const crates = cratesOf(rest).filter((crate) => !own.includes(crate));
+	const unless = targets.flatMap((t) => t.only ?? ALWAYS);
+	return targets.map((t) => ({
+		...t,
+		only: undefined,
+		others: crates.length > 0 ? { crates, unless } : t.others,
+	}));
+}
 
 /** What a name means to a module that does not have it, besides what its globs bring. */
 function beyond(
@@ -833,6 +852,14 @@ export function leftUnder(targets: Target[], held: () => Held): Target[] {
 	);
 }
 
+/** `targets` without the other crates that cannot be meant by code for which `held` holds. */
+export const aloneUnder = (targets: Target[], held: Held): Target[] =>
+	targets.map((t) =>
+		t.others && oneHolds(held, t.others.unless)
+			? { ...t, others: undefined }
+			: t,
+	);
+
 /** The first segment of a path: the blocks around it from the inside out, the module, crate names, then the prelude. */
 export function resolveFirst(
 	graph: ModuleGraph,
@@ -862,7 +889,7 @@ export function resolveFirst(
 		);
 		if (others.length === 0) return found;
 		if (leavesRepo(found))
-			return leavesRepo(others) ? forAll(found) : [UNKNOWN];
+			return leavesRepo(others) ? forAll(found, others) : [UNKNOWN];
 		// `ways` grows with each place, and what is in front of these does not. One copy for all: it is compared by identity.
 		const unless = [...ways];
 		return [...found, ...others.map((t) => reachedBy(t, { unless }))];
@@ -1217,11 +1244,15 @@ export function unique(targets: Target[]): Target[] {
 	for (const target of targets) {
 		const key = describe(target);
 		const same = found.get(key);
-		if (!same) found.set(key, target);
-		else if (same.only && same.only !== target.only) {
-			const only = target.only && fewest([...same.only, ...target.only]);
-			found.set(key, { ...same, only });
+		if (!same) {
+			found.set(key, target);
+			continue;
 		}
+		const others = same.others ?? target.others;
+		if (same.only && same.only !== target.only) {
+			const only = target.only && fewest([...same.only, ...target.only]);
+			found.set(key, { ...same, only, others });
+		} else if (others !== same.others) found.set(key, { ...same, others });
 	}
 	return [...found.values()];
 }
@@ -1235,8 +1266,15 @@ function step(
 	viewer: Module,
 ): Target[] {
 	if (target.kind === "outside") {
-		const { kind, path, isGuess } = target;
-		return [{ kind, path: [...path, name], ...(isGuess && { isGuess }) }];
+		const { kind, path, isGuess, others } = target;
+		return [
+			{
+				kind,
+				path: [...path, name],
+				...(isGuess && { isGuess }),
+				...(others && { others }),
+			},
+		];
 	}
 	if (target.kind === "unknown") {
 		const isKept =

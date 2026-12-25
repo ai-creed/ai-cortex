@@ -335,6 +335,123 @@ pub fn run() { info!(def, helper); helper(); }`,
 		expect(found).toEqual(["src/lib.rs::m.Z.go"]);
 	});
 
+	it.each([
+		["a glob", "use dep::*; #[cfg(x)] use log::info;"],
+		["a line", "#[cfg(not(x))] use dep::info; #[cfg(x)] use log::info;"],
+	])(
+		"is the one of the import that the function is under, beside %s of another build",
+		async (_n, uses) => {
+			const source = `${uses} #[derive(Debug)] struct Z; impl Z {fn go(self){}} #[cfg(x)] fn run(){let x=Z; info!("{:?}",x); x.go();}`;
+			const files = { ...BOTH, "src/lib.rs": source };
+			expect(await callsOf(files, "src/lib.rs::run", "go")).toEqual([
+				"src/lib.rs::Z.go",
+			]);
+		},
+	);
+
+	const X = "#[cfg(x)]";
+	const NOT_X = "#[cfg(not(x))]";
+	const LOG_OR_GLOB = `use dep::*; ${X} use log::info;`;
+	const LOG_OR_LINE = `${NOT_X} use dep::info; ${X} use log::info;`;
+	const CRATE_OR_GLOB = `use dep::*; ${X} use log as journal;`;
+	const CRATE_OR_LINE = `${NOT_X} use dep as journal; ${X} use log as journal;`;
+	const INFO = "info!(bind, x);";
+	const JOURNAL = "journal::info!(bind, x);";
+
+	/** The outcome of `x.go()` behind the body of a function under `attribute`. */
+	const goUnder = (
+		attribute: string,
+		items: string,
+		body: string,
+	): Promise<string[]> => {
+		const source = `${BOUND} ${items} ${attribute} fn t() { let x = Z; ${body} x.go(); }`;
+		return goIn(source, BOTH);
+	};
+
+	it.each([
+		["the function is under its cfg", X, LOG_OR_GLOB, INFO],
+		[
+			"the cfg of the function implies its one",
+			X,
+			LOG_OR_GLOB.replace("(x)", "(any(x, y))"),
+			INFO,
+		],
+		[
+			"one line for each build brings it",
+			"",
+			`${LOG_OR_GLOB} ${NOT_X} use log::info;`,
+			INFO,
+		],
+		[
+			"the cfg of the other line in the body is excluded",
+			NOT_X,
+			"use log::info;",
+			`${X} use dep::info; ${INFO}`,
+		],
+		[
+			"its line in the body is under the cfg of the function",
+			X,
+			"use dep::*;",
+			`${X} use log::info; ${INFO}`,
+		],
+		[
+			"a path goes through a glob or a line under the cfg",
+			X,
+			CRATE_OR_GLOB,
+			JOURNAL,
+		],
+		["a path goes through one of two lines", X, CRATE_OR_LINE, JOURNAL],
+		[
+			"an import goes through one of two lines",
+			X,
+			`${CRATE_OR_LINE} ${X} use journal::info;`,
+			INFO,
+		],
+	])("is certain where %s", async (_n, attribute, items, body) => {
+		expect(await goUnder(attribute, items, body)).toEqual(["src/lib.rs::Z.go"]);
+	});
+
+	it("is certain where the statement is under the cfg of the import", async () => {
+		const source = `${BOUND} ${LOG_OR_GLOB} fn t() { ${X} { let x = Z; ${INFO} x.go(); } }`;
+		expect(await goIn(source, BOTH)).toEqual(["src/lib.rs::Z.go"]);
+	});
+
+	it.each([
+		["a glob, and no cfg", "", LOG_OR_GLOB, INFO],
+		["a glob, and the other cfg", NOT_X, LOG_OR_GLOB, INFO],
+		[
+			"a glob, and a cfg that does not imply it",
+			X,
+			LOG_OR_GLOB.replace("(x)", "(all(x, y))"),
+			INFO,
+		],
+		["a line, and no cfg", "", LOG_OR_LINE, INFO],
+		["a line, and the other cfg", NOT_X, LOG_OR_LINE, INFO],
+		[
+			"a line in the body that may be there",
+			"",
+			"use log::info;",
+			`${X} use dep::info; ${INFO}`,
+		],
+		["a glob for the path, and no cfg", "", CRATE_OR_GLOB, JOURNAL],
+		["a glob for the path, and the other cfg", NOT_X, CRATE_OR_GLOB, JOURNAL],
+		["a line for the path, and no cfg", "", CRATE_OR_LINE, JOURNAL],
+		[
+			"a line around the body for the path",
+			"",
+			"use dep as journal;",
+			`${X} use log as journal; ${JOURNAL}`,
+		],
+		[
+			"a glob behind an import, and no cfg",
+			"",
+			`${CRATE_OR_GLOB} use journal::info;`,
+			INFO,
+		],
+	])("may be another one beside %s", async (_n, attribute, items, body) => {
+		expect(await goUnder(attribute, items, body)).toEqual(["::go"]);
+	});
+
 	it("may be another one where the name of the crate log is given to that", async () => {
 		const source = inside("", "log::info!(bind, x);");
 		const files = manifest('log = { package = "dep", version = "1" }');

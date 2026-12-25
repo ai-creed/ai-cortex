@@ -17,6 +17,7 @@ import {
 } from "./module-graph.js";
 import { localBlocks, resolveImports } from "./module-imports.js";
 import {
+	aloneUnder,
 	blockBrings,
 	type Brings,
 	declsNamed,
@@ -236,19 +237,22 @@ export function meaningsOf(
 ): Target[] {
 	const held = heldInEach(graph, scope);
 	const readings = modulesAt(graph, scope.file, scope.modPath).map(
-		(module, i) =>
-			leftUnder(
-				resolveSegments(
-					graph,
-					module,
-					localBlocks(graph, module, scope.locals),
-					segments,
-					ns,
-					undefined,
-					false,
-				),
-				() => held[i],
-			),
+		(module, i) => {
+			const blocks = localBlocks(graph, module, scope.locals);
+			const found = resolveSegments(
+				graph,
+				module,
+				blocks,
+				segments,
+				ns,
+				undefined,
+				false,
+			);
+			return aloneUnder(
+				leftUnder(found, () => held[i]),
+				held[i],
+			);
+		},
 	);
 	const all = unique(readings.flat());
 	if (readings.length < 2) return all;

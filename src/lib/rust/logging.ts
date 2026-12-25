@@ -1,5 +1,6 @@
 // Which macros are those of `log` and `tracing`. They bind and define nothing, though `?x` and `%x` are syntax of their
 // own.
+import { heldAt, heldIn, type Verdict, waysOf, whether } from "./conditions.js";
 import {
 	attributesNamed,
 	attributesOf,
@@ -18,7 +19,7 @@ import {
 	UNKNOWN,
 } from "./module-graph.js";
 import { localBlocks } from "./module-imports.js";
-import { isAbsent } from "./module-lookup.js";
+import { aloneUnder, isAbsent, leftUnder } from "./module-lookup.js";
 import { meaningsOf, writtenModules } from "./modules.js";
 import { nodesOf } from "./nodes.js";
 import { STD_CRATES } from "./prelude.js";
@@ -102,7 +103,10 @@ function declaredIn(graph: ModuleGraph): ReadonlySet<string> {
 const leadThere = (targets: readonly Target[]): boolean =>
 	targets.length > 0 &&
 	targets.every(
-		(t) => t.kind === "outside" && !t.isGuess && CRATES.has(t.path[0]),
+		(t) =>
+			t.kind === "outside" &&
+			!t.isGuess &&
+			[t.path[0], ...(t.others?.crates ?? [])].every((c) => CRATES.has(c)),
 	);
 
 /** What a line of the source brings, once the imports are resolved: the macro, or the module behind a glob. */
@@ -110,14 +114,20 @@ function targetsOf(
 	graph: ModuleGraph,
 	{ file, use }: { file: FileDecls; use: UseDecl },
 ): Target[] {
-	const { modPath, locals } = scopeAtOffset(file, use.node.startIndex);
+	const at = use.node.startIndex;
+	const { modPath, locals } = scopeAtOffset(file, at);
 	return modulesAt(graph, file.file, modPath).flatMap((module) => {
 		const [block] = localBlocks(graph, module, locals);
 		const imports = (block ?? module).imports.filter((i) => i.use === use);
 		const ns = use.glob || isCrateLine(use) ? "type" : "macro";
-		return imports.length > 0
-			? imports.flatMap((imp) => imp[ns] ?? [UNKNOWN])
-			: [UNKNOWN];
+		if (imports.length === 0) return [UNKNOWN];
+		const held = heldAt(graph, module, at);
+		return imports.flatMap((imp) =>
+			aloneUnder(
+				leftUnder(imp[ns] ?? [UNKNOWN], () => held),
+				held,
+			),
+		);
 	});
 }
 
@@ -253,14 +263,20 @@ export function loggingIn(
 	): boolean | undefined => {
 		const lines = imported.get(file)?.get(name);
 		if (!lines?.some(isFrom)) return undefined;
+		const scope = scopeAtOffset(file, at);
+		const held = heldIn(graph, scope);
+		const isThere = (some: readonly Brought[]): Verdict => {
+			const ways = some.flatMap(({ line }) =>
+				waysOf(graph, file, scope.modPath, line!.use.node),
+			);
+			return ways.length > 0 ? whether(held, ways) : "no";
+		};
 		let around = file.tree.rootNode.descendantForIndex(at);
 		for (; around && around.type !== "mod_item"; around = around.parent) {
 			const { id } = around;
 			const here = lines.filter(({ line }) => line!.use.node.parent?.id === id);
-			if (here.some((b) => !isFrom(b))) return false;
-			const isGated = ({ line }: Brought): boolean =>
-				attributesNamed(line!.use.node, file.source, "cfg").length > 0;
-			if (here.length > 0 && !here.every(isGated)) return true;
+			if (isThere(here.filter((b) => !isFrom(b))) !== "no") return false;
+			if (isThere(here.filter(isFrom)) === "yes") return true;
 		}
 		return undefined;
 	};

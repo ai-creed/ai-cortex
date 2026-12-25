@@ -492,8 +492,12 @@ For the rule that a call takes:
   say only if something in it may give that name; in the rules and arguments that stand in
   such a file no path is known to lead there.
 - For a bare name the nearest `use` line around the call that surely brings it tells
-  whether the macro is one of `log` or `tracing`. Without such a line the name alone
-  tells, and only while nothing in the repo may bring another macro of that name: a line
+  whether the macro is one of `log` or `tracing`. The `cfg` of a line counts against
+  that of the call: a line that is there wherever the call is wins over a glob, one that
+  is never there does not count, and one of another crate that may be there leaves the
+  macro unknown. A path is read by the same rule: with `use dep::*` and
+  `#[cfg(x)] use log as journal`, `journal::info!` is known under `#[cfg(x)]` alone.
+  Without such a line the name alone tells, and only while nothing in the repo may bring another macro of that name: a line
   for it from elsewhere, a glob or `#[macro_use]` that may lead to another crate, one of
   these in a macro, or a file that is not read.
 
