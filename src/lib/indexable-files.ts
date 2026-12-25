@@ -1,7 +1,7 @@
 // src/lib/indexable-files.ts
 import fs from "node:fs";
 import path from "node:path";
-import { readGit } from "./git.js";
+import { listGitNames } from "./git.js";
 
 const IGNORE_DIRS = new Set([
 	".git",
@@ -29,16 +29,12 @@ async function walkFs(dir: string, root: string): Promise<string[]> {
 
 export async function listIndexableFiles(repoPath: string): Promise<string[]> {
 	try {
-		const listed = await readGit(repoPath, [
+		const candidates = await listGitNames(repoPath, [
 			"ls-files",
 			"--cached",
 			"--others",
 			"--exclude-standard",
 		]);
-		const candidates = listed
-			.split("\n")
-			.map((line) => line.trim())
-			.filter(Boolean);
 		const results: string[] = [];
 		for (const f of candidates) {
 			const abs = path.join(repoPath, f);

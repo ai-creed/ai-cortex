@@ -22,3 +22,12 @@ export async function readGit(
 	]);
 	return stdout;
 }
+
+/** The file names that a git command lists. Without `-z` git quotes names with other than plain ASCII characters. */
+export async function listGitNames(
+	worktreePath: string,
+	[command, ...args]: readonly [string, ...string[]],
+): Promise<string[]> {
+	const listed = await readGit(worktreePath, [command, "-z", ...args]);
+	return listed.split("\0").filter((name) => name !== "");
+}

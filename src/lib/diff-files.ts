@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { readGit } from "./git.js";
+import { listGitNames } from "./git.js";
 import type { RepoCache, RepoIdentity } from "./models.js";
 import { listIndexableFiles } from "./indexable-files.js";
 
@@ -59,38 +59,27 @@ async function diffByHashCompare(
 	return { changed, removed, method: "hash-compare" };
 }
 
-async function gitDiffNames(
-	worktreePath: string,
-	args: string[],
-): Promise<string[]> {
-	const names = await readGit(worktreePath, args);
-	return names
-		.split("\n")
-		.map((l) => l.trim())
-		.filter(Boolean);
-}
-
 async function diffByGitDiff(
 	worktreePath: string,
 	cached: RepoCache,
 ): Promise<FilesDiff | null> {
 	try {
 		// Committed changes since cached fingerprint
-		const committed = await gitDiffNames(worktreePath, [
+		const committed = await listGitNames(worktreePath, [
 			"diff",
 			"--name-only",
 			`${cached.fingerprint}..HEAD`,
 		]);
 		// Unstaged changes
-		const unstaged = await gitDiffNames(worktreePath, ["diff", "--name-only"]);
+		const unstaged = await listGitNames(worktreePath, ["diff", "--name-only"]);
 		// Staged changes
-		const staged = await gitDiffNames(worktreePath, [
+		const staged = await listGitNames(worktreePath, [
 			"diff",
 			"--name-only",
 			"--cached",
 		]);
 		// Untracked files
-		const untracked = await gitDiffNames(worktreePath, [
+		const untracked = await listGitNames(worktreePath, [
 			"ls-files",
 			"--others",
 			"--exclude-standard",

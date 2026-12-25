@@ -762,6 +762,40 @@ describe("the hash of a file that is not valid UTF-8", () => {
 	});
 });
 
+it("reads files with names that git quotes, in a full index and a refresh", async () => {
+	const repo = initRepo(path.join(root, "quoted"), {
+		"Cargo.toml": '[package]\nname = "quoted"\nversion = "0.1.0"\n',
+		"src/lib.rs": "mod café;\npub fn call() { café::go(); }\n",
+		"src/café.rs": "pub fn go() {}\n",
+		"web/né e.ts": "export function run() {}\n",
+	});
+	const before = await indexRepo(repo);
+	expect(targets(before, "src/lib.rs::call", "go")).toEqual([
+		"src/café.rs::go",
+	]);
+
+	write(repo, "src/café.rs", "pub fn go() { next(); }\nfn next() {}\n");
+	write(
+		repo,
+		"web/né e.ts",
+		"export function run() { next(); }\nfunction next() {}\n",
+	);
+	const identity = resolveRepoIdentity(repo);
+	await resolveCacheWithFreshness(identity, {});
+	const next = (await readCacheForWorktree(
+		identity.repoKey,
+		identity.worktreeKey,
+	))!;
+	for (const [file, from] of [
+		["src/café.rs", "go"],
+		["web/né e.ts", "run"],
+	])
+		expect(targets(next, `${file}::${from}`, "next")).toEqual([
+			`${file}::next`,
+		]);
+	expect(sortedRows(next)).toEqual(sortedRows(await buildIndex(identity)));
+});
+
 describe("blast_radius walks definitions", () => {
 	const W = "crates/core/src/walk.rs";
 	const H = "crates/core/src/shared.rs";

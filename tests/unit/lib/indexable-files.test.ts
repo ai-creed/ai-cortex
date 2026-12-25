@@ -38,7 +38,7 @@ describe("listIndexableFiles", () => {
 	});
 
 	it("returns sorted file paths from git ls-files", async () => {
-		mockGitSuccess("src/b.ts\nsrc/a.ts\nREADME.md\n");
+		mockGitSuccess("src/b.ts\0src/a.ts\0README.md\0");
 		vi.spyOn(fs.promises, "stat").mockResolvedValue({
 			isDirectory: () => false,
 		} as any);
@@ -49,21 +49,31 @@ describe("listIndexableFiles", () => {
 		]);
 	});
 
-	it("filters empty lines from git output", async () => {
-		mockGitSuccess("\n\nREADME.md\n\n");
+	it("filters empty names from git output", async () => {
+		mockGitSuccess("\0\0README.md\0\0");
 		vi.spyOn(fs.promises, "stat").mockResolvedValue({
 			isDirectory: () => false,
 		} as any);
 		expect(await listIndexableFiles("/repo")).toEqual(["README.md"]);
 	});
 
+	it("keeps each name as it is, which git gives only with -z", async () => {
+		const names = [" a.ts", "a b.ts", "a.ts ", "a\nb.ts", '"a".ts', "é.ts"];
+		mockGitSuccess(names.map((name) => `${name}\0`).join(""));
+		vi.spyOn(fs.promises, "stat").mockResolvedValue({
+			isDirectory: () => false,
+		} as any);
+		expect(await listIndexableFiles("/repo")).toEqual([...names].sort());
+		expect(mockExec.mock.calls[0][1]).toContain("-z");
+	});
+
 	it("returns empty array when git returns no files", async () => {
-		mockGitSuccess("\n");
+		mockGitSuccess("");
 		expect(await listIndexableFiles("/repo")).toEqual([]);
 	});
 
 	it("filters out files that do not exist on disk (stat throws)", async () => {
-		mockGitSuccess("a.ts\ndeleted.ts\nb.ts\n");
+		mockGitSuccess("a.ts\0deleted.ts\0b.ts\0");
 		vi.spyOn(fs.promises, "stat").mockImplementation(async (p) => {
 			if (String(p).includes("deleted.ts")) throw new Error("ENOENT");
 			return { isDirectory: () => false } as any;
@@ -72,7 +82,7 @@ describe("listIndexableFiles", () => {
 	});
 
 	it("filters out directories (submodules, symlinked dirs)", async () => {
-		mockGitSuccess("src/app.ts\nvendor\nlib/utils.ts\n");
+		mockGitSuccess("src/app.ts\0vendor\0lib/utils.ts\0");
 		vi.spyOn(fs.promises, "stat").mockImplementation(
 			async (p) =>
 				({
