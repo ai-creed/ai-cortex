@@ -434,6 +434,88 @@ pub fn run() { info!(def, helper); helper(); }`,
 		expect(found).toEqual(["::go"]);
 	});
 
+	const DEF =
+		"struct V; impl V { fn go() {} } macro_rules! def { ($n:ident) => { struct $n; impl $n { fn go() {} } } }";
+	/** The outcomes of `V::go()` in `run`, where the macro of `dep` runs the one that it is given. */
+	const goOfType = (
+		items: string,
+		body: string,
+		more: Record<string, string> = BOTH,
+	): Promise<string[]> => {
+		const written = items === "-" ? "" : items;
+		const source = `${written} ${DEF} fn run() { ${body} }`;
+		return callsOf({ ...more, "src/lib.rs": source }, "src/lib.rs::run", "go");
+	};
+	const GLOB = "pub mod a { pub use dep::*; }";
+	const OWN_V = "src/lib.rs::V.go";
+
+	it.each(
+		table(`
+		a glob of another crate | ${GLOB} use a::log; | log::info!(def, V); V::go();
+		a line in the body | ${GLOB} | use crate::a::log; log::info!(def, V); V::go();
+		a macro of another crate | pub mod a { dep::mk_mod!(log); } use a::log; | log::info!(def, V); V::go();
+		two lines | ${GLOB} pub mod b { pub use crate::a::log; } use b::log; | log::info!(def, V); V::go();
+		another name | ${GLOB} use a::log as l; | l::info!(def, V); V::go();
+		a path | ${GLOB} | crate::a::log::info!(def, V); V::go();
+		a macro of another crate that a line names | dep::mk_mod!(log); use self::log::info; | info!(def, V); V::go();`),
+	)("may define a type where log may come from %s", async (_n, items, body) => {
+		expect(await goOfType(items, body)).toEqual(["::go"]);
+	});
+
+	it.each(
+		table(`
+		by its path | dep::mk_mod!(log); | log::info!(def, V); V::go();
+		by its name | dep::mk_mod!(log); use log::info; | info!(def, V); V::go();`),
+	)(
+		"may define a type where no manifest has log and a macro is given that name: %s",
+		async (_n, items, body) => {
+			const found = await goOfType(items, body, manifest('dep = "1"'));
+			expect(found).toEqual(["::go"]);
+		},
+	);
+
+	it("may define a type where log comes from a crate of the repo with a glob", async () => {
+		const crate = (name: string, dependencies: string): string =>
+			`[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n${dependencies}`;
+		const files = {
+			"Cargo.toml": '[workspace]\nmembers = ["app", "lib2"]\n',
+			"app/Cargo.toml": crate(
+				"app",
+				'lib2 = { path = "../lib2" }\ndep = "1"\nlog = "0.4"\n',
+			),
+			"app/src/lib.rs": `use lib2::log; ${DEF} fn run() { log::info!(def, V); V::go(); }`,
+			"lib2/Cargo.toml": crate("lib2", 'dep = "1"\n'),
+			"lib2/src/lib.rs": "pub use dep::*;",
+		};
+		expect(await callsOf(files, "app/src/lib.rs::run", "go")).toEqual(["::go"]);
+	});
+
+	it("tells the blocks of a body apart by the lines in each", async () => {
+		const other = "{ use a::log; log::info!(def, V); V::go(); }";
+		const crate = "{ log::info!(def, V); V::go(); }";
+		expect(await goOfType(GLOB, `${other} ${crate} V::go();`)).toEqual([
+			"::go",
+			OWN_V,
+			OWN_V,
+		]);
+		expect(await goOfType(GLOB, `${crate} ${other} V::go();`)).toEqual([
+			OWN_V,
+			"::go",
+			OWN_V,
+		]);
+	});
+
+	it.each(
+		table(`
+		its name | - | log::info!(def, V); V::go();
+		its name beside a module with a glob | ${GLOB} | log::info!(def, V); V::go();
+		its root beside a line of that name | ${GLOB} use a::log; | ::log::info!(def, V); V::go();
+		a re-export | pub mod a { pub use log; } use a::log; | log::info!(def, V); V::go();
+		an import | use log::info; | info!(def, V); V::go();`),
+	)("defines no type where log is certain by %s", async (_n, items, body) => {
+		expect(await goOfType(items, body)).toEqual([OWN_V]);
+	});
+
 	it("reads the rules of a crate of the repo that is named log", async () => {
 		const info = "macro_rules! info { ($m:ident, $x:ident) => { $m!($x); } }";
 		const files = {

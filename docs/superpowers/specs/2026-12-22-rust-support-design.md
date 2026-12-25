@@ -469,9 +469,11 @@ For the rule that a call takes:
   of these two crates where its path leads there, and that path is resolved like any
   other. So the crate may have another name from a `use` or `extern crate` line, from
   `Cargo.toml` or from a re-export in the repo, and a module or a crate of the repo that
-  is called `log` is not it. Where no `Cargo.toml` has the crate and a glob from another
-  one may bring its name, the path is not known to lead there. All this needs the
-  imports, so what macros define in blocks is read again once these are resolved.
+  is called `log` is not it. The path is not known to lead there where something else may
+  bring its first name: a module or a crate with a glob from another crate, a macro that
+  is given the name, or, where no `Cargo.toml` has the crate, a glob from another one.
+  All this needs the imports. Until these are resolved no macro counts as one of the two
+  crates, and then what macros define in blocks is read again.
 - What a macro holds, in its rules or its arguments, may be written anywhere. There the
   path leads to one of the two crates where its first name means that in all of the repo,
   as `Cargo.toml`, the lines for it and the names of the modules show, or where it starts

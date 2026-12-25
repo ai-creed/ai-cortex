@@ -157,6 +157,13 @@ export type Logging = {
 	inMacros: (file?: FileDecls, at?: number) => Known["isLogging"];
 };
 
+/** As long as the imports are not resolved. */
+export const NOT_LOGGING: Logging = {
+	isCalled: () => false,
+	inMacros: () => () => false,
+};
+
+/** `graph`: with its imports resolved. */
 export function loggingIn(
 	graph: ModuleGraph,
 	known: Omit<Known, "isLogging">,
@@ -198,7 +205,7 @@ export function loggingIn(
 
 	const resolved = new Map<UseDecl, boolean>();
 	const isFrom = ({ path, line }: Brought): boolean => {
-		if (!graph.frozen || !line) return names.has(rootOf(path));
+		if (!line) return names.has(rootOf(path));
 		let found = resolved.get(line.use);
 		if (found === undefined) {
 			found = leadThere(targetsOf(graph, line));
@@ -275,15 +282,10 @@ export function loggingIn(
 		leadThere(meaningsOf(graph, scopeAtOffset(file, at), path, "macro"));
 	return {
 		isCalled: (file, at, path) =>
-			path.length === 1
-				? isBare(path[0], file, at)
-				: graph.frozen
-					? isAt(file, at, path)
-					: names.has(rootOf(path)),
+			path.length === 1 ? isBare(path[0], file, at) : isAt(file, at, path),
 		inMacros: (file, at) => (path) =>
 			path.length > 1
-				? names.has(rootOf(path)) ||
-					(graph.frozen && path[0] === "crate" && isInEach(path))
+				? names.has(rootOf(path)) || (path[0] === "crate" && isInEach(path))
 				: !othersInMacros.has(path[0]) && isBare(path[0], file, at),
 	};
 }

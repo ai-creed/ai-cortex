@@ -4,7 +4,7 @@ import { attributesAt, runsMacro } from "./attributes.js";
 import type { Crate } from "./cargo.js";
 import type { FileDecls } from "./declarations.js";
 import { lexRust, renamedIn, type Token } from "./lexer.js";
-import { type Logging, loggingIn } from "./logging.js";
+import { type Logging, loggingIn, NOT_LOGGING } from "./logging.js";
 import { plain } from "./macro-bindings.js";
 import { type Budget, budgetFor, expand, textsOf } from "./macro-expansion.js";
 import {
@@ -710,7 +710,7 @@ function writtenIn(graph: ModuleGraph): Written {
 	return { ...names, hasUnread, definitions };
 }
 
-/** The macros of the repo. Once the imports are resolved, more of the calls in them are known to be of `log`. */
+/** The macros of the repo. No call in them is known to be of `log` until the imports are resolved. */
 export function macrosOf(graph: ModuleGraph): Macros {
 	const { hasUnread, frozen } = graph;
 	const before = macros.get(graph);
@@ -718,7 +718,7 @@ export function macrosOf(graph: ModuleGraph): Macros {
 	if (isSame && before.frozen === frozen) return before;
 	const written = isSame ? before : writtenIn(graph);
 	const { definitions } = written;
-	const logging = loggingIn(graph, written);
+	const logging = frozen ? loggingIn(graph, written) : NOT_LOGGING;
 	const known = { ...written, isLogging: logging.inMacros() };
 	const texts = new Map(
 		[...definitions].map(([name, list]) => [
@@ -781,11 +781,13 @@ function calledAt(
 	path: readonly string[] | null,
 ): { known: Known; meanings: Meanings; isLogging: boolean } {
 	const known = knownAt(all, file, at);
-	const isLogging = path !== null && all.logging.isCalled(file, at, path);
-	const meanings =
-		path && !isLogging
-			? meaningsOf(known, path)
-			: { own: [], isUnread: !path, isThreadLocal: false };
+	if (!path) {
+		const meanings = { own: [], isUnread: true, isThreadLocal: false };
+		return { known, meanings, isLogging: false };
+	}
+	const isLogging = all.logging.isCalled(file, at, path);
+	// `known` tells of a path in a macro, which may be written elsewhere.
+	const meanings = meaningsOf({ ...known, isLogging: () => isLogging }, path);
 	return { known, meanings, isLogging };
 }
 
@@ -1047,8 +1049,8 @@ function keepBlocks(graph: ModuleGraph, lists: readonly List[]): void {
 }
 
 /**
- * Finds again what macros may define in the blocks, once the imports tell where the paths of the macros lead. That can
- * only become less.
+ * Finds again what macros may define in the blocks, once the imports tell which of them are of `log`. That can only
+ * become less, so a block that had nothing before still has nothing.
  */
 export function readBlocksAgain(graph: ModuleGraph): void {
 	keepBlocks(graph, listsOf(graph, true));
