@@ -459,6 +459,7 @@ class CallReader {
 	private readonly marked: Marks = new Map(); // the calls that show nothing
 	private readonly handed: Marks = new Map(); // those of which not every word may be the name of a macro
 	private readonly unread = new Set<string>(); // the macros that such calls may run
+	private readonly hidden: [tokens: Tokens, from: number, to: number][] = []; // all calls that show nothing
 
 	constructor(private readonly before: Before) {
 		const { aliases, makers } = before;
@@ -665,6 +666,7 @@ class CallReader {
 		marks: Marks | null,
 	): void {
 		this.isShown = false;
+		this.hidden.push([tokens, at, to]);
 		const ends = marks?.get(tokens) ?? new Map<number, number>();
 		marks?.set(tokens, ends.set(at, to));
 	}
@@ -716,6 +718,44 @@ class CallReader {
 				}
 			}
 		}
+	}
+
+	/** The macros of `all` without those in the rules of others that no call may write which shows nothing. */
+	withoutUnrun(all: Definitions): Definitions {
+		const { aliases, written } = this.before;
+		const run = new Set<string>();
+		const inRules = new Map<Tokens, Set<number>>(); // where the rules of the macros start that such a call may write
+		const add = (tokens: Tokens, from: number, to: number): void => {
+			const opened = inRules.get(tokens) ?? new Set();
+			inRules.set(tokens, opened);
+			for (let i = from; i < to; i++) {
+				if (tokens.text(i) === "macro_rules")
+					opened.add(tokens.isVariable(i + 2) ? i + 4 : i + 3);
+				const name = tokens.name(i);
+				if (name === undefined) continue;
+				for (const behind of namesBehind(aliases, name)) run.add(behind);
+				if (this.unshown.has(name)) run.add(UNNAMED);
+			}
+		};
+		for (const [tokens, from, to] of this.hidden) add(tokens, from, to);
+		// The set grows while it is read.
+		for (const macro of run)
+			for (const { tokens, open, writtenBy } of written.get(macro) ?? []) {
+				// What stands in its rules was in those of a macro without a name.
+				if (writtenBy === "call") run.add(UNNAMED);
+				if (!inRules.get(tokens)?.has(open))
+					add(tokens, open, tokens.closers.get(open) ?? tokens.list.length);
+			}
+		const found = new Map<string, readonly Definition[]>();
+		for (const [name, list] of all)
+			found.set(
+				name,
+				list.filter(
+					({ tokens, open, writtenBy }) =>
+						writtenBy !== "macro" || inRules.get(tokens)?.has(open),
+				),
+			);
+		return found;
 	}
 }
 
@@ -816,7 +856,10 @@ export function madeBy(
 		made = reader.made;
 		if (isKnown && (isShown || unshown.size === before.open?.size))
 			return {
-				definitions: joined(isShown ? source : written, made),
+				definitions: joined(
+					isShown ? source : reader.withoutUnrun(written),
+					made,
+				),
 				aliases: reader.aliases,
 				mayBe: (name) => unshown.has(name),
 			};

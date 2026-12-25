@@ -959,12 +959,59 @@ describe("a macro that gets its name or its text from a call", () => {
 			`mk!(${ITEM.replace("helper", "g")});`,
 		],
 	])("leaves a function alone beside %s", async (_n, body) => {
-		const mk =
-			"macro_rules! mk { ($i:item) => { macro_rules! made { () => { $i } } } }";
-		expect(await probe(mk, `${body} helper();`, "helper")).toEqual([
+		expect(await probe(MK, `${body} helper();`, "helper")).toEqual([
 			at("helper"),
 		]);
 	});
+
+	const MK =
+		"macro_rules! mk { ($i:item) => { macro_rules! made { () => { $i } } } }";
+	const OTHER =
+		"macro_rules! other { ($n:ident) => { macro_rules! $n { () => {} } } }";
+	const LONG = `macro_rules! long { ($n:ident $($t:tt)*) => { macro_rules! $n { () => { ${"$($t)* ".repeat(40)} } } } }`;
+	it.each([
+		["another crate is given", `${OTHER} dep::run!(other fresh);`],
+		["is too long", `${LONG} long!(fresh ${"a ".repeat(2000)});`],
+	])(
+		"leaves a function alone beside a macro that no call makes which %s",
+		async (_n, call) => {
+			const a = await analyze({
+				"src/lib.rs": `${MK} ${ITEM} mod a; fn t() { mk!(fn g() {}); made!(); helper(); }`,
+				"src/a.rs": call,
+			});
+			expect(targets(a, "src/lib.rs::t", "helper")).toEqual([at("helper")]);
+		},
+	);
+
+	it.each([
+		["the macro that makes it", "dep::run!(mk);"],
+		["its path", "pub(crate) use mk; dep::run!(crate::mk);"],
+		["another name of it", "use mk as km; dep::run!(km);"],
+		[
+			"a macro that calls it",
+			"macro_rules! two { ($($t:tt)*) => { mk!($($t)*); } } dep::run!(two);",
+		],
+		[
+			"a macro that names it",
+			"macro_rules! two { ($m:ident) => { $m!(mk); } } dep::run!(two);",
+		],
+		[
+			"a macro that is made and calls it",
+			"macro_rules! def { ($n:ident) => { macro_rules! $n { ($$i:item) => { mk!($$i); } } } } def!(two); dep::run!(two);",
+		],
+		[
+			"a macro that is made and makes it",
+			"macro_rules! def { ($n:ident) => { macro_rules! $n { ($$i:item) => { macro_rules! made { () => { $$i } } } } } } def!(two); dep::run!(two);",
+		],
+	])(
+		"may write an item that a macro gets where another crate is given %s",
+		async (_n, call) => {
+			const body = "made!(); helper();";
+			expect(await probe(`${MK} ${call}`, body, "helper")).toEqual([
+				"::helper",
+			]);
+		},
+	);
 });
 
 describe("what stands in braces in the rules of a macro", () => {
