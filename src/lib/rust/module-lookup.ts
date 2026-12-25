@@ -1332,7 +1332,8 @@ function step(
 			return [isLikely ? { kind: "unknown", absent: "likely" } : UNKNOWN];
 		}
 		if (outside.length === 0) return [ABSENT];
-		return outside.map((path) => ({ kind: "outside", path }));
+		const cases = outside.length > 1 ? joinCases(member.beside) : undefined;
+		return outside.map((path) => ({ kind: "outside", path, cases }));
 	}
 	const { decl } = target;
 	const asDecls = (decls: Decl[]): Target[] =>

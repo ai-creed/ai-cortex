@@ -351,6 +351,7 @@ pub fn run() { info!(def, helper); helper(); }`,
 
 	const X = "#[cfg(x)]";
 	const NOT_X = "#[cfg(not(x))]";
+	const NOT_Y = "#[cfg(not(y))]";
 	const LOG_OR_GLOB = `use dep::*; ${X} use log::info;`;
 	const LOG_OR_LINE = `${NOT_X} use dep::info; ${X} use log::info;`;
 	const CRATE_OR_GLOB = `use dep::*; ${X} use log as journal;`;
@@ -486,8 +487,39 @@ pub fn run() { info!(def, helper); helper(); }`,
 		},
 	);
 
-	const RUN_LOG = "fn run() { let x = Z; log::info!(bind, x); x.go(); }";
 	const Z_GO = "src/lib.rs::Z.go";
+	const LINE_OR_GLOB = `mod a { ${X} pub use log::info; pub use dep::g::*; } use a::info;`;
+	const LINE_OR_LINE = `mod k { ${X} pub use log::info; ${NOT_X} pub use dep::g::info; } use k::info;`;
+	const TWICE = `mod a { ${X} pub use log::info; pub use dep::g::*; } mod b { pub use crate::a::info; } use b::info;`;
+	const TWO_GLOBS = `mod k { ${X} pub use log::*; ${NOT_X} pub use dep::g::*; } use k::info;`;
+	const RUN_INFO = `fn run() { let x = Z; ${INFO} x.go(); }`;
+	it.each(
+		[
+			[X, Z_GO],
+			["#[cfg(all(x, y))]", Z_GO],
+			["#[cfg(y)]", "::go"],
+			[NOT_X, "::go"],
+			["", "::go"],
+		].flatMap(([attribute, want]) => [
+			[attribute, "a glob", LINE_OR_GLOB, want],
+			[attribute, "a line", LINE_OR_LINE, want],
+			[attribute, "a glob behind two re-exports", TWICE, want],
+			[attribute, "a glob, itself a glob", TWO_GLOBS, want],
+		]),
+	)(
+		"goes by the cfg '%s' of the call where an import leads to a line beside %s",
+		async (attribute, _n, items, want) => {
+			const source = `${items} ${YZ} ${attribute} ${RUN_INFO}`;
+			expect(await goInRun(source)).toEqual([want]);
+		},
+	);
+
+	it("goes by the cfg of the import and of the call together", async () => {
+		const items = `mod k { #[cfg(all(x, y))] pub use log::info; #[cfg(not(all(x, y)))] pub use dep::g::info; } #[cfg(y)] use k::info; ${NOT_Y} use log::info;`;
+		expect(await goInRun(`${items} ${YZ} ${X} ${RUN_INFO}`)).toEqual([Z_GO]);
+	});
+
+	const RUN_LOG = "fn run() { let x = Z; log::info!(bind, x); x.go(); }";
 	it.each([
 		["another", X, "::go"],
 		["one of the two", NOT_X, Z_GO],

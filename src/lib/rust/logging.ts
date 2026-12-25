@@ -1,6 +1,13 @@
 // Which macros are those of `log` and `tracing`. They bind and define nothing, though `?x` and `%x` are syntax of their
 // own.
-import { heldAt, heldIn, type Verdict, waysOf, whether } from "./conditions.js";
+import {
+	heldIn,
+	heldUnder,
+	type Verdict,
+	waysOf,
+	whether,
+	writtenAt,
+} from "./conditions.js";
 import {
 	attributesNamed,
 	attributesOf,
@@ -130,19 +137,24 @@ const leadThere = (targets: readonly Target[]): boolean =>
 		(t) => t.kind === "outside" && !t.isGuess && CRATES.has(t.path[0]),
 	);
 
-/** What a line of the source brings, once the imports are resolved: the macro, or the module behind a glob. */
+/**
+ * What a line of the source brings, once the imports are resolved: the macro, or the module behind a glob. `under`: the
+ * `cfg` attributes of the code that takes it, in the same module.
+ */
 function targetsOf(
 	graph: ModuleGraph,
 	{ file, use }: { file: FileDecls; use: UseDecl },
+	under: readonly string[],
 ): Target[] {
 	const at = use.node.startIndex;
 	const { modPath, locals } = scopeAtOffset(file, at);
+	const written = [...writtenAt(graph, file.file, at), ...under];
 	return modulesAt(graph, file.file, modPath).flatMap((module) => {
 		const [block] = localBlocks(graph, module, locals);
 		const imports = (block ?? module).imports.filter((i) => i.use === use);
 		const ns = use.glob || isCrateLine(use) ? "type" : "macro";
 		if (imports.length === 0) return [UNKNOWN];
-		const held = heldAt(graph, module, at);
+		const held = heldUnder(module, written);
 		return imports.flatMap((imp) => casesUnder(imp[ns] ?? [UNKNOWN], held));
 	});
 }
@@ -267,17 +279,21 @@ export function loggingIn(
 	const areaOf = ({ macro }: Brought, other?: Area): Area =>
 		areas.ofRules(macro!.file, macro!.at, other);
 
-	const resolved = new Map<UseDecl, boolean>();
-	const isFrom = (b: Brought): boolean => {
+	const resolved = new Map<UseDecl, Map<string, boolean>>();
+	/** `under`: see `targetsOf`. */
+	const isFrom = (b: Brought, under: readonly string[] = []): boolean => {
 		const { name, path, line } = b;
 		if (!line)
 			return name === "*"
 				? isCrate(path, areaOf(b))
 				: leadsInEach(path, areaOf(b));
-		let found = resolved.get(line.use);
+		const answers = resolved.get(line.use) ?? new Map<string, boolean>();
+		resolved.set(line.use, answers);
+		const key = under.join("\0");
+		let found = answers.get(key);
 		if (found === undefined) {
-			found = leadThere(targetsOf(graph, line));
-			resolved.set(line.use, found);
+			found = leadThere(targetsOf(graph, line, under));
+			answers.set(key, found);
 		}
 		return found;
 	};
@@ -315,7 +331,10 @@ export function loggingIn(
 		at: number,
 	): boolean | undefined => {
 		const lines = imported.get(file)?.get(name);
-		if (!lines?.some(isFrom)) return undefined;
+		if (!lines) return undefined;
+		const under = writtenAt(graph, file.file, at);
+		const isFromHere = (b: Brought): boolean => isFrom(b, under);
+		if (!lines.some(isFromHere)) return undefined;
 		const scope = scopeAtOffset(file, at);
 		const held = heldIn(graph, scope);
 		const isThere = (some: readonly Brought[]): Verdict => {
@@ -328,8 +347,8 @@ export function loggingIn(
 		for (; around && around.type !== "mod_item"; around = around.parent) {
 			const { id } = around;
 			const here = lines.filter(({ line }) => line!.use.node.parent?.id === id);
-			if (isThere(here.filter((b) => !isFrom(b))) !== "no") return false;
-			if (isThere(here.filter(isFrom)) === "yes") return true;
+			if (isThere(here.filter((b) => !isFromHere(b))) !== "no") return false;
+			if (isThere(here.filter(isFromHere)) === "yes") return true;
 		}
 		return undefined;
 	};
