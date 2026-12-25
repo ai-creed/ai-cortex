@@ -137,8 +137,12 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   behind a re-export. Where `cfg` gives a name several modules, the path is
   followed in each on its own: it may end at a re-export in one file and go on in
   another, and both get an edge. A module that certainly has nothing of the next
-  name gets none while another one goes on. The `cfg` of the `use` line itself is
-  not compared. A file never has an edge to itself.
+  name gets none while another one goes on. A file that has a module of the name and
+  under another `cfg` something else, such as a re-export, gets an edge beside that of
+  the module, except where the `cfg` of the module holds wherever the `use` line does:
+  the `cfg` of the line and of the code around it counts there. It rules no module
+  out: `#[cfg(not(x))] use crate::m::sub;` has an edge to a `sub` that is there only
+  under `x`. A file never has an edge to itself.
 - All `cfg` branches are read. No platform or feature is assumed. What stands
   under a `cfg` gives a name for certain in two cases: where the conditions of the
   code that uses it imply its own, and where the branches that give the name cover
@@ -193,6 +197,10 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   the table brings what is listed and nothing else, one of any other module, such as
   `std::arch`, may bring any name. Of what comes from a crate that is not read the
   kind is open, except that a name in CamelCase counts as a type.
+- The table tells a trait from a type as well. `std::io::Error` and `std::fmt::Error`
+  are types, so `io::Error::from(e)` is a call of a function of that type, unproved
+  where an `impl` of the repo may supply it. Only a path that leads to a trait, as in
+  `std::error::Error::source(&e)`, is a call through one.
 - A `use` line in a body that brings a name from outside the repo settles it there,
   unless the repo has something of that name in reach and the line may bring another
   kind of thing. Globs from outside and macros without the name in the module around
@@ -266,7 +274,10 @@ that an unproved call through an alias can have several, as described below:
   may then have any argument that can reach it, and its default where there may be
   too few. In `struct W<#[cfg(x)] T = A, U = B>` the `U` of `W` is `B`, and that of
   `W<C>` is `C` or `B`. All that a parameter may be counts for the limit of 256
-  parts.
+  parts. The parameter itself may not be there, so a difference in its argument rules
+  no `impl` out. Where `impl Tr for W<A>` and `impl Other for W<B>` both have the
+  method, the builds with and without `x` run different ones, and the call is
+  unproved. A field of the type `T` is there only with `T`, and its type is known.
 - An `impl` counts for each trait that its path may name, under the `cfg` of that
   meaning. So the methods of `impl Default for X` are known also where a feature
   picks between `std::default::Default` and `core::default::Default`. The paths of
@@ -290,6 +301,10 @@ that an unproved call through an alias can have several, as described below:
   `mk!(dyn D)`, `mk!(D)` and `mk!(dyn)` each add methods to the object where the rules
   write an `impl` for it, and none where they write one for a pointer to it. Where the
   call cannot be written out, any name in it may be the one of an object.
+- A place that is read neither as items nor as a call may hold such a call too: the
+  guard of a `matches!`, the arguments of an attribute of another crate, code that
+  does not parse. If it names a macro that may write an `impl`, that macro may run.
+  Where the repo may have a file that is not read, each of them may.
 - The rules of a macro of another crate are not read. What it is given counts as it
   stands: `mk!(dyn D)` may add methods to the object, and `mk!(Tr for Box<dyn D>)` only
   to the pointer. One that writes `dyn` itself or takes the type apart is not seen.
@@ -389,18 +404,28 @@ A macro of another crate is taken to write the calls, the `use` lines and the
 Where the name of a macro that defines or renames others is among them, or
 `macro_rules` or `use` without a whole definition or line, each word may be such a
 name, except a field, the start of a path, and the name of a call that is there
-without it. A line is whole only if it can be an import as it stands, which
-`use ; q drop_it bail` cannot. The words in the rules of each macro of the repo that
-such a call may run count too. This goes for every macro that the repo does not
-define, those of `std` and `log` included. A macro in the rules of another one counts
-where a call writes it, or where a call that is not matched may run the other one.
+without it. A line is whole only if the grammar of a `use` line takes it as it stands,
+which it does not with `use ; q drop_it bail` or `use q, drop_it, bail;`. The words in
+the rules of each macro of the repo that such a call may run count too. This goes for
+every macro that the repo does not define, those of `std` and `log` included, and for
+an attribute of another crate. A macro in the rules of another one counts where a call
+writes it, or where a call that is not matched may run the other one.
+
+Code that is not read may run every macro of the repo. So where the repo may have some,
+each macro in the rules of another one counts, and each name that these rules may give
+to one. That is where `include!` brings a file that is not one of the `.rs` files of
+the repo, or that its argument does not name, and where the repo does not have the file
+of a `mod` line. What such a file defines itself, and what it gives to a macro, is not
+seen.
 
 The new macro may have the name of one of `core`, such as `assert`. A call by the bare
 name is still the one of `core`, because rustc rejects it as ambiguous where both are
 in reach. A call by a path, an import or another name may be the new one, and in a
 repo with `#[macro_use]` on an `extern crate` so may one by the bare name. The names
 that only `std` has, such as `println`, have no such rule, because a crate with
-`#![no_std]` can use them for its own.
+`#![no_std]` can use them for its own. A path that starts with `core`, `std` or `alloc`
+leads to the usual one only while nothing in the repo may have that name instead, as
+after `mod core` or `extern crate dep as core`.
 
 For the rule that a call takes:
 
@@ -421,9 +446,11 @@ For the rule that a call takes:
   `let $n = $e;`.
 - The macros of `std` define nothing, except `thread_local!`, which defines the names
   behind `static`. Those of `log` and `tracing` define nothing either. A macro is one
-  of these two crates where its path, its `use` line or `Cargo.toml` leads there. One
-  that only `#[macro_use]` can bring is told by its name, unless another crate may
-  bring it.
+  of these two crates where its path or `Cargo.toml` leads there. For a bare name the
+  nearest `use` line around the call that surely brings it tells. Without such a line
+  the name alone tells, and only while nothing in the repo may bring another macro of
+  that name: a line for it from elsewhere, a glob or `#[macro_use]` that may lead to
+  another crate, one of these in a macro, or a file that is not read.
 
 Macros that hand names to one another are followed through the repo until nothing
 changes. There is one budget for that, 2^20 names for the whole repo. When it is
