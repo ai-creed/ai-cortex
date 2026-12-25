@@ -254,14 +254,14 @@ export const plain = (word: string): string =>
 	word.startsWith("r#") ? word.slice(2) : word;
 
 /**
- * The source with one spelling of each name, so that every comparison sees `r#Box` as `Box`. No character moves. The
- * `r#` stays in front of a word that would have another meaning without it.
+ * The source of `tokens` with one spelling of each name, so that every comparison sees `r#Box` as `Box`. No character
+ * moves. The `r#` stays in front of a word that would have another meaning without it.
  */
-export function withPlainNames(source: string): string {
+export function withPlainNames(source: string, tokens: Token[]): string {
 	if (!/r#[_\p{XID_Start}]/u.test(source)) return source;
 	const parts: string[] = [];
 	let done = 0;
-	for (const token of lexRust(source)) {
+	for (const token of tokens) {
 		const { start, text } = token;
 		const name = plain(text);
 		if (name === text || !isIdentifier(token) || isSpecial(name)) continue;

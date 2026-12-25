@@ -60,9 +60,15 @@ function lexFiles(contents: ReadonlyMap<string, string>): LexedFile[] {
 	const size = { tokens: 0, most: rustLimit.tokens };
 	for (const [file, written] of sources) {
 		try {
-			const source = withPlainNames(written);
-			const strings: Token[] = [];
-			const tokens = lexRust(source, strings, size);
+			let strings: Token[] = [];
+			let tokens = lexRust(written, strings, size);
+			// Names are read only below the limit, since that takes the tokens a second time.
+			const source =
+				size.tokens > size.most ? written : withPlainNames(written, tokens);
+			if (source !== written) {
+				strings = [];
+				tokens = lexRust(source, strings);
+			}
 			lexed.push({ file, source, tokens, strings });
 		} catch {
 			continue;
