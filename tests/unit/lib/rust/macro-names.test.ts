@@ -516,6 +516,124 @@ pub fn run() { info!(def, helper); helper(); }`,
 		expect(await goOfType(items, body)).toEqual([OWN_V]);
 	});
 
+	const SAY = "macro_rules! say { ($($t:tt)*) => { log::info!($($t)*); } }";
+	const VALUES =
+		"struct Z; impl Z { fn go(self) {} } struct Y; impl Y { fn go(self) {} } macro_rules! bind { ($n:ident) => { let $n = Y; } }";
+	/** The outcome of `x.go()` in `run`, where the macro of `dep` runs `bind!(x)` and so makes `x` another value. */
+	const goOfValue = (
+		items: string,
+		body = "say!(bind, x);",
+		more: Record<string, string> = BOTH,
+	): Promise<string[]> => {
+		const source = `${items} ${VALUES} fn run() { let x = Z; ${body} x.go(); }`;
+		return callsOf({ ...more, "src/lib.rs": source }, "src/lib.rs::run", "go");
+	};
+
+	it.each(
+		table(`
+		a glob of another crate | ${GLOB} use a::log; ${SAY} | say!(bind, x);
+		a macro of another crate | pub mod a { dep::mk_mod!(log); } use a::log; ${SAY} | say!(bind, x);
+		another name | ${GLOB} use a::log as l; macro_rules! say { ${RULES} { l::info!($($t)*); } } | say!(bind, x);
+		a path from the crate | ${GLOB} macro_rules! say { ${RULES} { $crate::a::log::info!($($t)*); } } | say!(bind, x);
+		a line for the bare name | ${GLOB} use a::log::info; macro_rules! say { ${RULES} { info!($($t)*); } } | say!(bind, x);
+		a line where the macro is called | ${GLOB} ${SAY} | use a::log; say!(bind, x);
+		a line in the rules | ${GLOB} macro_rules! say { ${RULES} { use crate::a::log; log::info!($($t)*); } } | say!(bind, x);
+		rules that a macro writes | ${GLOB} use a::log; macro_rules! mk { () => { ${SAY.replaceAll("$($t:tt)*", "$m:ident, $x:ident").replaceAll("$($t)*", "$m, $x")} } } mk!(); | say!(bind, x);
+		a metavariable of that name | use dep::log as other; macro_rules! say { ($log:ident, $m:ident, $x:ident) => { $log::info!($m, $x); } } | say!(other, bind, x);
+		a crate line in the body | ${SAY} | extern crate dep as log; say!(bind, x);
+		the arguments of a macro | ${GLOB} use a::log; macro_rules! w { ${RULES} { $($t)* } } | w! { log::info!(bind, x); }
+		the arguments of a macro of another crate | ${GLOB} use a::log; | dep::code! { log::info!(bind, x); }`),
+	)(
+		"may bind a variable where log in a macro may come from elsewhere: %s",
+		async (_n, items, body) => {
+			expect(await goOfValue(items, body)).toEqual(["::go"]);
+		},
+	);
+
+	it.each(
+		table(`
+		a line for it | pub mod a { dep::mk_mod!(log); } use a::log; ${SAY}
+		its name in the rules | dep::mk_mod!(log); ${SAY}`),
+	)(
+		"may bind a variable where no manifest has log and a macro is given that name: %s",
+		async (_n, items) => {
+			const files = manifest('dep = "1"');
+			expect(await goOfValue(items, "say!(bind, x);", files)).toEqual(["::go"]);
+		},
+	);
+
+	it("may define a type where log in the rules of a macro may come from elsewhere", async () => {
+		const items = `${GLOB} use a::log; ${SAY} macro_rules! def { ($n:ident) => { struct $n; impl $n { fn go(self) {} } } }`;
+		expect(await goOfValue(items, "say!(def, W); let x = W;")).toEqual([
+			"::go",
+		]);
+	});
+
+	it.each(
+		table(`
+		its name | ${SAY}
+		its root | macro_rules! say { ${RULES} { ::log::info!($($t)*); } }
+		its root beside a line of that name | ${GLOB} use a::log; macro_rules! say { ${RULES} { ::log::info!($($t)*); } }
+		a re-export of the crate | pub mod a { pub use log; } use a::log; ${SAY}
+		a path from the crate | pub mod a { pub use log; } macro_rules! say { ${RULES} { $crate::a::log::info!($($t)*); } }
+		the bare name | use log::info; macro_rules! say { ${RULES} { info!($($t)*); } }
+		its name beside a function of that name | mod f { pub fn log() {} } use f::log; ${SAY}`),
+	)("binds none where log in a macro is certain by %s", async (_n, items) => {
+		expect(await goOfValue(items)).toEqual(["src/lib.rs::Z.go"]);
+	});
+
+	it.each([
+		["does not name log", "fn f() { other(); }", "Z.go"],
+		["has a line that brings another log", "use dep::log;", "::go"],
+		["has a glob of another crate", "use dep::*;", "::go"],
+		["gives the name to a macro", "dep::mk_mod!(log);", "::go"],
+		["has a module log", "mod log { pub use dep::log::*; }", "::go"],
+		["has a module log in a file", "mod log;", "::go"],
+		["gives the name to a crate", "extern crate dep as log;", "::go"],
+		["has the line in a body", "fn f() { use dep::log; other(); }", "::go"],
+	])(
+		"knows log in the rules of a macro beside a file of no crate that %s",
+		async (_n, source, want) => {
+			const files = { ...BOTH, "ui/orphan.rs": source };
+			expect(await goOfValue(SAY, "say!(bind, x);", files)).toEqual([
+				want === "::go" ? want : `src/lib.rs::${want}`,
+			]);
+		},
+	);
+
+	it("does not know log in the rules of a macro that a file of no crate has", async () => {
+		const files = {
+			...BOTH,
+			"src/lib.rs": `${SAY} pub fn f() { say!(1); }`,
+			"ui/orphan.rs": `${SAY} ${VALUES} fn run() { let x = Z; say!(bind, x); x.go(); }`,
+		};
+		expect(await callsOf(files, "ui/orphan.rs::run", "go")).toEqual(["::go"]);
+	});
+
+	it.each([
+		["may be another one by a glob", "pub use dep::*;", "", "::go"],
+		["is the crate by a re-export", "pub use log;", 'log = "0.4"', "Z.go"],
+	])(
+		"resolves a line for log from a crate of the repo: the macro %s",
+		async (_n, library, dependency, want) => {
+			const crate = (name: string, dependencies: string): string =>
+				`[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\ndep = "1"\n${dependencies}\n`;
+			const files = {
+				"Cargo.toml": '[workspace]\nmembers = ["app", "lib2"]\n',
+				"app/Cargo.toml": crate(
+					"app",
+					'log = "0.4"\nlib2 = { path = "../lib2" }',
+				),
+				"app/src/lib.rs": `use lib2::log; ${SAY} ${VALUES} fn run() { let x = Z; say!(bind, x); x.go(); }`,
+				"lib2/Cargo.toml": crate("lib2", dependency),
+				"lib2/src/lib.rs": library,
+			};
+			expect(await callsOf(files, "app/src/lib.rs::run", "go")).toEqual([
+				want === "::go" ? want : `app/src/lib.rs::${want}`,
+			]);
+		},
+	);
+
 	it("reads the rules of a crate of the repo that is named log", async () => {
 		const info = "macro_rules! info { ($m:ident, $x:ident) => { $m!($x); } }";
 		const files = {

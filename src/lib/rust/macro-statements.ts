@@ -312,7 +312,7 @@ export function mayLeave(
 	return !OWN_ROOTS.has(root) && (!inside.has(root) || outside.has(root));
 }
 
-/** The path of the macro whose name stands at `at`, and where it starts. */
+/** The path of the macro whose name stands at `at`, with `$` in front of a metavariable, and where it starts. */
 export function pathTo(
 	tokens: Tokens,
 	at: number,
@@ -321,9 +321,13 @@ export function pathTo(
 	let start = at;
 	while (tokens.text(start - 1) === "::") {
 		start--;
-		if (!tokens.isWord(start - 1)) break;
+		if (!tokens.isWord(start - 1)) {
+			path.unshift("");
+			break;
+		}
 		start--;
-		path.unshift(tokens.text(start));
+		const isGiven = tokens.isVariable(start - 1);
+		path.unshift(`${isGiven ? "$" : ""}${tokens.text(start)}`);
 		if (tokens.text(start - 1) === "$") start--;
 	}
 	return { path, start };
@@ -355,6 +359,7 @@ export function meaningsOf(known: Known, path: readonly string[]): Meanings {
 	const isElsewhere =
 		!isAlone &&
 		!OWN_ROOTS.has(root) &&
+		!root.startsWith("$") &&
 		!known.roots.inside.has(root) &&
 		!known.aliases.has(root);
 	const behind = isElsewhere

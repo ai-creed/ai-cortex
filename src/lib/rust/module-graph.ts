@@ -269,6 +269,8 @@ export const UNKNOWN: Target = { kind: "unknown" };
 export const ABSENT: Target = { kind: "unknown", absent: true };
 /** Unknown because there are too many to list: unlike nothing found, this has to stay with every name that leads here. */
 export const TOO_MANY: Target = { kind: "unknown" };
+/** Unknown only because no crate reaches the file: nothing in it gives the name. */
+export const CRATELESS: Target = { kind: "unknown" };
 
 export const scopeKey = (file: string, modPath: readonly string[]): string =>
 	`${file}\0${modPath.join(".")}`;

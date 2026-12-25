@@ -492,7 +492,7 @@ function mayRunMacro(tokens: Tokens, i: number, given: Set<string>): boolean {
 
 /** Whether a macro may run at `i` whose rules are not read. */
 function mayRunUnread(
-	known: Known,
+	knownHere: () => Known,
 	tokens: Tokens,
 	i: number,
 	given: Set<string>,
@@ -506,7 +506,7 @@ function mayRunUnread(
 		return [i - 2, i - 3].some((at) => tokens.repetitionTo(at) !== undefined);
 	return (
 		tokens.name(i - 1) !== undefined &&
-		meaningsOf(known, pathTo(tokens, i - 1).path).isUnread
+		meaningsOf(knownHere(), pathTo(tokens, i - 1).path).isUnread
 	);
 }
 
@@ -540,6 +540,9 @@ function renamingOf(all: Map<string, Renaming>, macro: string): Renaming {
 	return found;
 }
 
+/** What is known of the macros at a token of the text that holds a definition. */
+type KnownIn = (definition: Definition, i: number) => Known;
+
 /**
  * The macros with a `mod`, an `include!`, an `impl`, a `dyn` or an alias in their text, and those that may run one whose
  * rules are not read. Each with those that name or write one of them.
@@ -547,6 +550,7 @@ function renamingOf(all: Map<string, Renaming>, macro: string): Renaming {
 function textsRead(
 	known: Known,
 	definitions: ReadonlyMap<string, readonly Definition[]>,
+	knownIn: KnownIn,
 ): Pick<
 	Macros,
 	"bringing" | "implementing" | "making" | "opaque" | "renaming"
@@ -587,7 +591,9 @@ function textsRead(
 				if (isImpl(tokens, i)) implementing.add(by);
 				if (tokens.text(i) === "dyn") making.add(by);
 				if (tokens.moduleAt(i)?.isFile) bringing.add(by);
-				if (mayRunUnread(known, tokens, i, attributes.get(by)!)) opaque.add(by);
+				const knownHere = (): Known => knownIn(list[0], i);
+				if (mayRunUnread(knownHere, tokens, i, attributes.get(by)!))
+					opaque.add(by);
 				if (alias !== undefined) renamingOf(renaming, by).aliases.add(alias);
 				const word = tokens.name(i);
 				if (word !== undefined)
@@ -719,11 +725,16 @@ export function macrosOf(graph: ModuleGraph): Macros {
 	const written = isSame ? before : writtenIn(graph);
 	const { definitions } = written;
 	const logging = frozen ? loggingIn(graph, written) : NOT_LOGGING;
-	const known = { ...written, isLogging: logging.inMacros() };
+	const known = { ...written, isLogging: logging.inRules(undefined, 0) };
+	const knownIn: KnownIn = ({ file, tokens }, i) => {
+		const at = tokens.list[i].start;
+		const isLogging = logging.inRules(graph.files.get(file), at);
+		return { ...written, isLogging };
+	};
 	const texts = new Map(
 		[...definitions].map(([name, list]) => [
 			name,
-			list.flatMap((definition) => statementsOf(definition, known)),
+			list.flatMap((d) => statementsOf(d, knownIn(d, d.open))),
 		]),
 	);
 	const handedOn = new HandedOn();
@@ -734,7 +745,7 @@ export function macrosOf(graph: ModuleGraph): Macros {
 		frozen,
 		logging,
 		outcomes,
-		...textsRead(known, definitions),
+		...textsRead(known, definitions, knownIn),
 	};
 	macros.set(graph, found);
 	return found;
@@ -770,7 +781,7 @@ export function knownAt(all: Macros, file: FileDecls, at: number): Known {
 			) === true;
 	const mayBeTaken = (name: string): boolean =>
 		names.has(name) || (hasGlob && all.own.has(name) && !isSeen(name));
-	return { ...all, mayBeTaken, isLogging: all.logging.inMacros(file, at) };
+	return { ...all, mayBeTaken, isLogging: all.logging.inArguments(file, at) };
 }
 
 /** What the macro may be that a file calls by `path` at an offset; without a path it may be any. */
@@ -1106,9 +1117,9 @@ export function macrosRun(
 	if ([...given.names, ...given.inPaths].some(known.isMade)) return null;
 	if (macros.some((name) => all.opaque.has(name))) return null;
 	const attributes = new Set<string>();
-	return tokens.list.some((_, i) => mayRunUnread(known, tokens, i, attributes))
-		? null
-		: macros;
+	const isUnreadAt = (_: Token, i: number): boolean =>
+		mayRunUnread(() => known, tokens, i, attributes);
+	return tokens.list.some(isUnreadAt) ? null : macros;
 }
 
 /** The names that a macro may have been defined by which is called `name`. */

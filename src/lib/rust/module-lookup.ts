@@ -7,6 +7,7 @@ import {
 	ABSENT,
 	conditionsIn,
 	type CrateContext,
+	CRATELESS,
 	type Doubt,
 	type Import,
 	KEYWORD_SEGMENTS,
@@ -998,7 +999,7 @@ function beyondModule(
 		return length === 1 && ns === "type"
 			? [{ kind: "outside", path: [name] }]
 			: [UNKNOWN];
-	return [module.crate.crate ? ABSENT : UNKNOWN];
+	return [module.crate.crate ? ABSENT : CRATELESS];
 }
 
 /** In edition 2015 a `use` path starts at the crate root, also in a function body. */
@@ -1202,6 +1203,7 @@ export function describe(target: Target): string {
 			return `${under}b${target.item.startIndex}`;
 		default:
 			if (target === TOO_MANY) return "many";
+			if (target === CRATELESS) return "crateless";
 			if (isLikelyAbsent(target))
 				return `${under}${isAbsent(target) ? "a" : "l"}`;
 			return `${under}${isNamedByMacro(target) ? "n" : "u"}`;
@@ -1236,8 +1238,11 @@ function step(
 		const { kind, path, isGuess } = target;
 		return [{ kind, path: [...path, name], ...(isGuess && { isGuess }) }];
 	}
-	if (target.kind === "unknown")
-		return [isNamedByMacro(target) || isAbsent(target) ? target : UNKNOWN];
+	if (target.kind === "unknown") {
+		const isKept =
+			isNamedByMacro(target) || isAbsent(target) || target === CRATELESS;
+		return [isKept ? target : UNKNOWN];
+	}
 	if (target.kind === "body") {
 		const { source } = graph.files.get(viewer.file)!;
 		const variants = variantsInBody(source, target.item, name);

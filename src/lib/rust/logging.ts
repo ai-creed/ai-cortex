@@ -10,6 +10,7 @@ import { lexRust } from "./lexer.js";
 import { type Known, mayLeave, rootOf } from "./macro-statements.js";
 import {
 	addTo,
+	CRATELESS,
 	type ModuleGraph,
 	modulesAt,
 	type Target,
@@ -17,12 +18,12 @@ import {
 	UNKNOWN,
 } from "./module-graph.js";
 import { localBlocks } from "./module-imports.js";
-import { isAbsent, resolveSegments } from "./module-lookup.js";
+import { isAbsent } from "./module-lookup.js";
 import { meaningsOf, writtenModules } from "./modules.js";
 import { nodesOf } from "./nodes.js";
 import { STD_CRATES } from "./prelude.js";
 import { words } from "./std-table.js";
-import { scopeAtOffset } from "./token-paths.js";
+import { scopeAtOffset, scopesOf } from "./token-paths.js";
 import { linePaths, NO_NAME } from "./use-lines.js";
 
 const CRATES = words("log tracing");
@@ -85,46 +86,16 @@ function broughtInMacros({ source, tree }: FileDecls): Brought[] {
 	return found;
 }
 
-/**
- * The names that start a path to one of the two crates wherever they stand: `Cargo.toml` or the lines of the repo say so,
- * and nothing in the repo has the name that is something else. `isOnly`: whether no line may bring a name unseen, where
- * the names that are given stand for the crates. Then a name counts as well that no `Cargo.toml` has.
- */
-function namesIn(
-	graph: ModuleGraph,
-	{ roots }: Omit<Known, "isLogging">,
-	brought: readonly Brought[],
-	isOnly: (names: ReadonlySet<string>) => boolean,
-): ReadonlySet<string> {
-	const modules = writtenModules(graph);
-	const declared = new Set<string>();
-	const others = new Set([...roots.inside, ...modules]);
-	for (const { crate } of new Set(graph.modules.map((m) => m.crate)))
-		for (const [name, { package: from }] of crate?.outside ?? [])
-			(CRATES.has(from) ? declared : others).add(name);
-	const given = new Map<string, (string | null)[]>();
-	for (const { name, path } of brought) {
-		const from = path.at(-1)!;
-		const isKnown =
-			path.length === 1 || path[0] === "" || !mayLeave(roots, path);
-		if (name !== "*" && !(isKnown && from === name))
-			addTo(given, name, isKnown ? from : null);
-	}
-	const found = new Set<string>();
-	const candidates = new Set([...declared, ...CRATES, ...given.keys()]);
-	const isFound = (name: string): boolean =>
-		!others.has(name) &&
-		(given.has(name) || declared.has(name) || CRATES.has(name)) &&
-		(given.get(name) ?? []).every((from) => from !== null && found.has(from));
-	for (let size = -1; size < found.size; ) {
-		size = found.size;
-		for (const name of candidates) if (isFound(name)) found.add(name);
-	}
-	// A macro makes one up.
-	const isMade = modules.has("$") || modules.has("#");
-	return !isMade && isOnly(found)
-		? found
-		: new Set([...found].filter((name) => declared.has(name)));
+/** The names that a `Cargo.toml` of the repo gives to one of the two crates. */
+function declaredIn(graph: ModuleGraph): ReadonlySet<string> {
+	const crates = new Set(graph.modules.map(({ crate }) => crate.crate));
+	return new Set(
+		[...crates].flatMap((crate) =>
+			[...(crate?.outside ?? [])]
+				.filter(([, { package: from }]) => CRATES.has(from))
+				.map(([name]) => name),
+		),
+	);
 }
 
 const leadThere = (targets: readonly Target[]): boolean =>
@@ -153,14 +124,17 @@ function targetsOf(
 export type Logging = {
 	/** For a macro that the source calls by `path` at an offset of a file. */
 	isCalled: (file: FileDecls, at: number, path: readonly string[]) => boolean;
-	/** For what a macro holds: the arguments of one at an offset of a file, or those in any code of the repo. */
-	inMacros: (file?: FileDecls, at?: number) => Known["isLogging"];
+	/** For what stands in the arguments of a macro that is called at an offset of a file. */
+	inArguments: (file: FileDecls, at: number) => Known["isLogging"];
+	/** For what stands in the rules of a macro at an offset of a file. No file: a call has written the macro. */
+	inRules: (file: FileDecls | undefined, at: number) => Known["isLogging"];
 };
 
 /** As long as the imports are not resolved. */
 export const NOT_LOGGING: Logging = {
 	isCalled: () => false,
-	inMacros: () => () => false,
+	inArguments: () => () => false,
+	inRules: () => () => false,
 };
 
 /** `graph`: with its imports resolved. */
@@ -194,18 +168,52 @@ export function loggingIn(
 	const brought = [...lines, ...linesInMacros];
 	const isUnseen = ({ name, path }: Brought): boolean =>
 		name === "*" && !isOfStd(path) && mayLeadOut(path);
-	const names = namesIn(
-		graph,
-		known,
-		brought,
-		(found) =>
-			!graph.hasUnread &&
-			!brought.some((b) => isUnseen(b) && !found.has(rootOf(b.path))),
+
+	const declared = declaredIn(graph);
+	const modules = writtenModules(graph);
+	const isMade = modules.has("$") || modules.has("#");
+	/** Whether the text of a macro may give the name to something else, which no scope shows. */
+	const isGivenInMacros = (name: string): boolean =>
+		modules.has(name) ||
+		linesInMacros.some((b) => b.name === name && !isCrate(b.path)) ||
+		(!declared.has(name) &&
+			(isMade ||
+				graph.hasUnread ||
+				linesInMacros.some((b) => isUnseen(b) && !isCrate(b.path))));
+	const scopes = files.flatMap(scopesOf);
+	const roots = [...new Set(graph.modules.map(({ crate }) => crate.root))].map(
+		({ file, modPath }) => ({ file, modPath, locals: [] }),
 	);
+	const answers = new Map<string, boolean>();
+	/** Whether the path of a macro leads there from each scope of the repo in which it means anything. */
+	const leadsInEach = (path: readonly string[]): boolean => {
+		const [head] = path;
+		const key = path.join("::");
+		const answer = answers.get(key);
+		if (answer !== undefined) return answer;
+		// A line may lead to itself.
+		answers.set(key, false);
+		if (head === "self" || head === "super") return false;
+		const isRooted = head === "crate" || head === "";
+		if (!isRooted && isGivenInMacros(head)) return false;
+		let found = false;
+		for (const scope of head === "crate" ? roots : scopes) {
+			const targets = meaningsOf(graph, scope, path, "macro");
+			const left = targets.filter((t) => !isAbsent(t) && t !== CRATELESS);
+			if (left.length === 0) continue;
+			if (!leadThere(left)) return false;
+			found = true;
+		}
+		answers.set(key, found);
+		return found;
+	};
+	// Both crates have a macro of this name.
+	const isCrate = (path: readonly string[]): boolean =>
+		leadsInEach([...path, "info"]);
 
 	const resolved = new Map<UseDecl, boolean>();
-	const isFrom = ({ path, line }: Brought): boolean => {
-		if (!line) return names.has(rootOf(path));
+	const isFrom = ({ name, path, line }: Brought): boolean => {
+		if (!line) return name === "*" ? isCrate(path) : leadsInEach(path);
 		let found = resolved.get(line.use);
 		if (found === undefined) {
 			found = leadThere(targetsOf(graph, line));
@@ -231,7 +239,10 @@ export function loggingIn(
 	const hasUnseen =
 		graph.hasUnread ||
 		brought.some((b) => isUnseen(b) && !isFrom(b)) ||
-		(names.size === 0 && !brought.some((b) => b.name === "*" && isFrom(b)));
+		!(
+			[...CRATES, ...declared].some((name) => isCrate([name])) ||
+			brought.some((b) => b.name === "*" && isFrom(b))
+		);
 
 	/** Whether the nearest line that brings the name leads to one of them; undefined where none is sure to be there. */
 	const isBrought = (
@@ -263,29 +274,23 @@ export function loggingIn(
 		);
 	};
 
-	const crates = new Set(graph.modules.map((module) => module.crate));
-	const everywhere = new Map<string, boolean>();
-	/** Whether a path behind `crate` leads there in each crate that has it. */
-	const isInEach = (path: readonly string[]): boolean => {
-		const key = path.join("::");
-		let found = everywhere.get(key);
-		if (found === undefined) {
-			const targets = [...crates].flatMap(({ root }) =>
-				resolveSegments(graph, root, [], path, "macro", undefined, false),
-			);
-			found = leadThere(targets.filter((t) => !isAbsent(t)));
-			everywhere.set(key, found);
-		}
-		return found;
-	};
 	const isAt = (file: FileDecls, at: number, path: readonly string[]) =>
 		leadThere(meaningsOf(graph, scopeAtOffset(file, at), path, "macro"));
+	const isHeld = (
+		file: FileDecls | undefined,
+		at: number,
+		path: readonly string[],
+	): boolean => leadsInEach(path) && (!file || isAt(file, at, path));
+	const isBareInMacro = (name: string, file?: FileDecls, at?: number) =>
+		!othersInMacros.has(name) && isBare(name, file, at);
 	return {
 		isCalled: (file, at, path) =>
 			path.length === 1 ? isBare(path[0], file, at) : isAt(file, at, path),
-		inMacros: (file, at) => (path) =>
-			path.length > 1
-				? names.has(rootOf(path)) || (path[0] === "crate" && isInEach(path))
-				: !othersInMacros.has(path[0]) && isBare(path[0], file, at),
+		inArguments: (file, at) => (path) =>
+			path.length === 1
+				? isBareInMacro(path[0], file, at)
+				: isHeld(file, at, path),
+		inRules: (file, at) => (path) =>
+			path.length === 1 ? isBareInMacro(path[0]) : isHeld(file, at, path),
 	};
 }

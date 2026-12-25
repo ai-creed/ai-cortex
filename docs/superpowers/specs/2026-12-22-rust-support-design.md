@@ -475,9 +475,14 @@ For the rule that a call takes:
   All this needs the imports. Until these are resolved no macro counts as one of the two
   crates, and then what macros define in blocks is read again.
 - What a macro holds, in its rules or its arguments, may be written anywhere. There the
-  path leads to one of the two crates where its first name means that in all of the repo,
-  as `Cargo.toml`, the lines for it and the names of the modules show, or where it starts
-  with `crate` and leads there in each crate that has it.
+  path leads to one of the two crates only if it does so from every module and body of the
+  repo from which it leads anywhere, those of the definition and of the call among them.
+  One that starts with `crate` is looked up in each crate instead. No line and no module
+  in the text of a macro may give its first name to something else, and where no
+  `Cargo.toml` has that name, none may do so unseen. A path that starts with `self`,
+  `super` or a metavariable is not known to lead there. A file that no crate reaches has a
+  say only if something in it may give that name; in the rules and arguments that stand in
+  such a file no path is known to lead there.
 - For a bare name the nearest `use` line around the call that surely brings it tells
   whether the macro is one of `log` or `tracing`. Without such a line the name alone
   tells, and only while nothing in the repo may bring another macro of that name: a line

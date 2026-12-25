@@ -640,6 +640,17 @@ export const scopeAtOffset = (file: FileDecls, offset: number): Scope => ({
 	at: offset,
 });
 
+/** What the paths of a file are seen from: the file, its inline modules and the blocks that declare or import something. */
+export const scopesOf = (file: FileDecls): Scope[] =>
+	regionsOf(file)
+		.filter(({ scope, parent }) => {
+			const { modPath, locals } = parent?.scope ?? {};
+			return scope.modPath !== modPath || scope.locals !== locals;
+		})
+		.map(({ scope, start }) =>
+			scope.locals.length > 0 ? { ...scope, at: start } : scope,
+		);
+
 /** What a path written at `offset` names, seen from the modules and blocks around it. */
 export function resolveAt(
 	graph: ModuleGraph,
