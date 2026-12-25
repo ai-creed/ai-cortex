@@ -713,6 +713,20 @@ it.each<[string, Record<string, string>, string, (number | string)[], string?]>(
 			"src/gen.rs",
 		],
 		[
+			"a function that a macro brings whose call another crate is given as a value",
+			STYLE2(`${GLOB}\ndep::run! { a = f!() }`),
+			"local.style2",
+			UNPROVED,
+		],
+		[
+			"a function that a macro brings whose call by a path is given as a value",
+			STYLE2(
+				`mod g { ${GLOB} pub(crate) use f; }\ndep::run! { let a = g::f!(); }`,
+			),
+			"local.style2",
+			UNPROVED,
+		],
+		[
 			"a function beside a macro with a glob whose name is a field and a path",
 			STYLE2(`${GLOB}\nmod f {}\nfn u(w: W) { dep::run!(w.f, f::X); }`),
 			"local.style2",

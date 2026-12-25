@@ -35,6 +35,7 @@ import {
 	type Roots,
 	readStatements,
 	sizeOf,
+	startsOf,
 	type Statements,
 	stronger,
 	UNNAMED,
@@ -857,13 +858,14 @@ function addDefined(
 	const to = tokens.closers.get(0) ?? tokens.list.length;
 	const reader = new CallReader(all, known, into, handedOn, to);
 	for (const macro of own) reader.add({ macro, tokens, from: 1, to });
-	if (isUnread) {
-		addUnread(outcome, wordsAt(tokens, 1, to, known));
-		outcome.unseen ||= !path || mayInclude(known, path);
-	}
 	if (isUnread || isThreadLocal) {
 		const isOpen = isThreadLocal || tokens.text(0) === "{";
-		for (const call of reader.read(tokens, 1, to, isOpen)) reader.add(call);
+		const calls = reader.read(tokens, 1, to, isOpen);
+		if (isUnread) {
+			addUnread(outcome, wordsAt(tokens, 1, to, known, startsOf(calls)));
+			outcome.unseen ||= !path || mayInclude(known, path);
+		}
+		for (const call of calls) reader.add(call);
 	}
 	reader.addHandedOver();
 }

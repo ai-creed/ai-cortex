@@ -137,11 +137,13 @@ function mayLead(tokens: Tokens, i: number): boolean {
 export const mayBeHanded = (tokens: Tokens, i: number): boolean =>
 	tokens.text(i - 1) !== "." && ![".", "::"].includes(tokens.text(i + 1));
 
+/** `read`: where the arguments of the calls start that are read as calls, so that their names are not handed over. */
 export function wordsAt(
 	tokens: Tokens,
 	from: number,
 	to: number,
 	{ own, aliases, isMade }: Known,
+	read?: ReadonlySet<number>,
 ): Words {
 	const names = new Set<string>();
 	const inPaths = new Set<string>();
@@ -155,7 +157,7 @@ export function wordsAt(
 		const isInPath = tokens.text(i - 1) === "::" || tokens.text(i + 1) === "::";
 		(isInPath ? inPaths : names).add(name);
 		if (isAlone(tokens, i)) alone.add(name);
-		if (!mayBeHanded(tokens, i)) continue;
+		if (!mayBeHanded(tokens, i) || read?.has(i + 3)) continue;
 		if (own.has(name) || aliases.has(name))
 			for (const behind of namesBehind(aliases, name))
 				if (own.has(behind)) macros.add(behind);
@@ -395,6 +397,11 @@ type Part = {
 	isExpanded: boolean; // it is what a macro has written, and what the calls in it write is read on its own
 };
 
+/** Where the arguments of these calls start. */
+export const startsOf = (
+	calls: readonly { from: number }[],
+): ReadonlySet<number> => new Set(calls.map(({ from }) => from));
+
 /** Reads one part of a text of statements. */
 class StatementReader {
 	readonly found: Statements = { ...newOutcome(), calls: [] };
@@ -404,6 +411,7 @@ class StatementReader {
 	private words = NO_WORDS;
 	private wordsUntil = 0; // the end of the arguments that hold `words`
 	private mentionedUntil = 0; // the end of those that a macro of another crate was given
+	private readonly mentioned: [from: number, to: number][] = []; // where all of those stand
 	private held: Int32Array | undefined; // how many metavariables that may hold names stand before each token
 
 	constructor(
@@ -484,6 +492,11 @@ class StatementReader {
 				if (tokens.repetitionTo(i - 3) !== undefined)
 					i = this.givenMacro(i - 2);
 			}
+		}
+		if (this.mentioned.length > 0) {
+			const calls = startsOf(this.found.calls);
+			for (const [from, to] of this.mentioned)
+				addUnread(this.found, wordsAt(tokens, from, to, this.known, calls));
 		}
 		return this.found;
 	}
@@ -605,7 +618,7 @@ class StatementReader {
 		found.unseen ||= mayInclude(known, path);
 		// Those of a call in the arguments of another one are known.
 		if (end > this.mentionedUntil) {
-			addUnread(found, wordsAt(tokens, at + 3, end, known));
+			this.mentioned.push([at + 3, end]);
 			for (let i = at + 3; i < end; i++) found.unseen ||= tokens.isVariable(i);
 		}
 		this.mentionedUntil = Math.max(this.mentionedUntil, end);

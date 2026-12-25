@@ -1170,6 +1170,11 @@ macro_rules! own { () => { dep::m!(A); } }`;
 		["the value of the block", "A::new(); dep::m!(A)", "A.new"],
 		["another block", "{ dep::m!(A); } A::new();", "A.new"],
 		["a macro of std", 'println!("{:?}", A); A::new();', "A.new"],
+		[
+			"a call that defines another name",
+			"macro_rules! func { ($n:ident) => { fn $n() {} } } dep::m! { func!(made); let _x: Vec<A> = v; } A::new();",
+			"A.new",
+		],
 	])("does not hide a type with %s", async (_n, body, want) => {
 		expect(await probe(HANDS_ON, body, "new")).toEqual([at(want)]);
 	});
