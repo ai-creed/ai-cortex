@@ -86,8 +86,8 @@ function namesInRules(text: string, isApart: boolean): Set<string> {
 	if (!isApart) return names;
 	const tokens = Tokens.of(text);
 	let end = 0;
-	const given = tokens.list.filter(({ text }, i) => {
-		if (text === "!") end = Math.max(end, tokens.closers.get(i + 1) ?? 0);
+	const given = tokens.list.filter((_, i) => {
+		end = Math.max(end, tokens.givenBehind(i)?.to ?? 0);
 		return i < end;
 	});
 	for (const name of namesOf(given, true)) names.add(name);

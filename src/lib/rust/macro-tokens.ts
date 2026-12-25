@@ -18,6 +18,8 @@ const OPENERS = new Set(["(", "[", "{"]);
 /** A part that a macro took from its arguments as one, which another macro cannot take apart. */
 export type Opaque = { end: number; kind: string };
 
+type Given = { from: number; to: number; last: number };
+
 const NONE: ReadonlyMap<number, Opaque> = new Map();
 
 // `///`, `//!`, `/**` and `/*!`, but no line of slashes and no `/**/`.
@@ -163,10 +165,30 @@ export class Tokens {
 		);
 	}
 
+	/**
+	 * What a call is given whose `!` stands at `i`. In the rules of a macro a metavariable or a repetition may stand for the
+	 * brackets, as in `def!$t` and `def!$($t)*`. `last`: the last token of the call.
+	 */
+	givenBehind(i: number): Given | undefined {
+		if (this.text(i) !== "!") return undefined;
+		const close = this.closers.get(i + 1) ?? Infinity;
+		if (OPENERS.has(this.text(i + 1)))
+			return { from: i + 2, to: close, last: close };
+		if (this.text(i + 1) !== "$" || this.text(i + 2) === "crate")
+			return undefined;
+		// `!$x` may also be a negation. `$($part)::+` is a path.
+		const isNamed =
+			this.isVariable(i - 2) ||
+			(this.isWord(i - 1) && !KEYWORDS.has(this.text(i - 1))) ||
+			[i - 2, i - 3].some((at) => this.repetitionTo(at) !== undefined);
+		const last = this.closers.get(i + 2) ?? i + 2;
+		return isNamed ? { from: i + 1, to: last + 1, last } : undefined;
+	}
+
 	/** Whether what stands at `i` defines, renames or calls a macro. */
 	makesMacros(i: number): boolean {
 		const text = this.text(i);
-		if (text === "!") return OPENERS.has(this.text(i + 1));
+		if (text === "!") return this.givenBehind(i) !== undefined;
 		return text === "macro_rules" || text === "use";
 	}
 

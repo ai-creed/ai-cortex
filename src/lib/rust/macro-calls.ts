@@ -28,7 +28,6 @@ import {
 	namesBehind,
 	NO_WORDS,
 	newOutcome,
-	OPENERS,
 	type Outcome,
 	pathTo,
 	REPEATS,
@@ -463,7 +462,7 @@ function mayRunUnread(
 	given: Set<string>,
 ): boolean {
 	if (tokens.text(i) === "#") return mayRunMacro(tokens, i, given);
-	if (tokens.text(i) !== "!" || !OPENERS.has(tokens.text(i + 1))) return false;
+	if (tokens.givenBehind(i) === undefined) return false;
 	// `$m!(...)`
 	if (tokens.isVariable(i - 2)) return true;
 	// `$($part)::+!(...)`
@@ -488,7 +487,7 @@ function addRenaming(
 		for (const { by, tokens, from, to } of calls.get(macro) ?? []) {
 			const into = renamingOf(renaming, by);
 			into.runs.add(macro);
-			for (let i = from; i < to; i++) {
+			for (let i = from; i < Math.min(to, tokens.list.length); i++) {
 				const name = tokens.isVariable(i) ? "$" : tokens.name(i);
 				if (name !== undefined) into.aliases.add(name);
 			}
@@ -557,13 +556,12 @@ function textsRead(
 				if (word !== undefined)
 					names.set(by, (names.get(by) ?? new Set()).add(word));
 				if (name !== undefined) addTo(naming, name, by);
-				const isCall = tokens.text(i + 1) === "!";
-				const to = isCall ? tokens.closers.get(i + 2) : undefined;
+				const given = tokens.givenBehind(i + 1);
 				for (const macro of word === undefined ? [] : macrosNamed(word)) {
 					addTo(naming, macro, by);
-					if (to === undefined || i < (readTo.get(macro) ?? 0)) continue;
-					addTo(calls, macro, { by, tokens, from: i + 3, to });
-					readTo.set(macro, to);
+					if (!given || i < (readTo.get(macro) ?? 0)) continue;
+					addTo(calls, macro, { by, tokens, from: given.from, to: given.to });
+					readTo.set(macro, given.to);
 				}
 			}
 			if (name !== undefined)

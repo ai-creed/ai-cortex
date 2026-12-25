@@ -157,7 +157,8 @@ export function wordsAt(
 		const isInPath = tokens.text(i - 1) === "::" || tokens.text(i + 1) === "::";
 		(isInPath ? inPaths : names).add(name);
 		if (isAlone(tokens, i)) alone.add(name);
-		if (!mayBeHanded(tokens, i) || read?.has(i + 3)) continue;
+		if (!mayBeHanded(tokens, i)) continue;
+		if (read?.has(tokens.givenBehind(i + 1)?.from ?? -1)) continue;
 		if (own.has(name) || aliases.has(name))
 			for (const behind of namesBehind(aliases, name))
 				if (own.has(behind)) macros.add(behind);
@@ -482,12 +483,11 @@ class StatementReader {
 				if (isExtern) this.foreignUntil = Math.max(this.foreignUntil, end);
 				if (!isRead && !isExtern) i = end;
 			} else if (text === "$") {
-				if (tokens.text(i + 2) === "!" && OPENERS.has(tokens.text(i + 3)))
-					i = this.givenMacro(i);
+				if (tokens.givenBehind(i + 2)) i = this.givenMacro(i);
 				else if (this.holdsName(i)) this.fragment(i);
 			} else if (tokens.isWord(i)) {
 				i = this.word(i);
-			} else if (text === "!" && OPENERS.has(tokens.text(i + 1))) {
+			} else if (text === "!" && tokens.givenBehind(i)) {
 				// `$($part)::+!(...)`
 				if (tokens.repetitionTo(i - 3) !== undefined)
 					i = this.givenMacro(i - 2);
@@ -520,7 +520,7 @@ class StatementReader {
 			const open = tokens.isVariable(i + 2) ? i + 4 : i + 3;
 			return tokens.closers.get(open) ?? i;
 		}
-		return OPENERS.has(tokens.text(i + 2)) ? this.macro(i) : i;
+		return tokens.givenBehind(i + 1) ? this.macro(i) : i;
 	}
 
 	/** Reads the pattern of a `let`. */
@@ -592,34 +592,34 @@ class StatementReader {
 	private macro(at: number): number {
 		const { part, known, found } = this;
 		const { tokens } = part;
-		const end = tokens.closers.get(at + 2) ?? Infinity;
+		const { from, to: end, last } = tokens.givenBehind(at + 1)!;
 		if (end > part.to) return this.giveUp();
 		const { path, start } = pathTo(tokens, at);
-		if (BEFORE_EXPRESSION.has(tokens.text(start - 1))) return end;
+		if (BEFORE_EXPRESSION.has(tokens.text(start - 1))) return last;
 		const { own, isUnread, isThreadLocal } = meaningsOf(known, path);
 		if (isThreadLocal) {
 			this.openUntil = Math.max(this.openUntil, end);
-			return at + 2;
+			return from - 1;
 		}
-		if (own.length === 0 && !isUnread) return end;
-		const holdsNames = this.holdNames(at + 3, end);
+		if (own.length === 0 && !isUnread) return last;
+		const holdsNames = this.holdNames(from, end);
 		if (part.isExpanded) this.words = NO_WORDS;
-		else if (own.length > 0) this.enter(at + 3, end);
+		else if (own.length > 0) this.enter(from, end);
 		for (const macro of own)
 			found.calls.push({
 				macro,
 				words: this.words,
 				holdsNames,
 				isForeign: this.isForeign,
-				from: at + 3,
+				from,
 				to: end,
 			});
-		if (!isUnread) return part.isExpanded ? end : at + 2;
+		if (!isUnread) return part.isExpanded ? last : from - 1;
 		found.unseen ||= mayInclude(known, path);
 		// Those of a call in the arguments of another one are known.
 		if (end > this.mentionedUntil) {
-			this.mentioned.push([at + 3, end]);
-			for (let i = at + 3; i < end; i++) found.unseen ||= tokens.isVariable(i);
+			this.mentioned.push([from, end]);
+			for (let i = from; i < end; i++) found.unseen ||= tokens.isVariable(i);
 		}
 		this.mentionedUntil = Math.max(this.mentionedUntil, end);
 		// `cfg_if!` takes the braces off that it is given. In `(...)` a macro is given expressions, and what is in the braces
@@ -630,23 +630,23 @@ class StatementReader {
 			this.bind("any");
 			found.mentions = true;
 		}
-		return at + 2;
+		return from - 1;
 	}
 
 	/** Reads the call of a macro that the metavariable at `at` names, and gives the place from which to read on. */
 	private givenMacro(at: number): number {
 		const { part, found } = this;
-		const end = part.tokens.closers.get(at + 3) ?? Infinity;
+		const { from, to: end, last } = part.tokens.givenBehind(at + 2)!;
 		if (end > part.to) return this.giveUp();
-		if (BEFORE_EXPRESSION.has(part.tokens.text(at - 1))) return end;
-		this.enter(at + 4, end);
+		if (BEFORE_EXPRESSION.has(part.tokens.text(at - 1))) return last;
+		this.enter(from, end);
 		found.runsGiven = true;
 		addNames(found, this.words);
-		if (this.holdNames(at + 4, end)) {
+		if (this.holdNames(from, end)) {
 			this.bind("any");
 			this.defineGiven(at);
 		}
-		return at + 3;
+		return from - 1;
 	}
 
 	/** Reads on in the arguments of a macro of the repo, which may write them as they are. */

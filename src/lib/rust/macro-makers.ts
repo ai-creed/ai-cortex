@@ -406,7 +406,7 @@ function makersIn(
 }
 
 const isCalled = (tokens: Tokens, i: number): boolean =>
-	tokens.text(i + 1) === "!" && OPENERS.has(tokens.text(i + 2));
+	tokens.givenBehind(i + 1) !== undefined;
 
 /** Where words stand that matter, in order. */
 type Places = {
@@ -547,7 +547,7 @@ class CallReader {
 			if (tokens.text(i) === "macro_rules" && isWhole(tokens.list, i)) {
 				if (isWritten) this.addMade(tokens, i + 2);
 				i = tokens.closers.get(i + 3) ?? tokens.list.length;
-			} else if (isCalled(tokens, i)) {
+			} else if (isCalled(tokens, i) && OPENERS.has(tokens.text(i + 2))) {
 				this.readCall(tokens, i, places, budget);
 			}
 		}

@@ -253,3 +253,90 @@ mod q { macro_rules! ren { ($n:ident) => { pub(crate) use crate::r::drop_it as $
 		expect(rows).toEqual(["app/src/lib.rs::helper"]);
 	});
 });
+
+describe("a call in rules whose brackets are given", () => {
+	const DEF =
+		"macro_rules! def { ($n:ident) => { #[macro_export] macro_rules! $n { ($e:expr) => {} } } }";
+	const HELPER = "fn helper() -> bool { true }";
+
+	it("may define a macro in a function", async () => {
+		const source = `${DEF} fn helper()->bool{true} macro_rules! mk { ($b:tt) => { fn test(){ def!$b; } } } mk!((bail)); fn run(){crate::bail!(helper());}`;
+		expect(await helpers(source)).toEqual(UNPROVED);
+	});
+
+	it.each([
+		["one token", "($t:tt) => { #[macro_use] mod x { def!$t; } }", "(bail)"],
+		["square ones", "($t:tt) => { #[macro_use] mod x { def!$t; } }", "[bail]"],
+		["braces", "($t:tt) => { #[macro_use] mod x { def!$t } }", "{bail}"],
+		[
+			"each of some",
+			"($($t:tt)*) => { #[macro_use] mod x { $(def!$t;)* } }",
+			"(ensure) (bail)",
+		],
+		[
+			"a repetition",
+			"($($t:tt)*) => { #[macro_use] mod x { def!$($t)*; } }",
+			"(bail)",
+		],
+		[
+			"the macro too",
+			"($m:ident $t:tt) => { #[macro_use] mod x { $m!$t; } }",
+			"def (bail)",
+		],
+		[
+			"the path of the macro too",
+			"($($p:ident)::+ => $t:tt) => { #[macro_use] mod x { $($p)::+!$t; } }",
+			"def => (bail)",
+		],
+	])("may define a macro: %s", async (_n, rule, given) => {
+		const macros = `${DEF} macro_rules! mk { ${rule} } mk!(${given});`;
+		const source = `${macros} ${HELPER} fn run() { bail!(helper()); }`;
+		expect(await helpers(source)).toEqual(UNPROVED);
+	});
+
+	it("defines none of another name", async () => {
+		const macros = `${DEF} macro_rules! mk { ($t:tt) => { #[macro_use] mod x { def!$t; } } } mk!((other));`;
+		const source = `${macros} ${HELPER} fn run() { bail!(helper()); }`;
+		expect(await helpers(source)).toEqual(LINKED);
+	});
+
+	it("is none where the mark is a negation", async () => {
+		const source = `macro_rules! not { ($a:expr, $e:expr) => { if $a && !$e { return !$e; } } }
+${HELPER} fn run() -> bool { not!(true, false); bail!(helper()); helper() }`;
+		expect(await helpers(source)).toEqual([...LINKED, ...LINKED]);
+	});
+
+	const FIXED =
+		"macro_rules! func { ($n:ident) => { fn helper() -> bool { false } } }";
+	it.each([
+		["the macro that writes it", "($t:tt) => { func!$t; }", "mk (other)"],
+		["it and its macro", "($m:ident $t:tt) => { $m!$t; }", "mk func (other)"],
+	])(
+		"may define a function where another crate is given %s",
+		async (_n, rule, given) => {
+			const source = `${FIXED} macro_rules! mk { ${rule} } ${HELPER} fn run() { dep::run!(${given}); helper(); }`;
+			expect(await helpers(source)).toEqual(UNPROVED);
+		},
+	);
+
+	it.each([
+		[
+			"a type",
+			"macro_rules! imp { ($n:ident) => { impl $n { fn go(&self) {} } } }",
+			"(K)",
+			"K.go();",
+		],
+		[
+			"an object",
+			"macro_rules! imp { ($($t:tt)*) => { impl $($t)* { fn go(&self) {} } } }",
+			"(dyn D)",
+			"let x: &'static dyn D = &1u8; x.go();",
+		],
+	])("may give a method to %s", async (_n, imp, given, body) => {
+		const types = `trait D {} impl D for u8 {} trait U { fn go(&self); } impl U for dyn D { fn go(&self) {} }
+struct K; struct I; impl I { fn go(&self) {} } impl std::ops::Deref for K { type Target = I; fn deref(&self) -> &I { &I } }`;
+		const macros = `${imp} macro_rules! mk { ($t:tt) => { imp!$t; } } mk!(${given});`;
+		const files = { "src/lib.rs": `${types} ${macros} fn run() { ${body} }` };
+		expect(await callsOf(files, "src/lib.rs::run", "go")).toEqual(["::go"]);
+	});
+});

@@ -155,9 +155,10 @@ function readTrait(tokens: Tokens, at: number, { names, called }: Body): void {
 		} else if (word === "fn" && tokens.text(i + 1) !== "(") {
 			names.add(nameAt(tokens, i + 1) ?? "$");
 		} else if (tokens.isWord(i) && tokens.text(i + 1) === "!") {
-			behind = tokens.treeEnd(i + 2) ?? i + 3;
+			const given = tokens.givenBehind(i + 1);
+			behind = Math.min((given?.last ?? i + 2) + 1, tokens.list.length);
 			called.add(tokens.name(i) ?? word);
-			for (let to = i + 3; to < behind; to++) {
+			for (let to = given?.from ?? behind; to < behind; to++) {
 				const name = nameAt(tokens, to);
 				if (name) names.add(name);
 			}
@@ -188,10 +189,10 @@ function namedIn(text: string, traits: Map<string, Body>): Named {
 		if (name === "$" && isFunction) functions.add(GIVEN_FUNCTION);
 		if (word === ";") isImport = false;
 		const behind = tokens.isVariable(i) ? i + 2 : i + 1;
-		const callEnd = tokens.closers.get(behind + 1);
-		if (name && tokens.text(behind) === "!" && callEnd !== undefined) {
+		const given = name ? tokens.givenBehind(behind) : undefined;
+		if (name && given) {
 			called.add(name);
-			calledTo = Math.max(calledTo, callEnd);
+			calledTo = Math.max(calledTo, given.to);
 		}
 		if (tokens.text(i - 1) === "$") continue;
 		const next = nameAt(tokens, i + 1);
