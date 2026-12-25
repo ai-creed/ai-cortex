@@ -722,6 +722,7 @@ export function traitCandidates(
  */
 function mayBeStd(type: Ty, depth: number, name: string): boolean {
 	if (depth > 1) return false;
+	if (!STD_SELF_METHODS.has(name) && !STD_DYN_METHODS.has(name)) return false;
 	const isPlain = (t: Ty) => t.k === "std" && !isPointer(t);
 	const behind = (t: Ty): Ty =>
 		isPointer(t)
@@ -788,7 +789,9 @@ function isMadeHere({ env, scope, name }: Query, trait: string): boolean {
  */
 export function unnamedCandidates(query: Query, type: Ty): Candidate[] {
 	const { env, name } = query;
-	return implsAmong(env.index.unnamed, type)
+	const impls = implsAmong(env.index.unnamed, type);
+	if (impls.length === 0) return [];
+	return impls
 		.filter(
 			(impl) =>
 				!impl.written.has(name) &&
@@ -843,6 +846,8 @@ export function filledCandidates(
 /** What the impls of bodies and of types without a name may add to the type. */
 export function looseCandidates(query: Query, type: Ty): Candidate[] {
 	const { env, name } = query;
+	const impls = env.index.loose.get(name);
+	if (!impls) return [];
 	const hasOne = (trait: TraitRef | null): boolean =>
 		trait
 			? covering(
@@ -864,7 +869,7 @@ export function looseCandidates(query: Query, type: Ty): Candidate[] {
 	};
 	// Thousands of impls may have the name, and all of a kind say the same.
 	const kinds = new Set<boolean>();
-	for (const impl of env.index.loose.get(name) ?? []) {
+	for (const impl of impls) {
 		const inherent = impl.traits.size === 0;
 		if (!kinds.has(inherent) && mayBeLoose(impl, type) && !isTaken(impl))
 			kinds.add(inherent);
@@ -896,8 +901,9 @@ function unseen(query: Query, type: Ty, depth: number): Candidate[] {
 
 /** What a trait that a macro may add any method to may give the type. */
 export function openTraitCandidates(query: Query, type: Ty): Candidate[] {
-	const open = new Set(openTraits(query.env.index).map((t) => t.id));
-	if (open.size === 0) return [];
+	const traits = openTraits(query.env.index);
+	if (traits.length === 0) return [];
+	const open = new Set(traits.map((t) => t.id));
 	return traitsFor(query)
 		.filter(
 			({ ref: trait }) =>
@@ -935,17 +941,21 @@ function ownUnseen(query: Query, type: Ty, shape: string): Candidate[] {
 }
 
 export function candidatesAt(query: Query, place: Ty): Candidate[] {
-	const found = views(place).flatMap(([type, shape], depth) => [
-		...inherentCandidates(query, type, shape),
-		...traitsFor(query).flatMap((trait) =>
-			traitCandidates(query, trait, type, shape),
-		),
-		...unseen(query, type, depth),
-		...unnamedCandidates(query, type),
-		...filledCandidates(query, type, false),
-		...openTraitCandidates(query, type),
-		...ownUnseen(query, type, shape),
-	]);
+	const found: Candidate[] = [];
+	// Most of these lists are empty, and there is one of each for every view of every place of a call.
+	const add = (more: readonly Candidate[]): void => {
+		for (const one of more) found.push(one);
+	};
+	const traits = traitsFor(query);
+	views(place).forEach(([type, shape], depth) => {
+		add(inherentCandidates(query, type, shape));
+		for (const trait of traits) add(traitCandidates(query, trait, type, shape));
+		add(unseen(query, type, depth));
+		add(unnamedCandidates(query, type));
+		add(filledCandidates(query, type, false));
+		add(openTraitCandidates(query, type));
+		add(ownUnseen(query, type, shape));
+	});
 	if (dependencies(query).open) found.push(fromImport(place));
 	return found;
 }

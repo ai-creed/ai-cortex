@@ -296,11 +296,11 @@ function lookup(
 	const likelyWays: (readonly string[])[] = [];
 	const beside: Target[] = [];
 	const result: Lookup = {
+		...noDoubt(),
 		found: [],
 		gated: true,
 		ways,
 		beside,
-		...noDoubt(),
 	};
 	const addUnknown = (way: readonly string[]): void => {
 		result.unresolved = true;
@@ -317,7 +317,7 @@ function lookup(
 		veiled: false,
 	};
 	const queue = [start];
-	const seen = new Map([[`${module.id}:${viewer.id}`, [start]]]);
+	let seen: Map<string, Seen[]> | undefined; // few lookups come to a glob
 	// The queue grows while it is read.
 	for (const { at, from, gated, under, nearer, veiled: isVeiled } of queue) {
 		let veiled = isVeiled;
@@ -437,6 +437,7 @@ function lookup(
 						nearer: unless ?? [],
 						veiled,
 					};
+					seen ??= new Map([[`${module.id}:${viewer.id}`, [start]]]);
 					const key = `${source.module.id}:${at.id}`;
 					const earlier = seen.get(key) ?? [];
 					if (earlier.some((other) => covers(other, next))) continue;
