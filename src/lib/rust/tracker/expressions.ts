@@ -60,21 +60,26 @@ import {
 
 const COMPARISONS = words("== != < > <= >= && ||");
 
-/** The part that is evaluated first. Following these without recursion keeps long chains off the stack. */
-function firstPart(node: Node): Node | null {
-	switch (node.type) {
+const PATHS = new Set(["identifier", "scoped_identifier", "generic_function"]);
+
+/** The part of a node of the type that is evaluated first. Following these without recursion keeps long chains off the stack. */
+function firstPart(node: Node, type: string): Node | null {
+	switch (type) {
 		case "field_expression":
 			return node.childForFieldName("value");
 		case "call_expression": {
 			let callee = node.childForFieldName("function");
-			if (callee?.type === "generic_function")
-				callee = callee.childForFieldName("function");
+			let kind = callee?.type;
+			if (kind === "generic_function") {
+				callee = callee!.childForFieldName("function");
+				kind = callee?.type;
+			}
 			if (!callee) return null;
-			if (callee.type === "field_expression")
+			if (kind === "field_expression")
 				return callee.childForFieldName("field")?.type === "field_identifier"
 					? callee.childForFieldName("value")
 					: callee;
-			return ["identifier", "scoped_identifier"].includes(callee.type)
+			return kind === "identifier" || kind === "scoped_identifier"
 				? null
 				: callee;
 		}
@@ -101,26 +106,32 @@ export function expression(
 	context: Context,
 ): Ty {
 	if (!node) return UNKNOWN;
-	const chain = [node];
-	for (let part = firstPart(node); part; part = firstPart(part))
-		chain.push(part);
-	let type = limited(leaf(walk, chain.pop()!, frame, context));
+	const chain: Part[] = [];
+	for (let part: Node | null = node; part; ) {
+		const { type } = part;
+		chain.push({ node: part, type });
+		part = firstPart(part, type);
+	}
+	let value = limited(leaf(walk, chain.pop()!, frame, context));
 	while (chain.length > 0)
-		type = limited(combine(walk, chain.pop()!, type, frame, context));
-	return type;
+		value = limited(combine(walk, chain.pop()!, value, frame, context));
+	return value;
 }
+
+/** A node with its type, for which each question goes to the parser. */
+type Part = { node: Node; type: string };
 
 /** A node whose first part has the type `first`. */
 function combine(
 	walk: Walk,
-	node: Node,
+	{ node, type: kind }: Part,
 	first: Ty,
 	frame: Frame,
 	context: Context,
 ): Ty {
 	const value = settled(first);
 	const scope = () => scopeOf(walk, frame, context);
-	switch (node.type) {
+	switch (kind) {
 		case "field_expression": {
 			const field = node.childForFieldName("field");
 			if (!field) return UNKNOWN;
@@ -317,10 +328,15 @@ function pathValue(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 }
 
 /** A node that does not start with a part that is evaluated first. */
-function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
+function leaf(
+	walk: Walk,
+	{ node, type: kind }: Part,
+	frame: Frame,
+	context: Context,
+): Ty {
 	const each = (nodes: Node[]): Ty[] =>
 		nodes.map((child) => expression(walk, child, frame, context));
-	switch (node.type) {
+	switch (kind) {
 		case "scoped_identifier":
 			valuesInTypes(walk, node, frame, context);
 		// falls through
@@ -448,6 +464,10 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 		case "generic_function":
 			valuesInTypes(walk, node, frame, context);
 			passedByName(walk, node, frame, context);
+			return UNKNOWN;
+		case "attribute":
+			// The names in it are left to the sweep.
+			each(childrenOf(node).filter((c) => !PATHS.has(c.type)));
 			return UNKNOWN;
 		case "macro_invocation":
 		case "metavariable":

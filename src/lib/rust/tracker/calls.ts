@@ -387,11 +387,12 @@ function traitCall(
 	};
 }
 
-/** Whether a `::name` belongs to a `<Type>` in front of it whose brackets the grammar took for operators. */
-function isBehindType({ file: { source } }: Walk, callee: Node): boolean {
-	if (callee.type !== "scoped_identifier" || callee.childForFieldName("path"))
-		return false;
-	let at = callee.startIndex - 1;
+/** The last name of a path. */
+const lastOf = (path: Node): Node => path.childForFieldName("name") ?? path;
+
+/** Whether a path that starts with `::` belongs to a `<Type>` in front of it whose brackets the grammar took for operators. */
+function isBehindType({ file: { source } }: Walk, path: Node): boolean {
+	let at = path.startIndex - 1;
 	while (/\s/u.test(source[at] ?? "")) at--;
 	return source[at] === ">" && source[at - 1] !== "=";
 }
@@ -404,9 +405,9 @@ export function pathCall(
 	frame: Frame,
 	context: Context,
 ): Target {
-	const nameNode = callee.childForFieldName("name") ?? callee;
-	const name = nameOf(walk, nameNode);
-	const prefix = callee.childForFieldName("path");
+	const isName = callee.type === "identifier";
+	const name = nameOf(walk, isName ? callee : lastOf(callee));
+	const prefix = isName ? null : callee.childForFieldName("path");
 	const scope = scopeOf(walk, frame, context, callee);
 	const meantBy = (path: readonly string[], ns: "value" | "type") =>
 		resolve(walk, path, ns, frame, context, callee);
@@ -452,8 +453,9 @@ export function pathCall(
 				)
 			: unprovedTarget(name);
 	}
-	const segments = segmentsOf(walk, callee);
-	if (!segments || isBehindType(walk, callee)) return unprovedTarget(name);
+	const segments = isName ? [name] : segmentsOf(walk, callee);
+	if (!segments || (!isName && !prefix && isBehindType(walk, callee)))
+		return unprovedTarget(name);
 	const [head] = segments;
 	/** The target where something of the function may take the place of what the path means in the module. */
 	const doubted = (): Target => {
@@ -647,7 +649,8 @@ function methodCall(
 	const hints = (params[0] ?? []).map((_, i) =>
 		join(params.map((list) => list[i] ?? UNKNOWN)),
 	);
-	const args = argumentsOf(walk, node, context);
+	const list = node.childForFieldName("arguments");
+	const args = argumentsIn(walk, list, context);
 	const certain = !args.some((arg) => arg.gated);
 	if (found.outcome.kind === "linked") {
 		const { candidates } = found.outcome;
@@ -683,25 +686,24 @@ function methodCall(
 	);
 }
 
-const argumentsOf = (walk: Walk, node: Node, context: Context): Entry[] =>
-	entriesOf(
-		node.childForFieldName("arguments"),
-		walk.file.source,
-		context.conditions,
-	);
+const argumentsIn = (
+	walk: Walk,
+	list: Node | null,
+	context: Context,
+): Entry[] => entriesOf(list, walk.file.source, context.conditions);
 
 /** Whether a name is what a value is assigned to, or what a field is read from, which no function has. */
 function isNoValue(node: Node): boolean {
 	const { parent } = node;
-	if (
-		parent?.type === "assignment_expression" ||
-		parent?.type === "compound_assignment_expr"
-	)
-		return parent.childForFieldName("left")?.id === node.id;
-	return (
-		parent?.type === "field_expression" &&
-		parent.parent?.childForFieldName("function")?.id !== parent.id
-	);
+	switch (parent?.type) {
+		case "assignment_expression":
+		case "compound_assignment_expr":
+			return parent.childForFieldName("left")?.id === node.id;
+		case "field_expression":
+			return parent.parent?.childForFieldName("function")?.id !== parent.id;
+		default:
+			return false;
+	}
 }
 
 /** Takes the `value` row of a name or path that stands as a value, if it can mean a repo function. */
@@ -711,27 +713,23 @@ export function passedByName(
 	frame: Frame,
 	context: Context,
 ): void {
+	const { type } = node;
 	const path =
-		node.type === "generic_function"
-			? node.childForFieldName("function")
-			: node;
-	if (
-		!path ||
-		(path.type !== "identifier" && path.type !== "scoped_identifier") ||
-		node.parent?.type === "attribute"
-	)
-		return;
-	const nameNode = path.childForFieldName("name") ?? path;
+		type === "generic_function" ? node.childForFieldName("function") : node;
+	const kind = path === node ? type : path?.type;
+	if (!path || (kind !== "identifier" && kind !== "scoped_identifier")) return;
+	const isName = kind === "identifier";
+	const nameNode = isName ? path : lastOf(path);
 	// A call that the grammar read as something else is left to the sweep.
 	if (walk.called.has(nameNode.startIndex)) return;
 	walk.visited.add(nameNode.startIndex);
-	if (isNoValue(node)) return;
-	// A const parameter is a variable, also where a function has its name.
 	const name = nameOf(walk, nameNode);
-	const isConst =
-		path.type === "identifier" &&
-		lookupName(walk, frame, name, "value", context, path)?.k === "generic";
-	if (isConst) return;
+	if (isName) {
+		// What the function itself has under the name is none of the repo, also where a function has it too.
+		const named = lookupName(walk, frame, name, "value", context, path);
+		if (named && named.k !== "doubt") return;
+	}
+	if (isNoValue(node)) return;
 	const { outcome } = pathCall(walk, path, [], frame, context);
 	const from = context.from?.key;
 	const row: RefEdge = {
@@ -749,7 +747,7 @@ export function passedByName(
 		return;
 	}
 	const { any, free } = repoNamesOf(walk.graph);
-	const reachable = path.type === "identifier" ? free : any;
+	const reachable = isName ? free : any;
 	const names = (namesOf(outcome) ?? []).filter(
 		(own) => isLinked || reachable.has(own),
 	);
@@ -765,21 +763,24 @@ export function call(
 	context: Context,
 ): Ty {
 	let callee = node.childForFieldName("function");
+	let kind = callee?.type;
 	let turbofish: Node | null = null;
-	if (callee?.type === "generic_function") {
-		turbofish = callee.childForFieldName("type_arguments");
-		callee = callee.childForFieldName("function");
+	if (kind === "generic_function") {
+		turbofish = callee!.childForFieldName("type_arguments");
+		callee = callee!.childForFieldName("function");
+		kind = callee?.type;
 	}
 	valuesInTypes(walk, turbofish, frame, context);
-	if (callee?.type === "scoped_identifier")
-		valuesInTypes(walk, callee, frame, context);
+	if (kind === "scoped_identifier") valuesInTypes(walk, callee, frame, context);
 	if (
-		callee?.type === "field_expression" &&
+		callee &&
+		kind === "field_expression" &&
 		callee.childForFieldName("field")?.type === "field_identifier"
 	)
 		return methodCall(walk, node, callee, turbofish, first, frame, context);
 
-	const args = argumentsOf(walk, node, context);
+	const list = node.childForFieldName("arguments");
+	const args = argumentsIn(walk, list, context);
 	const walkArgs = (takes: () => Ty[]): Ty[] => {
 		expectEach(walk, args, takes);
 		const types = args.map((arg) =>
@@ -787,17 +788,14 @@ export function call(
 		);
 		return byPlace(args, types).map(oneOf);
 	};
-	if (
-		!callee ||
-		(callee.type !== "identifier" && callee.type !== "scoped_identifier")
-	) {
+	if (!callee || (kind !== "identifier" && kind !== "scoped_identifier")) {
 		const signature = fnParts(first);
 		walkArgs(() => signature.slice(0, -1));
 		return signature.at(-1) ?? UNKNOWN;
 	}
 
-	const nameNode = callee.childForFieldName("name") ?? callee;
-	const macro = macroAt(walk, node.childForFieldName("arguments"));
+	const nameNode = kind === "identifier" ? callee : lastOf(callee);
+	const macro = macroAt(walk, list);
 	if (macro) {
 		const types = walkArgs(() => []);
 		walk.visited.add(nameNode.startIndex);
