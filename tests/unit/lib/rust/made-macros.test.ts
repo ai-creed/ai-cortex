@@ -289,6 +289,71 @@ describe("a macro of another crate that is given the name of one", () => {
 	});
 });
 
+describe("a word in the rules of a macro that another crate may run", () => {
+	const DEF =
+		"macro_rules! def { ($n:ident) => { macro_rules! $n { ($e:expr) => {} } } }";
+	const HELPER = "fn helper()->bool{true}";
+	const RUN = "fn run(){bail!(helper());}";
+
+	it("may be the name of a macro where that is given one to run", async () => {
+		const source = `${DEF} ${HELPER} macro_rules! mk { ($d:ident)=>{$d!(bail);} } dep::run!(mk,def); ${RUN}`;
+		expect(await helpers(source)).toEqual(UNPROVED);
+	});
+
+	const ON =
+		"macro_rules! on { ($d:ident [$n:ident]) => { $d!($n); } } macro_rules! two { ($d:ident) => { mk!($d); } }";
+	it.each([
+		["in a use line", "($m:ident) => { use q::$m as bail; }", "mk, drop_it"],
+		["in a list", "($m:ident) => { use q::{$m as bail}; }", "mk, drop_it"],
+		[
+			"for a given module",
+			"($a:ident) => { use $a::drop_it as bail; }",
+			"mk, q",
+		],
+		["through a second macro", "($d:ident) => { $d!(bail); }", "two, def"],
+		[
+			"in a use line, through a second macro",
+			"($m:ident) => { use q::$m as bail; }",
+			"two, drop_it",
+		],
+		["given to a second macro", "($d:ident) => { on!($d [bail]); }", "mk, def"],
+		["in braces", "($d:ident) => { $d!{bail} }", "mk, def"],
+		["in a repetition", "($($d:ident)*) => { $($d!(bail);)* }", "mk def"],
+		["behind a given call", "($($t:tt)*) => { $($t)* (bail); }", "mk def !"],
+		[
+			"behind a given macro_rules",
+			"($($t:tt)*) => { $($t)* bail { ($e:expr) => {} } }",
+			"mk macro_rules !",
+		],
+		[
+			"behind a given line",
+			"($($t:tt)*) => { $($t)* as bail; }",
+			"mk use q::drop_it",
+		],
+	])("may be that: %s", async (_n, rule, given) => {
+		const macros = `${DROP} ${DEF} ${ON} macro_rules! mk { ${rule} }`;
+		const source = `${macros} dep::run!(${given}); ${HELPER} ${RUN}`;
+		expect(await helpers(source)).toEqual(UNPROVED);
+	});
+
+	it("reaches the crates that use the one of the macro", async () => {
+		const made =
+			"macro_rules! def { ($n:ident) => { #[macro_export] macro_rules! $n { ($e:expr) => {} } } } macro_rules! mk { ($d:ident) => { $d!(bail); } } dep::run!(mk, def);";
+		const app = `${HELPER} fn run() { made::bail!(helper()); }`;
+		expect(await helpersOfTwo(app, made)).toEqual(UNPROVED);
+	});
+
+	it.each([
+		["the call does not name the macro", "dep::run!(other, def);"],
+		["the call names no macro that makes one", "dep::run!(mk, other);"],
+		["nothing runs it", ""],
+	])("is none where %s", async (_n, call) => {
+		const macros = `${DEF} macro_rules! mk { ($d:ident) => { $d!(bail); } }`;
+		const source = `${macros} ${call} ${HELPER} ${RUN}`;
+		expect(await helpers(source)).toEqual(LINKED);
+	});
+});
+
 describe("a call in rules whose brackets are given", () => {
 	const DEF =
 		"macro_rules! def { ($n:ident) => { #[macro_export] macro_rules! $n { ($e:expr) => {} } } }";

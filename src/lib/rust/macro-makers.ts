@@ -356,8 +356,7 @@ function makersIn(
 				if (!isWhole(tokens.list, i)) naming.add(by);
 			}
 			const line = text === "use" ? useAt(tokens.list, i) : undefined;
-			if (line?.kind === "whole")
-				if (renamedIn(tokens.list, i, line.end).length > 0) all.add(by);
+			if (line && renamedIn(tokens.list, i, line.end).length > 0) all.add(by);
 			if (line?.kind === "part") for (const set of [all, naming]) set.add(by);
 			if (line?.kind === "given") {
 				kinds ??= kindsIn(tokens, around[0].open, around[0].end);
@@ -675,9 +674,9 @@ class CallReader {
 	}
 
 	private addUnread(name: string): void {
-		const { aliases, makers } = this.before;
+		const { aliases, written } = this.before;
 		for (const at of namesBehind(aliases, name))
-			if (makers.naming.has(at) || makers.lining.has(at)) this.unread.add(at);
+			if (written.has(at)) this.unread.add(at);
 	}
 
 	/** Whether another crate may give a macro the name at `i`. A call of a macro that is there without it stays a call. */
@@ -713,13 +712,8 @@ class CallReader {
 			const isNaming = this.before.makers.naming.has(macro);
 			for (const { tokens, open } of this.before.written.get(macro) ?? []) {
 				const end = tokens.closers.get(open) ?? tokens.list.length;
-				let givenUntil = open;
-				for (let i = open; i < end; i++) {
-					if (tokens.text(i) === "!")
-						givenUntil = Math.max(givenUntil, tokens.closers.get(i + 1) ?? 0);
-					const isName = isNaming || this.mayBeNew(tokens, i);
-					add(tokens, i, i < givenUntil && isName);
-				}
+				for (let i = open; i < end; i++)
+					add(tokens, i, isNaming || this.mayBeNew(tokens, i));
 			}
 		}
 		this.findWritten();
