@@ -491,10 +491,12 @@ For the rule that a call takes:
   bring its first name: a module or a crate with a glob from another crate, a macro that
   is given the name, or, where no `Cargo.toml` has the crate, a glob from another one.
   A macro whose own path starts with the name, as in `log::info!("{:?}", log)`, cannot
-  give it to something else where it is called, because rustc rejects that. So a variable
-  called `log` does not count there, unless a path in the arguments starts with it.
-  All this needs the imports. Until these are resolved no macro counts as one of the two
-  crates, and then what macros define in blocks is read again.
+  give it to another module, type or crate where it is called, because rustc rejects
+  that. It may define a function, a `static`, a `const` or a variable of the name, but no
+  path leads through one of these. So a variable called `log` that it is given does not
+  count there, unless a path in the arguments starts with it. All this needs the
+  imports. Until these are resolved no macro counts as one of the two crates, and then
+  what macros define in blocks is read again.
 - What a macro holds, in its rules or its arguments, may be written anywhere in its
   crate. A file belongs to each crate that has it as a module, and to each that may bring
   it unseen: where a string names the file and `include!` or `path =` stands beside it in
@@ -517,13 +519,13 @@ For the rule that a call takes:
   whether the macro is one of `log` or `tracing`. The `cfg` of a line, and of each
   re-export behind it, counts against that of the call: a line that is there wherever the
   call is wins over a glob, one that is never there does not count, and one of another
-  crate that may be there leaves the macro unknown. A path is read by the same rule: with `use dep::*` and
-  `#[cfg(x)] use log as journal`, `journal::info!` is known under `#[cfg(x)]` alone.
-  Where the `cfg` of several lines and re-exports picks between crates on the way of a
-  path, each crate counts under all the conditions on its own way. Without such a line the
-  name alone tells, and only while nothing in the repo may bring another macro of that
-  name: a line for it from elsewhere, a glob or `#[macro_use]` that may lead to another
-  crate, one of these in a macro, or a file that is not read.
+  crate that may be there leaves the macro unknown. A path is read by the same rule: with
+  `use dep::*` and `#[cfg(x)] use log as journal`, `journal::info!` is known under
+  `#[cfg(x)]` alone. Where the `cfg` of several lines and re-exports picks between crates
+  on the way of a path, each crate counts under all the conditions on its own way.
+  Without such a line the name alone tells, and only while nothing in the repo may bring
+  another macro of that name: a line for it from elsewhere, a glob or `#[macro_use]` that
+  may lead to another crate, one of these in a macro, or a file that is not read.
 
 Macros that hand names to one another are followed through the repo until nothing
 changes. There is one budget for that, 2^20 names for the whole repo. When it is
