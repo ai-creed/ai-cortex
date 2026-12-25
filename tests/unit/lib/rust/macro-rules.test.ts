@@ -783,6 +783,26 @@ describe("a macro that gets its name or its text from a call", () => {
 	);
 
 	it.each([
+		["a lifetime", "tt", "a", "'a", "$l:ident", "$l:lifetime"],
+		["one sign", "tt", "> >", ">>", "> >", ">>"],
+		["a type", "ty", "a", "a", "a", "$t:ty"],
+		["an expression", "expr", "a", "a", "a", "$t:expr"],
+		["a pattern", "pat", "a", "a", "a", "$t:pat"],
+		["an item", "item", "fn a() {}", "fn a() {}", "fn a() {}", "$t:item"],
+	])(
+		"may write an item for %s, and none for the same words",
+		async (_n, kind, words, given, without, writing) => {
+			const make = (name: string, kind: string): string =>
+				`macro_rules! ${name} { ($n:ident $($r:${kind})*) => { macro_rules! $n { () => { s!($($r)*); } } } }`;
+			const macros = `${make("mk", kind)} ${make("mk2", "tt")}
+				macro_rules! s { (${without}) => {}; (${writing}) => { ${ITEM} } }
+				fn o() { mk2!(one ${words}); one!(); }`;
+			const body = `mk!(one ${given}); one!(); helper();`;
+			expect(await probe(macros, body, "helper")).toEqual(["::helper"]);
+		},
+	);
+
+	it.each([
 		["another item", "mk!(fn g() {}); made!();"],
 		[
 			"an item that no call of it writes",

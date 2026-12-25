@@ -301,7 +301,7 @@ class CallReader {
 	private readonly makers: ReadonlySet<string>;
 	private readonly naming: ReadonlySet<string>;
 	private readonly texts: Text[] = [];
-	private readonly seen = new Set<string>(); // the macros in `made`, as text
+	private readonly seen = new Set<string>(); // the macros in `made`, each with all that tells how it is read
 	private readonly marked: Marks = new Map(); // the calls that show nothing
 	private readonly handed: Marks = new Map(); // those of macros of another crate
 	private readonly unread = new Set<string>(); // the macros that such calls may run
@@ -384,8 +384,7 @@ class CallReader {
 	private addMade(tokens: Tokens, at: number): void {
 		const open = at + 1;
 		const end = tokens.closers.get(open) ?? tokens.list.length;
-		const text = tokens.list.slice(at, end).map((token) => token.text);
-		const key = text.join(" ");
+		const key = tokens.keyOf(at, end);
 		if (this.seen.has(key)) return;
 		this.seen.add(key);
 		const name = plain(tokens.text(at));

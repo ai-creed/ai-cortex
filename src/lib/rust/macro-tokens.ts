@@ -205,6 +205,18 @@ export class Tokens {
 		return GLUED.exec(text)?.[0] ?? "";
 	}
 
+	/** All that tells how macros read the tokens from `from` to `to`, to compare them with others. */
+	keyOf(from: number, to: number): string {
+		const parts: string[] = [];
+		for (let i = from; i < to; i++) {
+			const mark = this.opaque.get(i);
+			if (mark) parts.push(mark.kind, String(mark.end - i));
+			if (this.isLifetime(i)) parts.push("'");
+			parts.push(this.text(i), this.operatorAt(i));
+		}
+		return parts.join("\0");
+	}
+
 	/** The place behind what rustc takes as one at `i`: a token, or brackets with all that is in them. */
 	treeEnd(i: number): number | null {
 		const text = this.text(i);
