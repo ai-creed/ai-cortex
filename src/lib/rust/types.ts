@@ -280,6 +280,7 @@ function parametersOf(
 ): { args: Ty[]; generics: Map<string, Ty> } {
 	const generics = new Map<string, Ty>();
 	const args: Ty[] = [];
+	const names: string[] = [];
 	const inside = contextOf(context, decl, generics);
 	const parameters = genericsIn(
 		decl.node.childForFieldName("type_parameters"),
@@ -298,15 +299,19 @@ function parametersOf(
 		};
 		// The one that it has where all in front of it are there. Those may be fewer, and then it has one before that.
 		const own = written[last] ?? unwritten();
-		const others = written.slice(first, last);
-		const isOpen = others.length > 0;
+		const options = [...written.slice(first, last), own];
+		const text = name ? textOf(inside, name) : "";
+		// Of several parameters of one name `cfg` leaves one, and which is not known.
+		const before = generics.get(text);
+		if (before) {
+			options.push(before);
+			args[names.lastIndexOf(text)] = unknownOneOf([before]);
+		}
+		const isOpen = options.length > 1;
 		// Among all arguments each written one counts once.
 		args.push(isOpen ? unknownOneOf([own]) : own);
-		if (name)
-			generics.set(
-				textOf(inside, name),
-				isOpen ? unknownOneOf([...others, own]) : own,
-			);
+		names.push(text);
+		if (text) generics.set(text, isOpen ? unknownOneOf(options) : own);
 	});
 	return { args, generics };
 }

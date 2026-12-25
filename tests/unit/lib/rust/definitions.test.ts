@@ -193,6 +193,26 @@ it.each([
 	},
 );
 
+it.each([
+	["one parameter", "T = B", 2],
+	["one behind a parameter under a cfg", "#[cfg(x)] U = A, T = B", 2],
+	[
+		"two under cfg that exclude each other",
+		"#[cfg(x)] T = A, #[cfg(not(x))] T = B",
+		0,
+	],
+])(
+	"records the definition for the default of a parameter: %s",
+	async (_n, parameters, def) => {
+		const source = `pub struct A; pub struct B; pub struct W<T>(T);
+impl W<A> { pub fn go(&self) {} }
+impl W<B> { pub fn go(&self) {} }
+pub struct D<${parameters}> { w: W<T> }
+pub fn call(d: &D) { d.w.go(); }`;
+		expect(await calls(source, "go", "call")).toEqual([`W.go#${def}`]);
+	},
+);
+
 const REFS = `
 use super::Foo;
 pub trait Bar { fn bar(&self); }

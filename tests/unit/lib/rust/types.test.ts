@@ -250,6 +250,18 @@ it.each([
 		"Option<?>",
 	],
 	[
+		"defaults of two parameters of one name",
+		"struct W<#[cfg(x)] T = u16, #[cfg(not(x))] T = u8>(T);",
+		"W",
+		"W<?,?>",
+	],
+	[
+		"defaults of two parameters of an alias with one name",
+		"type D<#[cfg(x)] T = u16, #[cfg(not(x))] T = u8> = Option<T>;",
+		"D",
+		"Option<?>",
+	],
+	[
 		"missing generic arguments",
 		"struct W<'a, T>(&'a T);",
 		"W<'static>",
