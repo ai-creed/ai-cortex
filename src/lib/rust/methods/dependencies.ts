@@ -8,7 +8,7 @@ import {
 	type TraitName,
 	traitScope,
 } from "../modules.js";
-import { nodesOf } from "../nodes.js";
+import { nameIn, nodesOf } from "../nodes.js";
 import { STD_CRATES } from "../prelude.js";
 import { dependencyFits, type SelfForm } from "../types.js";
 import { type MethodIndex, scopeAround } from "./method-index.js";
@@ -80,7 +80,7 @@ function genericsAround(node: Node, source: string): Set<string> {
 		for (const parameter of up.childForFieldName("type_parameters")
 			?.namedChildren ?? []) {
 			const name = parameter?.childForFieldName("name");
-			if (name) names.add(source.slice(name.startIndex, name.endIndex));
+			if (name) names.add(nameIn(source, name));
 		}
 	return names;
 }

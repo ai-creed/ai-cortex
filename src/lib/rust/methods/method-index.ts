@@ -18,7 +18,7 @@ import {
 import { addTo, memberKey, scopeAt, segmentsIn } from "../module-graph.js";
 import { bothOf, implTypes } from "../module-lookup.js";
 import type { ModuleGraph, Scope } from "../modules.js";
-import { nodesOf } from "../nodes.js";
+import { nameIn, nodesOf } from "../nodes.js";
 import { STD_CRATES } from "../prelude.js";
 import { STD_TRAITS } from "../std-names.js";
 import { words } from "../std-table.js";
@@ -217,7 +217,7 @@ export const parameterNames = (
 ): string[] =>
 	genericsIn(generics, file.source).map(({ node }) => {
 		const name = node.childForFieldName("name");
-		return name ? textIn(file.source, name) : "";
+		return name ? nameIn(file.source, name) : "";
 	});
 
 const writesArguments = (node: Node): boolean =>
@@ -286,7 +286,7 @@ function holdsParameters(
 		.filter((c) => c?.type === "where_clause")
 		.flatMap((clause) => entriesOf(clause, source))
 		.flatMap(({ node }) => subjectOf(node) ?? [])
-		.map((node) => textIn(source, node));
+		.map((node) => nameIn(source, node));
 	const uses = around.match(/[\p{L}\p{N}_]+/gu) ?? [];
 	const count = (all: readonly string[], name: string): number =>
 		all.filter((one) => one === name).length;
@@ -320,7 +320,7 @@ function headerOf(
 		.flatMap(({ node }) => {
 			const left = node.childForFieldName("left");
 			const subject = subjectOf(node);
-			if (!left || !subject || names.includes(textIn(file.source, subject)))
+			if (!left || !subject || names.includes(nameIn(file.source, subject)))
 				return [];
 			const bounds = entriesOf(node.childForFieldName("bounds"), file.source);
 			return [
@@ -340,7 +340,7 @@ function headerOf(
 		return (
 			(length !== null &&
 				length !== false &&
-				!names.includes(textIn(file.source, length))) ||
+				!names.includes(nameIn(file.source, length))) ||
 			node.type === "pointer_type" ||
 			// In `dyn A + B` the node of the `dyn` holds the first bound alone.
 			((node.type === "dynamic_type" || node.type === "bounded_type") &&
@@ -542,7 +542,7 @@ export function scopeAround(file: FileDecls, node: Node): Scope {
 	const modPath: string[] = [];
 	for (let up = node.parent; up; up = up.parent) {
 		const name = up.type === "mod_item" && up.childForFieldName("name");
-		if (name) modPath.unshift(textIn(file.source, name));
+		if (name) modPath.unshift(nameIn(file.source, name));
 	}
 	const locals = blocksAround(file, node);
 	return { file: file.file, modPath, locals, at: node.startIndex };
@@ -576,7 +576,8 @@ function addRest(
 		const methods = new Set<string>();
 		for (const child of node.childForFieldName("body")?.namedChildren ?? []) {
 			const name = child?.childForFieldName("name");
-			if (child?.type === "function_item" && name) methods.add(text(name));
+			if (child?.type === "function_item" && name)
+				methods.add(nameIn(file.source, name));
 		}
 		for (const name of methods) index.methodNames.add(name);
 		const parameters = parameterNames(
@@ -617,12 +618,12 @@ function defaultsIn(file: FileDecls): Map<string, string[]> {
 		for (const node of nodesOf(file.tree, "trait_item")) {
 			const name = node.childForFieldName("name");
 			if (!name) continue;
-			const trait = textIn(file.source, name);
+			const trait = nameIn(file.source, name);
 			const list = found.get(trait) ?? [];
 			for (const child of node.childForFieldName("body")?.namedChildren ?? []) {
 				const method = child?.childForFieldName("name");
 				if (child?.type === "function_item" && method)
-					list.push(textIn(file.source, method));
+					list.push(nameIn(file.source, method));
 			}
 			found.set(trait, list);
 		}

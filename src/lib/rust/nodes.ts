@@ -58,6 +58,10 @@ export function nodesOf(tree: Tree, ...types: NodeType[]): readonly Node[] {
 /** Frees the memory of the nodes of a tree that is not expected to be asked again. */
 export const dropNodes = (tree: Tree): boolean => listed.delete(tree);
 
+/** The name that a node writes. `r#go` and `go` are one name. */
+export const nameIn = (source: string, node: Node): string =>
+	source.slice(node.startIndex, node.endIndex).replace(/^r#/u, "");
+
 const isError = (node: Node | null, token: string): boolean =>
 	node?.type === "ERROR" &&
 	node.childCount === 1 &&

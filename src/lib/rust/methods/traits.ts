@@ -12,6 +12,7 @@ import type { Decl } from "../declarations.js";
 import { entriesOf, genericsIn } from "../lists.js";
 import { scopeAt } from "../module-graph.js";
 import type { Scope, TraitName } from "../modules.js";
+import { nameIn } from "../nodes.js";
 import {
 	BLANKET_TRAITS,
 	OWN_TRAITS,
@@ -265,7 +266,7 @@ function lastFieldUnsized(
 		source,
 	).map(({ node }) => {
 		const name = node.childForFieldName("name");
-		return name ? source.slice(name.startIndex, name.endIndex) : "";
+		return name ? nameIn(source, name) : "";
 	});
 	const generics = new Map(names.map((n, i) => [n, args[i] ?? UNKNOWN]));
 	const field = typeOf(type, scopeAt(decl), t, generics, graph);

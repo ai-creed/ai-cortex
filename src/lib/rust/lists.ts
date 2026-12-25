@@ -1,6 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import { conditionsFrom } from "./attributes.js";
 import { coversAll } from "./cfg.js";
+import { nameIn } from "./nodes.js";
 
 /** An entry of a list: a parameter, an argument, a field, a generic, an element, a match arm or a statement. */
 export type Entry = {
@@ -104,7 +105,7 @@ export function subjectOf(predicate: Node): Node | null {
 /** The bounds of the generic parameter `name` of an item: inline, for each `cfg` variant of it, and after `where`. */
 export function boundsOf(item: Node, name: string, source: string): Node[] {
 	const isNamed = (node: Node | null) =>
-		node !== null && source.slice(node.startIndex, node.endIndex) === name;
+		node !== null && nameIn(source, node) === name;
 	const where = item.namedChildren.filter((c) => c?.type === "where_clause");
 	return [
 		...entriesOf(item.childForFieldName("type_parameters"), source).filter(

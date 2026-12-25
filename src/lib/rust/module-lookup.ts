@@ -22,7 +22,6 @@ import {
 	namespacesOf,
 	scopeKey,
 	type Target,
-	textIn,
 	TOO_MANY,
 	UNKNOWN,
 	type Visibility,
@@ -30,6 +29,7 @@ import {
 } from "./module-graph.js";
 import { isCertain, isOutsideModule } from "./module-outside.js";
 import { mayBringUnseen } from "./module-unseen.js";
+import { nameIn } from "./nodes.js";
 import {
 	BUILT_IN_CRATES,
 	PRELUDE,
@@ -586,7 +586,7 @@ function variantsInBody(source: string, item: Node, name: string): Target[] {
 		const written = variant?.childForFieldName("name");
 		return variant?.type === "enum_variant" &&
 			written &&
-			textIn(source, written).replace(/^r#/u, "") === name
+			nameIn(source, written) === name
 			? [{ kind: "body", item: variant }]
 			: [];
 	});
@@ -1355,7 +1355,7 @@ export function implTypes(
 		segments.length === 1 &&
 		(impl.generics?.namedChildren ?? []).some((parameter) => {
 			const name = parameter?.childForFieldName("name");
-			return name && textIn(file.source, name) === segments[0];
+			return name && nameIn(file.source, name) === segments[0];
 		});
 	if (isParameter) return [];
 	const targets = modulesAt(graph, file.file, impl.modPath).flatMap((module) =>

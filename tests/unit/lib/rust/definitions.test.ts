@@ -296,6 +296,36 @@ pub fn call(s: S, text: String, k: K) { s.go(); text.go(); k.go(); }
 	expect(await calls(source, "go")).toEqual(["::go", "::go", "K.go"]);
 });
 
+it.each([
+	["r#go", "go", "::go"],
+	["go", "r#go", "::go"],
+	["r#go", "r#go", "::go"],
+	["r#other", "go", "S.go"],
+])(
+	"compares names without r#: fn %s in an impl for the type of a macro, called as %s",
+	async (own, called, want) => {
+		const source = `struct S; macro_rules! ty { () => { S } } impl ty!() { fn ${own}(&self) {} } trait T { fn go(&self); } impl T for S { fn go(&self) {} } fn run(s:S){ s.${called}(); }`;
+		expect(await calls(source, "go", "run")).toEqual([want]);
+	},
+);
+
+it.each([
+	["a type parameter", "impl<r#K> Tr for K { fn go(&self) {} }", "K.go"],
+	["its use", "impl<K> Tr for r#K { fn go(&self) {} }", "K.go"],
+	["no parameter", "impl Tr for r#K { fn go(&self) {} }", "::go"],
+])("compares names without r#: %s", async (_n, impl, want) => {
+	const source = `pub struct K; pub struct S; pub trait Tr { fn go(&self); } ${impl} pub fn call(s: S) { s.go(); }`;
+	expect(await calls(source, "go")).toEqual([want]);
+});
+
+it.each(["<r#P: Tr>(p: P)", "<P: Tr>(p: r#P)", "<r#P>(p: P) where P: Tr"])(
+	"compares names without r#: the bound in %s",
+	async (header) => {
+		const source = `pub trait Tr { fn go(&self); } pub fn call${header} { p.go(); P::go(&p); }`;
+		expect(await calls(source, "go")).toEqual(Array(2).fill("Tr.go+trait"));
+	},
+);
+
 const DEFAULT = "impl Default for @ { fn default() -> Self { S } }";
 const NEXT =
 	"impl Iterator for @ { type Item = u8; fn next(&mut self) -> Option<u8> { None } }";

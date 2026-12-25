@@ -156,7 +156,7 @@ function readTrait(tokens: Tokens, at: number, { names, called }: Body): void {
 			names.add(nameAt(tokens, i + 1) ?? "$");
 		} else if (tokens.isWord(i) && tokens.text(i + 1) === "!") {
 			behind = tokens.treeEnd(i + 2) ?? i + 3;
-			called.add(word);
+			called.add(tokens.name(i) ?? word);
 			for (let to = i + 3; to < behind; to++) {
 				const name = nameAt(tokens, to);
 				if (name) names.add(name);

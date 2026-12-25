@@ -101,7 +101,7 @@ function askedBy(
 		.flatMap((clause) => entriesOf(clause, source))
 		.filter(({ node: predicate }) => {
 			const left = subjectOf(predicate);
-			return left !== null && !own.has(textOf(walk, left));
+			return left !== null && !own.has(nameOf(walk, left));
 		});
 	if (predicates.length === 0) return context.asked;
 	const asked = new Set(context.asked);
@@ -129,7 +129,7 @@ const parametersOf = (walk: Walk, node: Node): string[] =>
 /** The generic parameter that an `impl` is written for, if it is for one. */
 function selfParameter(walk: Walk, node: Node): string | null {
 	const type = node.childForFieldName("type");
-	const name = type && textOf(walk, type);
+	const name = type && nameOf(walk, type);
 	return name && parametersOf(walk, node).includes(name) ? name : null;
 }
 
@@ -143,7 +143,7 @@ function boundByMember(walk: Walk, node: Node, member: Node): string[] {
 		.flatMap((clause) => entriesOf(clause, walk.file.source))
 		.flatMap(({ node: predicate }) => {
 			const left = subjectOf(predicate);
-			const name = left && textOf(walk, left);
+			const name = left && nameOf(walk, left);
 			return name && outer.has(name) ? [name] : [];
 		});
 }
