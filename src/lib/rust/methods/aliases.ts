@@ -16,7 +16,8 @@ import { isConditional } from "../module-lookup.js";
 import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
 import { childrenOf, nodesOf } from "../nodes.js";
 import { STD_CRATES } from "../prelude.js";
-import { mayBeAlias, words } from "../std-table.js";
+import { isInStd, mayBeAlias } from "../std-items.js";
+import { words } from "../std-table.js";
 
 /** What the body of a trait holds that a macro writes. */
 type Body = {
@@ -468,12 +469,8 @@ export function importedAs(
 	const [path] = paths;
 	if (!path?.length || paths.some((other) => other.join() !== path.join()))
 		return null;
-	// Beside a type that an import brings, nothing else can define the name. In a module of std all but the types and traits
-	// are written in one case.
-	const isType =
-		STD_CRATES.has(path[0]) &&
-		/^[A-Z]\w*[a-z]/u.test(path.at(-1)!) &&
-		!/^[A-Z]/u.test(path.at(-2)!);
+	// Beside a type that an import brings, nothing else can define the name.
+	const isType = STD_CRATES.has(path[0]) && isInStd(path, "type") === true;
 	const isElsewhere = [written, generated, types].some((set) => set.has(name));
 	return isType || !isElsewhere ? path : null;
 }

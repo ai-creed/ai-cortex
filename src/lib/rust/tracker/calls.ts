@@ -17,6 +17,7 @@ import {
 import { mayCall, type Resolution, type Scope } from "../modules.js";
 import { PRIMITIVES, STD_CRATES } from "../prelude.js";
 import { STD_TRAIT_MODULES, STD_TRAITS } from "../std-names.js";
+import { mayBeTypeOutside } from "../std-items.js";
 import { stdMethod, words, writtenResult } from "../std-table.js";
 import { HOLE, namedType, type Ty } from "../types.js";
 import { repoNamesOf, unresolvedRows } from "../values.js";
@@ -573,11 +574,7 @@ export function pathCall(
 	// A trait's method named under an owner that is not known may run as the method of an `impl`.
 	if (found.kind === "decls" && found.decls.some((d) => d.kind === "method"))
 		return unprovedTarget(name);
-	// By convention a module is lower case and a type is not.
-	if (
-		owner.kind === "outside" &&
-		(/^[A-Z]/u.test(segments.at(-2)!) || PRIMITIVES.has(segments.at(-2)!))
-	)
+	if (owner.kind === "outside" && mayBeTypeOutside(owner.path))
 		return onType(
 			{ k: "outside", name: owner.path.join("::"), args: [] },
 			segments.at(-2),

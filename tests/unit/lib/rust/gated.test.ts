@@ -618,7 +618,7 @@ describe("an import of what is something else under another cfg", () => {
 		["a module of std", "std::mem", ["::go", "b.go", "a.go"]],
 		["a macro of std", "std::println", ["::go", "b.go", "a.go"]],
 		["a trait of a dependency", "anyhow::Context", ["::go", "b.go", "a.go"]],
-		["a struct of std", "std::rc::Rc", ["::go", "b.go", "::go"]],
+		["a struct of std", "std::rc::Rc", ["::go", "b.go", "a.go"]],
 		["something of a dependency", "util::x", ["::go", "b.go", "::go"]],
 		["a function of std", "std::mem::drop", ["::go", "b.go", "none"]],
 	])(
@@ -710,6 +710,57 @@ describe("an import of what is something else under another cfg", () => {
 			"a.m.go",
 		]);
 	});
+});
+
+describe("a function beside an import from outside", () => {
+	it.each([
+		["a primitive type", "std::primitive::bool", "a.go"],
+		["another primitive type", "std::primitive::str", "a.go"],
+		["a type of C", "std::os::raw::c_int", "a.go"],
+		["a type of C in ffi", "std::ffi::c_int", "a.go"],
+		["a module", "std::sync::atomic", "a.go"],
+		["a module of a module", "std::collections::hash_map", "a.go"],
+		["a module and a primitive type", "std::i32", "a.go"],
+		["a module and a macro", "std::vec", "a.go"],
+		["a struct that cannot be built", "std::time::Instant", "a.go"],
+		["an alias", "std::num::NonZeroU8", "a.go"],
+		["a type of one platform", "std::os::macos::raw::blksize_t", "a.go"],
+		["a type that std takes from libc", "std::os::linux::raw::off_t", "::go"],
+		["a function", "std::mem::drop", "none"],
+		["a struct that is a function", "std::cmp::Reverse", "none"],
+		["a variant", "std::option::Option::Some", "none"],
+		["what std is not known to have", "std::mem::other", "::go"],
+		["a type of C of a dependency", "libc::c_int", "::go"],
+	])("is hidden only by a value: %s", async (_n, path, want) => {
+		const lines = `use a::*; use ${path} as go;`;
+		for (const source of [
+			`${A} ${lines} fn run() { go(); }`,
+			`${A} fn run() { ${lines} go(); }`,
+		])
+			expect(await callsIn(source)).toEqual([want]);
+	});
+
+	it("is not hidden by a type of C under its own name", async () => {
+		const source = "fn c_int() {} fn run(){use std::os::raw::c_int; c_int();}";
+		expect(await callsIn(source, "c_int")).toEqual(["c_int"]);
+	});
+
+	it.each([
+		["a type of C", "std::os::raw", "c_int", "c_int"],
+		["a primitive type", "std::primitive", "u8", "u8"],
+		["a module", "std::sync", "atomic", "atomic"],
+		["a struct that cannot be built", "std::time", "Instant", "Instant"],
+		["nothing", "std::mem", "go", "go"],
+		["a function", "std::mem", "swap", "::swap"],
+		["a struct that is a function", "std::cmp", "Reverse", "::Reverse"],
+		["what is not listed", "std::arch::x86_64", "go", "::go"],
+	])(
+		"is open in a body beside a glob of a value: %s",
+		async (_n, module, name, want) => {
+			const source = `fn ${name}() {} fn run() { use ${module}::*; ${name}(); }`;
+			expect(await callsIn(source, name)).toEqual([want]);
+		},
+	);
 });
 
 describe("an import that is there under many cfg", () => {
@@ -1162,8 +1213,8 @@ impl std::fmt::Write for K { fn write_str(&mut self, s: &str) -> std::fmt::Resul
 		["a trait of a dependency", "anyhow::Context", HIDDEN],
 		["a type of C", "std::ffi::c_int", HIDDEN],
 		["a variant of std", "std::option::Option::None", HIDDEN],
-		["a constant of std", "std::f64::consts::PI", OPEN_ELSE],
-		["a function with the name of a module", "std::alloc::alloc", OPEN_ELSE],
+		["a constant of std", "std::f64::consts::PI", BY_CFG],
+		["a function with the name of a module", "std::alloc::alloc", BY_CFG],
 		["a macro of a dependency", "anyhow::bail", OPEN_ELSE],
 		["something of a dependency", "util::T", OPEN_ELSE],
 	])(
@@ -1178,10 +1229,19 @@ impl std::fmt::Write for K { fn write_str(&mut self, s: &str) -> std::fmt::Resul
 	);
 
 	it.each([
-		["a function of std", "std::mem::drop", ["a.K.go", "a.K.go", "a.K.go"]],
+		["a function of std", "std::mem::drop", LINKED],
+		["another function of std", "std::fs::read", LINKED],
+		["a constant of std", "std::f32::consts::E", LINKED],
+		["a constant under the name of a type", "std::f32::MAX", LINKED],
 		["a trait of std", "std::fmt::Debug", HIDDEN],
+		["a primitive type", "std::primitive::bool", HIDDEN],
+		["a type of C", "std::os::raw::c_int", HIDDEN],
+		["an enum of C", "std::ffi::c_void", HIDDEN],
+		["a variant of std", "std::cmp::Ordering::Less", HIDDEN],
+		["what std is not known to have", "std::mem::other", OPEN],
 		["a trait of a dependency", "anyhow::Context", HIDDEN],
-		["something of a dependency", "util::T", ["::go", "::go", "::go"]],
+		["a type of C from a dependency", "libc::c_int", OPEN],
+		["something of a dependency", "util::T", OPEN],
 	])("counts beside an import that brings %s", async (_n, path, want) => {
 		const lines = `use a::*; use ${path} as T;`;
 		const all = `${ONE} ${lines}`;

@@ -20,7 +20,8 @@ import {
 	SUPERTRAITS,
 } from "../std-names.js";
 import { PRIMITIVES, STD_CRATES } from "../prelude.js";
-import { mayBeAlias, POINTERS, words } from "../std-table.js";
+import { mayBeAlias } from "../std-items.js";
+import { POINTERS, words } from "../std-table.js";
 import {
 	isTooLarge,
 	limited,

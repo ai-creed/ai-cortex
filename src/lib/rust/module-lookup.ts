@@ -30,14 +30,8 @@ import {
 import { isCertain, isOutsideModule } from "./module-outside.js";
 import { mayBringUnseen } from "./module-unseen.js";
 import { nameIn } from "./nodes.js";
-import {
-	BUILT_IN_CRATES,
-	PRELUDE,
-	PRIMITIVES,
-	STD_CRATES,
-	STD_MODULES,
-} from "./prelude.js";
-import { STD_LOWER_NAMES, STD_VARIANTS } from "./std-names.js";
+import { BUILT_IN_CRATES, PRELUDE, PRIMITIVES, STD_CRATES } from "./prelude.js";
+import { globOfStdBrings, kindInStd, mayBeTypeOutside } from "./std-items.js";
 
 const noDoubt = (): Doubt => ({
 	unresolved: false,
@@ -165,21 +159,12 @@ export function isTypeElsewhere(at: Module, imp: Import): boolean {
 }
 
 /** Whether a glob of what `path`, from outside the repo, names may bring `name`. */
-function outsideBrings(
+const outsideBrings = (
 	path: readonly string[],
 	name: string,
 	ns: Namespace,
-): boolean {
-	if (!STD_CRATES.has(path[0]) || ns === "macro") return true;
-	const isCapital = /^_*[A-Z]/u.test(name);
-	const owner = path.at(-1)!;
-	if (/^[A-Z]/u.test(owner))
-		return STD_VARIANTS.get(owner)?.includes(name) ?? isCapital;
-	if (path[1] === "prelude") return PRELUDE[ns].has(name);
-	// The types and constants of the other modules are not listed.
-	if (isCapital || (ns === "type" && STD_MODULES.has(name))) return true;
-	return STD_LOWER_NAMES.get(path[1])?.includes(name) ?? true;
-}
+): boolean =>
+	!STD_CRATES.has(path[0]) || ns === "macro" || globOfStdBrings(path, name, ns);
 
 /** A module that a lookup reads: the one that is asked, or the source of a glob. */
 type Seen = {
@@ -571,12 +556,14 @@ export const hides = (target: Target, ns: Namespace): boolean =>
 	isOurs(target) || (target.kind === "outside" && isCertain(target, ns));
 
 /**
- * Whether the case of an outside name tells of a type. It may be a derive macro only, as `thiserror::Error` is, so what
- * the repo calls so may still be meant. A macro that may define such a type does not count beside it.
+ * Whether the case of a name from another crate than std tells of a type. It may be a derive macro only, as
+ * `thiserror::Error` is, so what the repo calls so may still be meant. A macro that may define such a type does not count
+ * beside it.
  */
 const isLikelyType = (target: Target, ns: Namespace): boolean =>
 	ns === "type" &&
 	target.kind === "outside" &&
+	!STD_CRATES.has(target.path[0]) &&
 	/^_*[A-Z]/u.test(target.path.at(-1)!);
 
 /** The variant `name` of an enum of a body. */
@@ -738,12 +725,7 @@ function mayHide(name: string, crate: Target, doubt: Doubt): boolean {
 	if (doubt.unresolved) return true;
 	// A repo crate would become a link, so any item macro or dependency glob is enough.
 	if (crate.kind === "module")
-		return (
-			doubt.macros !== null ||
-			doubt.outside.some(
-				([from]) => !STD_CRATES.has(from) || STD_MODULES.has(name),
-			)
-		);
+		return doubt.macros !== null || doubt.outside.length > 0;
 	// Another crate leaves the repo whether or not a glob from outside brings the name. Limit: a dependency prelude
 	// that exports a module named `std`, `core` or `alloc` is taken not to exist.
 	return doubt.macros?.has(name) ?? false;
@@ -1003,10 +985,8 @@ function beyondModule(
 		return [{ kind: "outside", path: [name] }];
 	if (outside.length > 0) {
 		const [glob] = outside;
-		// The globs of std shadow almost nothing of the prelude.
-		const shadows =
-			!STD_CRATES.has(glob[0]) ||
-			(name === "Result" && ["fmt", "io", "thread"].includes(glob[1]));
+		// What a module of std has under a name of the prelude is the same thing, unless it is an alias such as `io::Result`.
+		const shadows = !STD_CRATES.has(glob[0]) || kindInStd(glob) === "alias";
 		if (prelude && !shadows) return [{ kind: "outside", path: prelude }];
 		if (outside.every((p) => p.join() === glob.join()))
 			return [{ kind: "outside", path: glob }];
@@ -1129,20 +1109,13 @@ function implOwners(graph: ModuleGraph): Set<string> {
 	return names;
 }
 
-// The types of C, which a blanket `impl` also covers, are the ones from outside that are written in lower case.
-const C_TYPE = /^(?:c_[a-z]+|[a-z][a-z0-9_]*_t)$/u;
-
 /** Whether a path that leads out of the repo may still end in repo code: a repo trait on an outside type. */
 function mayBeRepoMember(graph: ModuleGraph, path: readonly string[]): boolean {
-	const owner = path.at(-2);
+	const owner = path.slice(0, -1);
 	return (
-		owner !== undefined &&
+		owner.length > 0 &&
 		traitMembers(graph).has(path.at(-1)!) &&
-		// By convention a module is lower case and a type is not.
-		(/^[A-Z]/u.test(owner) ||
-			PRIMITIVES.has(owner) ||
-			C_TYPE.test(owner) ||
-			implOwners(graph).has(owner))
+		(mayBeTypeOutside(owner) || implOwners(graph).has(owner.at(-1)!))
 	);
 }
 
