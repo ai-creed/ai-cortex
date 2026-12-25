@@ -12,8 +12,8 @@ import {
 	type StdKind,
 } from "../../src/lib/rust/std-table.js";
 
-/** By the path of a module or an enum without its crate: the names in it. */
-export type StdItems = Record<string, Record<string, StdKind>>;
+/** By the path of a module or an enum without its crate: the names in it, each with what it is, and "macro" if it is one too. */
+export type StdItems = Record<string, Record<string, readonly StdKind[]>>;
 
 /** Who sees a name: everyone, the crate (or a part of it), or the module and those in it. */
 type Shown = { to: "all" | "crate" | "module" };
@@ -552,13 +552,13 @@ export function itemsOfStd(
 	}
 
 	/** What a name is that is found as each of `kinds`: in several crates, or under several `cfg`. */
-	function together(kinds: Set<StdKind>): StdKind {
+	function together(kinds: ReadonlySet<StdKind>): StdKind[] {
 		// A macro may have the name of something else.
-		if (kinds.size > 1) kinds.delete("macro");
-		const [kind] = kinds;
-		if (kinds.size === 1) return kind;
-		const isType = [...kinds].every((k) => k === "alias" || k === "type");
-		return isType ? "alias" : "untold";
+		const macro = kinds.has("macro") ? (["macro"] as const) : [];
+		const others = [...kinds].filter((kind) => kind !== "macro");
+		if (others.length < 2) return [...others, ...macro];
+		const isType = others.every((k) => k === "alias" || k === "type");
+		return [isType ? "alias" : "untold", ...macro];
 	}
 
 	const items: StdItems = {};
@@ -569,21 +569,22 @@ export function itemsOfStd(
 	): void {
 		const own = (items[at.join("::")] ??= {});
 		if (LEFT_OUT.has(at[0])) {
-			own[ALL_ELSE] = "untold";
+			own[ALL_ELSE] = ["untold"];
 			return;
 		}
 		const { names, isOpen } = shown(module);
-		if (isOpen) own[ALL_ELSE] = "untold";
+		if (isOpen) own[ALL_ELSE] = ["untold"];
 		for (const name of names) {
 			const found = named(module, name, new Set(), null);
-			const kinds = new Set(found.map((f) => kindOf(f)));
-			if (name in own) kinds.add(own[name]);
-			own[name] = together(kinds);
+			const kinds = found.map((f) => kindOf(f));
+			own[name] = together(new Set([...kinds, ...(own[name] ?? [])]));
 			for (const { module: inner, variants } of found) {
 				if (inner && !around.includes(inner))
 					write(inner, [...at, name], [...around, inner]);
 				if (variants)
-					items[[...at, name].join("::")] = Object.fromEntries(variants);
+					items[[...at, name].join("::")] = Object.fromEntries(
+						[...variants].map(([variant, kind]) => [variant, [kind]]),
+					);
 			}
 		}
 	}

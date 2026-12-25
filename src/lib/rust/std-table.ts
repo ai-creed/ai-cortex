@@ -28,18 +28,25 @@ export type StdKind =
 /** Stands for all the names of a module that are not listed, where there may be others. */
 export const ALL_ELSE = "*";
 
+/** What is in a module or an enum of std. */
+export type StdModule = {
+	kinds: ReadonlyMap<string, StdKind>;
+	macros: ReadonlySet<string>; // also those with the name of something else, as `vec` and `Debug` are
+};
+
 export const stdItems = (
 	record: Record<string, Partial<Record<StdKind, string>>>,
-): ReadonlyMap<string, ReadonlyMap<string, StdKind>> =>
+): ReadonlyMap<string, StdModule> =>
 	new Map(
-		Object.entries(record).map(([owner, lists]) => [
-			owner,
-			new Map(
-				Object.entries(lists).flatMap(([kind, list]) =>
-					list.split(" ").map((name) => [name, kind as StdKind] as const),
-				),
-			),
-		]),
+		Object.entries(record).map(([owner, { macro = "", ...others }]) => {
+			const macros = words(macro);
+			const kinds = new Map<string, StdKind>(
+				[...macros].map((name) => [name, "macro"]),
+			);
+			for (const [kind, list] of Object.entries(others))
+				for (const name of words(list)) kinds.set(name, kind as StdKind);
+			return [owner, { kinds, macros }];
+		}),
 	);
 
 /** "clone:ref clone_from:mut" */

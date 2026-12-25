@@ -1,21 +1,26 @@
+import type { Namespace } from "./module-graph.js";
 import { PRIMITIVES, STD_CRATES } from "./prelude.js";
 import { STD_ITEMS } from "./std-names.js";
-import { ALL_ELSE, type StdKind } from "./std-table.js";
+import { ALL_ELSE, type StdKind, type StdModule } from "./std-table.js";
+
+const moduleOfStd = ([, ...path]: readonly string[]): StdModule | undefined =>
+	STD_ITEMS.get(path.join("::"));
 
 /** What std has at a path. The table is of one version, so what it lacks may still be there. */
-export function kindInStd([, ...path]: readonly string[]): StdKind {
-	if (path.length === 0) return "module";
-	const owner = STD_ITEMS.get(path.slice(0, -1).join("::"));
-	return owner?.get(path.at(-1)!) ?? "untold";
+export function kindInStd(path: readonly string[]): StdKind {
+	if (path.length === 1) return "module";
+	return moduleOfStd(path.slice(0, -1))?.kinds.get(path.at(-1)!) ?? "untold";
 }
 
 /** Whether what std has at a path is in the namespace; null where the table does not tell. */
 export function isInStd(
 	path: readonly string[],
-	ns: "type" | "value",
+	ns: Namespace,
 ): boolean | null {
 	const kind = kindInStd(path);
 	if (kind === "untold") return null;
+	if (ns === "macro")
+		return moduleOfStd(path.slice(0, -1))?.macros.has(path.at(-1)!) ?? false;
 	if (kind === "macro" || kind === "both") return kind === "both";
 	return (kind === "value") === (ns === "value");
 }
@@ -27,12 +32,12 @@ export function isInStd(
 export function globOfStdBrings(
 	path: readonly string[],
 	name: string,
-	ns: "type" | "value",
+	ns: Namespace,
 ): boolean {
 	const listed = isInStd([...path, name], ns);
 	if (listed !== null) return listed;
-	const owner = STD_ITEMS.get(path.slice(1).join("::"));
-	return !owner || owner.has(name) || owner.has(ALL_ELSE);
+	const kinds = moduleOfStd(path)?.kinds;
+	return !kinds || kinds.has(name) || kinds.has(ALL_ELSE);
 }
 
 /** Whether a path from outside the repo may be another name for a type that has a name in std-table.ts. */

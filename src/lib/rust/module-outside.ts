@@ -44,19 +44,18 @@ export function keyInDependency(
 
 /**
  * Whether an outside path names something in the namespace, as a function is no type and a trait no value; null where
- * nothing tells. The source of `use dep::parse;` does not show whether that is a function or a module.
+ * nothing tells. The source of `use dep::parse;` does not show whether that is a function or a module, and a trait or a
+ * module of a dependency may have a macro of its name beside it.
  */
-function isIn(
-	{ path, isTrait }: Outside,
-	ns: "type" | "value",
-): boolean | null {
+function isIn({ path, isTrait }: Outside, ns: Namespace): boolean | null {
 	if (STD_CRATES.has(path[0])) return isInStd(path, ns);
+	if (ns === "macro") return null;
 	return isTrait || isOutsideModule(path) ? ns === "type" : null;
 }
 
 /** Whether an outside path certainly names something in the namespace, or else what stands behind it may be meant. */
 export const isCertain = (target: Outside, ns: Namespace): boolean =>
-	ns !== "macro" && isIn(target, ns) === true;
+	isIn(target, ns) === true;
 
 /** What the path of a `use` line in `module` means, or null where it certainly means nothing in the namespace. */
 export function outsideIn(
@@ -66,5 +65,5 @@ export function outsideIn(
 ): Outside | null {
 	const isTrait = keyInDependency(module, target.path) !== undefined;
 	const known = isTrait ? { ...target, isTrait } : target;
-	return ns !== "macro" && isIn(known, ns) === false ? null : known;
+	return isIn(known, ns) === false ? null : known;
 }

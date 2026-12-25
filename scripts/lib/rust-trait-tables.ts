@@ -721,15 +721,15 @@ function stdNames(tables: Tables): string {
 		`lists(${object(record, (list) => text(list.join(" ")))})`;
 	const byKind = (items: Tables["items"][string]): string => {
 		const names: Record<string, Set<string>> = {};
-		for (const [name, kind] of Object.entries(items))
-			(names[kind] ??= new Set()).add(name);
+		for (const [name, kinds] of Object.entries(items))
+			for (const kind of kinds) (names[kind] ??= new Set()).add(name);
 		return object(sorted(sortedSets(names)), (list) => text(list.join(" ")));
 	};
 	const unstable = Object.entries(tables.unstable).flatMap(([trait, methods]) =>
 		methods.map((method) => `${trait}.${method}`),
 	);
 	return `${header(`Read from the source of Rust ${tables.rustc}: core, alloc and std.`)}
-import { lists, methodForms, stdItems, type StdKind, traitMethods, words } from "./std-table.js";
+import { lists, methodForms, stdItems, type StdModule, traitMethods, words } from "./std-table.js";
 import type { OwnTraits, TraitMethods } from "./types.js";
 
 export const STD_TRAITS: TraitMethods = traitMethods(${object(tables.std, forms)});
@@ -743,7 +743,7 @@ export const STD_SELF_METHODS: ReadonlySet<string> = ${words(tables.selfMethods)
 export const STD_DYN_METHODS: ReadonlySet<string> = ${words(tables.dyn)};
 
 /** By the path of each public module and enum of std without its crate: what is in it. */
-export const STD_ITEMS: ReadonlyMap<string, ReadonlyMap<string, StdKind>> = stdItems(${object(tables.items, byKind)});
+export const STD_ITEMS: ReadonlyMap<string, StdModule> =stdItems(${object(tables.items, byKind)});
 
 export const SUPERTRAITS: ReadonlyMap<string, readonly string[]> = ${lists(tables.super)};
 

@@ -195,9 +195,11 @@ A new adapter handles `.rs` using the WASM grammar shipped in
   `use b::f;` hides the `f` of a glob only under the first.
 - What a path into `std` names is looked up in a table of the public names of `core`,
   `alloc` and `std`, never told by its letter case. So `use std::fmt;` hides no
-  function `fmt`, and `use std::os::raw::c_int;` hides no function `c_int`. A name
-  that the table lacks may be a function, a type or a module. A glob of a module in
-  the table brings what is listed and nothing else, one of any other module, such as
+  function `fmt`, and `use std::os::raw::c_int;` hides no function `c_int`. The table
+  tells also which names are macros, alone or beside something else, as `vec` and
+  `Debug` are. A name that it lacks may be a function, a type, a module or a macro. A
+  glob of a module in the table brings what is listed and nothing else, so
+  `pub use std::mem::*;` gives nothing called `sub`. One of any other module, such as
   `std::arch`, may bring any name. Of what comes from a crate that is not read the
   kind is open, except that a name in CamelCase counts as a type.
 - The table tells a trait from a type as well. `std::io::Error` and `std::fmt::Error`

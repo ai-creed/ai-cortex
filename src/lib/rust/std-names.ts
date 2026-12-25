@@ -5,7 +5,7 @@ import {
 	lists,
 	methodForms,
 	stdItems,
-	type StdKind,
+	type StdModule,
 	traitMethods,
 	words,
 } from "./std-table.js";
@@ -463,13 +463,10 @@ export const STD_DYN_METHODS: ReadonlySet<string> = words(
 );
 
 /** By the path of each public module and enum of std without its crate: what is in it. */
-export const STD_ITEMS: ReadonlyMap<
-	string,
-	ReadonlyMap<string, StdKind>
-> = stdItems({
+export const STD_ITEMS: ReadonlyMap<string, StdModule> = stdItems({
 	"": {
 		macro:
-			"assert assert_eq assert_matches assert_ne assert_unsafe_precondition cfg cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_matches debug_assert_ne derive eprint eprintln file format format_args format_args_nl gca hash_map impl_partial_eq impl_partial_eq_n impl_partial_eq_ord include include_bytes include_str line log_syntax matches module_path option_env pattern_type print println repetition_utils stringify test_binder_constraints thread_local todo trace_macros try unimplemented unreachable view_type write writeln",
+			"assert assert_eq assert_matches assert_ne assert_unsafe_precondition cfg cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_matches debug_assert_ne derive env eprint eprintln file format format_args format_args_nl gca hash_map impl_partial_eq impl_partial_eq_n impl_partial_eq_ord include include_bytes include_str line log_syntax matches module_path offload option_env panic pattern_type print println repetition_utils stringify test_binder_constraints thread_local todo trace_macros try unimplemented unreachable vec view_type write writeln",
 		module:
 			"__export alloc any arch array ascii asserting async_iter autodiff backtrace borrow boxed bstr cell char clone cmp collections contracts convert default env error f128 f16 f32 f64 ffi field fmt from fs future hash hint i128 i16 i32 i64 i8 index intrinsics io isize iter marker mem net num offload ops option os panic panicking pat path pin prelude primitive process profiling ptr random range rc result rt simd slice str string sync task thread time u128 u16 u32 u64 u8 ub_checks unicode unsafe_binder usize vec view wtf8",
 		untold: "is_x86_feature_detected",
@@ -540,11 +537,13 @@ export const STD_ITEMS: ReadonlyMap<
 	},
 	"char::CharCase": { both: "Lower Title Upper" },
 	clone: {
+		macro: "Clone",
 		trait: "Clone CloneToUninit Share TrivialClone UseCloned",
 		type: "AssertParamIsClone AssertParamIsCopy",
 	},
 	cmp: {
 		both: "Reverse",
+		macro: "Eq Ord PartialEq PartialOrd",
 		trait: "ClampBounds Eq Ord PartialEq PartialOrd",
 		type: "AssertParamIsEq Ordering",
 		value:
@@ -593,7 +592,7 @@ export const STD_ITEMS: ReadonlyMap<
 		type: "Infallible",
 		value: "identity",
 	},
-	default: { trait: "Default" },
+	default: { macro: "Default", trait: "Default" },
 	env: {
 		module: "consts",
 		type: "Args ArgsOs JoinPathsError SplitPaths VarError Vars VarsOs",
@@ -670,6 +669,7 @@ export const STD_ITEMS: ReadonlyMap<
 	fmt: {
 		alias: "Result",
 		both: "Error",
+		macro: "Debug",
 		trait:
 			"Binary Debug Display LowerExp LowerHex NumBufferTrait Octal Pointer UpperExp UpperHex Write",
 		type: "Alignment Arguments DebugAsHex DebugList DebugMap DebugSet DebugStruct DebugTuple Formatter FormattingOptions FromFn NumBuffer Sign",
@@ -692,6 +692,7 @@ export const STD_ITEMS: ReadonlyMap<
 		value: "async_drop_in_place get_context pending poll_fn ready",
 	},
 	hash: {
+		macro: "Hash",
 		trait: "BuildHasher Hash Hasher",
 		type: "BuildHasherDefault DefaultHasher RandomState SipHasher SipHasher13",
 	},
@@ -778,7 +779,7 @@ export const STD_ITEMS: ReadonlyMap<
 	},
 	marker: {
 		both: "PhantomData PhantomPinned",
-		macro: "CoercePointee ConstParamTy",
+		macro: "CoercePointee CoerceShared ConstParamTy Copy Reborrow",
 		trait:
 			"BikeshedGuaranteedNoDrop CoercePointeeValidated CoerceShared ConstParamTy_ Copy Destruct DiscriminantKind Freeze MetaSized PointeeSized Reborrow Send Sized StructuralPartialEq Sync Tuple Unpin UnsafeUnpin Unsize Variance",
 		type: "PhantomContravariant PhantomContravariantLifetime PhantomCovariant PhantomCovariantLifetime PhantomInvariant PhantomInvariantLifetime",
@@ -880,8 +881,8 @@ export const STD_ITEMS: ReadonlyMap<
 		trait: "NotAllOnesHelper",
 		untold: "*",
 	},
-	offload: { macro: "offload_kernel", module: "offload" },
-	"offload::offload": { macro: "offload_kernel", module: "offload" },
+	offload: { macro: "offload offload_kernel", module: "offload" },
+	"offload::offload": { macro: "offload offload_kernel", module: "offload" },
 	ops: {
 		alias: "Code",
 		both: "RangeFull Yeet",
@@ -1282,7 +1283,7 @@ export const STD_ITEMS: ReadonlyMap<
 	"prelude::rust_2015": {
 		both: "Err None Ok Some",
 		macro:
-			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
+			"Clone Copy Debug Default Eq Hash Ord PartialEq PartialOrd alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
 		trait:
 			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From Into IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString Unpin",
 		type: "Box Option Result String Vec",
@@ -1294,7 +1295,7 @@ export const STD_ITEMS: ReadonlyMap<
 	"prelude::rust_2018": {
 		both: "Err None Ok Some",
 		macro:
-			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
+			"Clone Copy Debug Default Eq Hash Ord PartialEq PartialOrd alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
 		trait:
 			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From Into IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString Unpin",
 		type: "Box Option Result String Vec",
@@ -1306,7 +1307,7 @@ export const STD_ITEMS: ReadonlyMap<
 	"prelude::rust_2021": {
 		both: "Err None Ok Some",
 		macro:
-			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
+			"Clone Copy Debug Default Eq Hash Ord PartialEq PartialOrd alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
 		trait:
 			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From FromIterator Into IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString TryFrom TryInto Unpin",
 		type: "Box Option Result String Vec",
@@ -1318,7 +1319,7 @@ export const STD_ITEMS: ReadonlyMap<
 	"prelude::rust_2024": {
 		both: "Err None Ok Some",
 		macro:
-			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
+			"Clone Copy Debug Default Eq Hash Ord PartialEq PartialOrd alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
 		trait:
 			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From FromIterator Future Into IntoFuture IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString TryFrom TryInto Unpin",
 		type: "Box Option Result String Vec",
@@ -1330,7 +1331,7 @@ export const STD_ITEMS: ReadonlyMap<
 	"prelude::rust_future": {
 		both: "Err None Ok Some",
 		macro:
-			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
+			"Clone Copy Debug Default Eq Hash Ord PartialEq PartialOrd alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
 		trait:
 			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From FromIterator Future Into IntoFuture IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString TryFrom TryInto Unpin",
 		type: "Box Option Result String Vec",
@@ -1342,7 +1343,7 @@ export const STD_ITEMS: ReadonlyMap<
 	"prelude::v1": {
 		both: "Err None Ok Some",
 		macro:
-			"Debug Hash alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
+			"Clone Copy Debug Default Eq Hash Ord PartialEq PartialOrd alloc_error_handler assert assert_eq assert_ne bench cfg cfg_accessible cfg_eval cfg_select column compile_error concat concat_bytes const_format_args dbg debug_assert debug_assert_eq debug_assert_ne define_opaque deref derive derive_const eii eii_declaration env eprint eprintln file format format_args global_allocator include include_bytes include_str line log_syntax matches module_path option_env panic pattern_type print println stringify test test_case thread_local todo trace_macros try type_ascribe unimplemented unreachable unsafe_eii vec write writeln",
 		trait:
 			"AsMut AsRef AsyncFn AsyncFnMut AsyncFnOnce Clone Copy Default DoubleEndedIterator Drop Eq ExactSizeIterator Extend Fn FnMut FnOnce From Into IntoIterator Iterator Ord PartialEq PartialOrd Send Sized Sync ToOwned ToString Unpin",
 		type: "Box Option Result String Vec",

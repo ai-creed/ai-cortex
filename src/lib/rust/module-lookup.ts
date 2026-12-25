@@ -164,7 +164,7 @@ const outsideBrings = (
 	name: string,
 	ns: Namespace,
 ): boolean =>
-	!STD_CRATES.has(path[0]) || ns === "macro" || globOfStdBrings(path, name, ns);
+	!STD_CRATES.has(path[0]) || globOfStdBrings(path, name, ns);
 
 /** A module that a lookup reads: the one that is asked, or the source of a glob. */
 type Seen = {

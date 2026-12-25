@@ -775,6 +775,52 @@ it.each<[string, string, string, string, string[]]>([
 	},
 );
 
+it.each<[string, string, string, string, string[]]>([
+	[
+		"nothing of the name",
+		"sub",
+		"pub mod sub {}",
+		"pub use std::mem::*;",
+		["a"],
+	],
+	["no glob", "sub", "pub mod sub {}", "", ["a"]],
+	["a macro", "matches", "pub mod matches {}", "pub use std::*;", ["a", "b"]],
+	["a module", "mem", "pub mod mem {}", "pub use std::*;", ["a", "b"]],
+	[
+		"a derive macro",
+		"Debug",
+		"pub trait Debug {}",
+		"pub use std::fmt::*;",
+		["a", "b"],
+	],
+	[
+		"a path that the table does not hold",
+		"sub",
+		"pub mod sub {}",
+		"pub use std::arch::*;",
+		["a", "b"],
+	],
+	[
+		"another crate",
+		"sub",
+		"pub mod sub {}",
+		"pub use dep::*;",
+		["a", "b"],
+	],
+])(
+	"asks the table of std what a glob brings to the other file of a module: %s",
+	(_n, name, a, b, want) => {
+		const found = edges({
+			"src/lib.rs":
+				'#[cfg(x)] #[path="a.rs"] mod m; #[cfg(not(x))] #[path="b.rs"] mod m; mod client;',
+			"src/a.rs": a,
+			"src/b.rs": b,
+			"src/client.rs": `#[cfg(x)] use crate::m::${name};`,
+		}).filter((edge) => edge.startsWith("src/client.rs"));
+		expect(found).toEqual(want.map((n) => `src/client.rs -> src/${n}.rs`));
+	},
+);
+
 const GATED = "#[cfg(x)] pub mod sub;";
 
 it.each<[string, string, string, string[]]>([

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isCertain } from "../../../../src/lib/rust/module-outside.js";
 import {
 	PRELUDE,
 	PRELUDE_TRAIT_MODULES,
@@ -57,27 +58,58 @@ describe("what std has at a path", () => {
 	});
 
 	it.each([
-		["std::mem", true, false],
-		["std::fmt::Write", true, false],
-		["std::option::Option::None", true, true],
-		["std::mem::swap", false, true],
-		["std::println", false, false],
-		["std::mem::other", null, null],
-	])("tells the namespaces of %s", (path, type, value) => {
+		["std", true, false, false],
+		["std::mem", true, false, false],
+		["std::vec", true, false, true],
+		["std::panic", true, false, true],
+		["std::fmt::Write", true, false, false],
+		["std::fmt::Debug", true, false, true],
+		["std::hash::Hash", true, false, true],
+		["std::prelude::v1::Clone", true, false, true],
+		["std::option::Option::None", true, true, false],
+		["std::mem::swap", false, true, false],
+		["std::println", false, false, true],
+		["std::ptr::addr_of", false, false, true],
+		["std::mem::other", null, null, null],
+	])("tells the namespaces of %s", (path, type, value, macro) => {
 		expect(isInStd(at(path), "type")).toBe(type);
 		expect(isInStd(at(path), "value")).toBe(value);
+		expect(isInStd(at(path), "macro")).toBe(macro);
 	});
 
 	it.each([
-		["a function", "std::mem", "swap", false, true],
-		["a type of C", "std::os::raw", "c_int", true, false],
-		["nothing", "std::mem", "go", false, false],
-		["something of a module that is not listed", "std::arch", "go", true, true],
-		["something of no known module", "std::other", "go", true, true],
-		["a variant", "std::cmp::Ordering", "Less", true, true],
-	])("tells what a glob brings: %s", (_n, owner, name, type, value) => {
+		["a function", "std::mem", "swap", false, true, false],
+		["a type of C", "std::os::raw", "c_int", true, false, false],
+		["nothing", "std::mem", "go", false, false, false],
+		[
+			"something of a module that is not listed",
+			"std::arch",
+			"go",
+			true,
+			true,
+			true,
+		],
+		["something of no known module", "std::other", "go", true, true, true],
+		["a variant", "std::cmp::Ordering", "Less", true, true, false],
+		["a macro", "std", "println", false, false, true],
+		["a module and a macro", "std", "vec", true, false, true],
+		["a trait and its derive", "std::fmt", "Debug", true, false, true],
+	])("tells what a glob brings: %s", (_n, owner, name, type, value, macro) => {
 		expect(globOfStdBrings(at(owner), name, "type")).toBe(type);
 		expect(globOfStdBrings(at(owner), name, "value")).toBe(value);
+		expect(globOfStdBrings(at(owner), name, "macro")).toBe(macro);
+	});
+
+	it.each([
+		["std::vec", true, true],
+		["std::mem", true, false],
+		["std::println", false, true],
+		["std::mem::other", false, false],
+		["dep::Serialize", false, false],
+	])("tells what an import of %s certainly brings", (path, type, macro) => {
+		const target = { kind: "outside" as const, path: at(path) };
+		expect(isCertain(target, "type")).toBe(type);
+		expect(isCertain(target, "macro")).toBe(macro);
 	});
 
 	it.each([
