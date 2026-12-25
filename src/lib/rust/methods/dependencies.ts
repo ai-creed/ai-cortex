@@ -1,6 +1,7 @@
 import type { Node } from "web-tree-sitter";
+import type { FileDecls } from "../declarations.js";
 import { DEP_TRAITS } from "../dep-traits.js";
-import { modulesAt, segmentsIn } from "../module-graph.js";
+import { addTo, modulesAt, segmentsIn } from "../module-graph.js";
 import {
 	outsideImports,
 	resolvePath,
@@ -85,38 +86,66 @@ function genericsAround(node: Node, source: string): Set<string> {
 	return names;
 }
 
-/**
- * The paths from outside the repo that are written where only a type can stand. A trait cannot stand there since
- * edition 2021, which makes what such a path names a type.
- */
-function outsideTypes(index: MethodIndex): ReadonlySet<string> {
-	let found = index.cache.get("outsideTypes") as Set<string> | undefined;
-	if (found) return found;
-	found = new Set();
-	const { graph } = index;
-	for (const file of graph.files.values()) {
-		const nodes = nodesOf(
-			file.tree,
-			"type_identifier",
-			"scoped_type_identifier",
-		);
-		for (const node of nodes) {
-			if (!isTypePosition(node)) continue;
-			const segments = segmentsIn(node, file.source);
-			if (!segments) continue;
-			if (genericsAround(node, file.source).has(segments[0])) continue;
-			const scope = scopeAround(file, node);
-			const modules = modulesAt(graph, scope.file, scope.modPath);
-			const isLate = modules.every(
-				(m) => Number(m.crate.crate?.edition ?? 0) >= 2021,
-			);
-			if (modules.length === 0 || !isLate) continue;
-			const resolved = resolvePath(graph, scope, segments, "type");
-			if (resolved.kind === "outside") found.add(resolved.path.join("::"));
-		}
+/** `at`: the offsets of each name of a type in the files, which take less memory than the nodes. */
+type TypesWritten = {
+	at: ReadonlyMap<string, readonly { file: FileDecls; start: number }[]>;
+	aliases: ReadonlySet<string>; // what the `use` lines call something with `as`
+};
+
+/** The names of types that the repo writes. */
+function typesWritten(index: MethodIndex): TypesWritten {
+	const known = index.cache.get("typesWritten") as TypesWritten | undefined;
+	if (known) return known;
+	const at = new Map<string, { file: FileDecls; start: number }[]>();
+	const aliases = new Set<string>();
+	for (const file of index.graph.files.values()) {
+		for (const node of nodesOf(file.tree, "type_identifier"))
+			addTo(at, nameIn(file.source, node), { file, start: node.startIndex });
+		for (const { alias } of [...file.uses, ...file.localUses])
+			if (alias) aliases.add(alias);
 	}
-	index.cache.set("outsideTypes", found);
+	const found = { at, aliases };
+	index.cache.set("typesWritten", found);
 	return found;
+}
+
+/** The paths from outside the repo that a type called `name`, as it is written, means where only a type can stand. */
+function outsideTypes(index: MethodIndex, name: string): ReadonlySet<string> {
+	const key = `outsideTypes\0${name}`;
+	const known = index.cache.get(key) as Set<string> | undefined;
+	if (known) return known;
+	const found = new Set<string>();
+	const { graph } = index;
+	for (const { file, start } of typesWritten(index).at.get(name) ?? []) {
+		const last = file.tree.rootNode.descendantForIndex(start, start + 1)!;
+		const { parent } = last;
+		// The name is the last part of a path, which is a type as a whole.
+		const node = parent?.type === "scoped_type_identifier" ? parent : last;
+		if (!isTypePosition(node)) continue;
+		const segments = segmentsIn(node, file.source);
+		if (!segments) continue;
+		if (genericsAround(node, file.source).has(segments[0])) continue;
+		const scope = scopeAround(file, node);
+		const modules = modulesAt(graph, scope.file, scope.modPath);
+		const isLate = modules.every(
+			(m) => Number(m.crate.crate?.edition ?? 0) >= 2021,
+		);
+		if (modules.length === 0 || !isLate) continue;
+		const resolved = resolvePath(graph, scope, segments, "type");
+		if (resolved.kind === "outside") found.add(resolved.path.join("::"));
+	}
+	index.cache.set(key, found);
+	return found;
+}
+
+/**
+ * Whether the repo writes a path from outside where only a type can stand. A trait cannot stand there since edition 2021,
+ * which makes what such a path names a type. Only an `as` gives it another last name than it has.
+ */
+function isOutsideType(index: MethodIndex, path: readonly string[]): boolean {
+	const whole = path.join("::");
+	const names = new Set([path.at(-1)!, ...typesWritten(index).aliases]);
+	return [...names].some((name) => outsideTypes(index, name).has(whole));
 }
 
 export type Dependencies = {
@@ -200,7 +229,7 @@ function readDependencies(
 			brought.glob ||
 			!(
 				isWritten(index, refOfPath(brought.path), name) ||
-				outsideTypes(index).has(brought.path.join("::"))
+				isOutsideType(index, brought.path)
 			);
 	}
 	return { traits: [...traits.values()], open };
