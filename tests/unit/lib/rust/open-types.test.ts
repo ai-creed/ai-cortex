@@ -395,6 +395,16 @@ macro_rules! items { ($($i:item)*) => { $($i)* } }`;
 		by one in the impl of an alias of it with a marker | type Q = dyn Send + D; impl Q { gen!(); } | ::go
 		by one that is given an alias with a parameter | type Id<X> = X; imp!(Id<dyn D>); | ::go
 		by one that is given an alias of a macro for it | al!(Q, dyn D); imp!(Q); | ::go
+		by one that is given it under another name | use crate::D as Q; imp!(dyn Q); | ::go
+		by one that is given it under a second name | use crate::D as P; use P as Q; imp!(dyn Q); | ::go
+		by one that is given it under another name with a marker | use crate::D as Q; imp!(dyn Send + Q); | ::go
+		by one that is given an alias of it under another name | use crate::D as Q; type A = dyn Q; imp!(A); | ::go
+		by one that is given it under a name of a macro | macro_rules! us { ($t:ident, $a:ident) => { use crate::$t as $a; } } us!(D, Q); imp!(dyn Q); | ::go
+		by one in the impl of it under another name | use crate::D as Q; impl dyn Q { gen!(); } | ::go
+		by one of another crate in the impl of it under another name | use crate::D as Q; impl dyn Q { dep::gen!(); } | ::go
+		by one of another crate that is given it | dep::imp!(dyn D); | ::go
+		by one of another crate that is given it under another name | use crate::D as Q; dep::imp!(dyn Q); | ::go
+		but not by one that is given another under another name | use crate::E as Q; imp!(dyn Q); | src/lib.rs::D.go
 		but not by one that is given another | imp!(dyn E); | src/lib.rs::D.go
 		but not by one that is given it and writes another | oth!(dyn D); | src/lib.rs::D.go
 		but not by one that is given it and writes no impl | size!(dyn D); | src/lib.rs::D.go
@@ -413,6 +423,70 @@ macro_rules! items { ($($i:item)*) => { $($i)* } }`;
 				),
 			).toEqual([row]);
 	});
+
+	const FOR_OBJECT = "{ impl $t { pub fn go(&self) {} } }";
+	it.each(
+		table(`
+		a box | (Box<$t:ty>) => # | Box<dyn D>
+		a box by its path | (std::boxed::Box<$t:ty>) => # | std::boxed::Box<dyn D>
+		a reference | (&$t:ty) => # | &dyn D
+		a mutable reference | (&mut $t:ty) => # | &mut dyn D
+		a reference with a lifetime | (&'static $t:ty) => # | &'static dyn D
+		a reference with any lifetime | (&$l:lifetime $t:ty) => # | &'static dyn D
+		a pointer | (*const $t:ty) => # | *const dyn D
+		a box in a list | ($(Box<$t:ty>),*) => { $(impl $t { pub fn go(&self) {} })* } | Box<dyn D>
+		a box of its name | (Box<dyn $n:ident>) => { impl dyn $n { pub fn go(&self) {} } } | Box<dyn D>
+		a box as tokens | ($b:tt $l:tt $t:ty > ) => # | Box<dyn D>
+		a reference as a token | ($r:tt $t:ty) => # | &dyn D
+		tokens one by one | ($($r:tt)? ; $($t:tt),*) => { impl $($t)* { pub fn go(&self) {} } } | ; dyn, D
+		a word and the rest | ($b:ident $($t:tt)*) => { impl Id $($t)* { pub fn go(&self) {} } } | Box<dyn D>
+		a box in one of two rules | ($a:ident) => {}; (Box<$t:ty>) => # | Box<dyn D>`),
+	)(
+		"may get the method for a trait object that rules take out of %s",
+		async (_n, rule, given) => {
+			const rules = `type Id<X> = X; macro_rules! un { ${rule.replaceAll("#", FOR_OBJECT)} }`;
+			const traits =
+				"pub trait D {} pub trait U { fn go(&self); } impl U for dyn D { fn go(&self) {} }";
+			const call = "let x: &'static dyn D = make(); x.go();";
+			for (const items of [
+				`un!(${given});`,
+				`macro_rules! two { ($($t:tt)*) => { un!($($t)*); } } two!(${given});`,
+			])
+				expect(await run(`${traits} ${rules} ${items}`, call, "go")).toEqual([
+					"::go",
+				]);
+		},
+	);
+
+	it.each(
+		table(`
+		by rules that name it | macro_rules! mk { () => { un!(Box<dyn D>); } } mk!(); | ::go
+		by rules that hand it to a macro that they are given | macro_rules! mk { ($m:ident) => { $m!(Box<dyn D>); } } mk!(un); | ::go
+		by a macro that it is given | macro_rules! run { ($m:ident $($t:tt)*) => { $m!($($t)*); } } run!(un Box<dyn D>); | ::go
+		by one that writes the word dyn | macro_rules! mk { ($n:ident) => { impl dyn $n { gen!(); } } } mk!(D); | ::go
+		by one that writes the word dyn in front of a path | macro_rules! mk { ($($n:ident)::+) => { impl dyn $($n)::+ { gen!(); } } } mk!(crate::D); | ::go
+		but not by one that writes the word dyn for another | macro_rules! mk { ($n:ident) => { impl dyn $n { gen!(); } } } mk!(E); | src/lib.rs::D.go
+		but not by one that writes the word dyn in front of its own | pub mod n { pub trait O {} } macro_rules! mk { ($n:ident) => { impl dyn $crate::n::O { gen!(); } } } mk!(D); | src/lib.rs::D.go
+		by a renamed one | use un as v; v!(Box<dyn D>); | ::go
+		by one that hands it to another crate | macro_rules! mk { (Box<$t:ty>) => { dep::mk!($t); } } mk!(Box<dyn D>); | ::go
+		by one that hands the trait to one which writes the word dyn | macro_rules! mk { ($n:ident) => { impl dyn $n { gen!(); } } } macro_rules! two { () => { mk!(D); } } two!(); | ::go
+		but not by rules that name the trait beside a box that they take apart | macro_rules! mk { (Box<$t:ty>) => { impl D for Box<$t> { gen!(); } } } mk!(Box<K>); | src/lib.rs::D.go
+		but not in one that takes the whole box | macro_rules! mk { ($t:ty) => { impl Mark for $t { gen!(); } } } mk!(Box<dyn D>); | src/lib.rs::D.go
+		but not in one that hands on the whole box | macro_rules! mk { ($t:ty) => { impl Mark for $t { gen!(); } } } macro_rules! two { ($t:ty) => { mk!($t); } } two!(&'static dyn D); | src/lib.rs::D.go
+		but not in items | items! { pub fn go(_: &dyn D, _: Box<dyn D>) {} } | src/lib.rs::D.go
+		but not in tokens that stay as they are | tts! { pub fn go(_: &dyn D, _: Box<dyn D>) {} } | src/lib.rs::D.go`),
+	)(
+		"may get the method for a trait object in a box, %s",
+		async (_n, items, row) => {
+			const traits =
+				"pub trait Mark {} pub trait D {} pub trait U { fn go(&self); } impl U for dyn D { fn go(&self) {} }";
+			const un = `macro_rules! un { (Box<$t:ty>) => ${FOR_OBJECT} }`;
+			const call = "let x: &dyn D = make(); x.go();";
+			expect(
+				await run(`${traits} ${RULES} ${un} ${items}`, call, "go"),
+			).toEqual([row]);
+		},
+	);
 
 	it.each(
 		table(`

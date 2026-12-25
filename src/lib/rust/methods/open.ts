@@ -6,12 +6,14 @@ import {
 	type FileDecls,
 	type ImplDecl,
 } from "../declarations.js";
-import { isIdentifier, lexRust, type Token } from "../lexer.js";
+import { lexRust } from "../lexer.js";
 import {
 	aliasesGiven,
+	isMakingObjects,
 	isRead,
 	macrosRun,
 	mayImplement,
+	mayMakeObject,
 	renamingMacros,
 	writesImpl,
 } from "../macro-calls.js";
@@ -22,6 +24,7 @@ import { implTypes } from "../module-lookup.js";
 import { nodesOf } from "../nodes.js";
 import { heldBy, isTooDeep } from "../source.js";
 import { words } from "../std-table.js";
+import { isObject, namesOf, objectOf, traitOf } from "../trait-objects.js";
 import {
 	GIVEN_FUNCTION,
 	isDeclaredByMacro,
@@ -70,39 +73,22 @@ type Renamed = {
 const textIn = (source: string, node: Node): string =>
 	source.slice(node.startIndex, node.endIndex);
 
-const objectOf = (trait: string): string => `dyn ${trait}`;
-const isObject = (name: string): boolean => name.startsWith("dyn ");
+const namesIn = (text: string, isApart = false): string[] =>
+	namesOf(lexRust(text), isApart);
 
-const BEHIND_OBJECT = words(") ] } { , ; = =>");
-const POINTERS = words(
-	"Box Rc Arc Weak NonNull Cell RefCell UnsafeCell Mutex RwLock ManuallyDrop PhantomData",
-);
-
-/** Whether the type at `i` is only what a reference or a type of std points to, and so not the type of an `impl`. */
-function isPointedTo(tokens: readonly Token[], i: number): boolean {
-	const last = tokens[i - 1];
-	if (!last) return false;
-	const textAt = (at: number): string => tokens[at]?.text ?? "";
-	if (last.text === "<")
-		return POINTERS.has(textAt(textAt(i - 2) === "::" ? i - 3 : i - 2));
-	const isLifetime = last.end - last.start > last.text.length;
-	return isLifetime || ["&", "mut", "const"].includes(last.text);
-}
-
-/** The names in some tokens. A trait object that may be the type of an `impl` has two, as `D` and `dyn D`. */
-function namesOf(tokens: readonly Token[]): string[] {
-	const plain = (token: Token): string => token.text.replace(/^r#/u, "");
-	const names = tokens.filter(isIdentifier).map(plain);
-	let isInObject = false;
-	for (const [i, token] of tokens.entries())
-		if (token.text === "dyn") isInObject = !isPointedTo(tokens, i);
-		else if (BEHIND_OBJECT.has(token.text)) isInObject = false;
-		else if (isInObject && isIdentifier(token))
-			names.push(objectOf(plain(token)));
+/** The names in the rules of a macro. `isApart`: what these give to another macro may be taken apart. */
+function namesInRules(text: string, isApart: boolean): Set<string> {
+	const names = new Set(namesIn(text));
+	if (!isApart) return names;
+	const tokens = Tokens.of(text);
+	let end = 0;
+	const given = tokens.list.filter(({ text }, i) => {
+		if (text === "!") end = Math.max(end, tokens.closers.get(i + 1) ?? 0);
+		return i < end;
+	});
+	for (const name of namesOf(given, true)) names.add(name);
 	return names;
 }
-
-const namesIn = (text: string): string[] => namesOf(lexRust(text));
 
 /** The names that a macro is given alone. */
 function aloneIn(text: string): ReadonlySet<string> {
@@ -227,8 +213,8 @@ function addGiven(
 	into: Openness,
 ): void {
 	const { graph } = index;
-	const wordsIn = (node: Node | null): Set<string> =>
-		new Set(node ? namesIn(textIn(file.source, node)) : []);
+	const wordsIn = (node: Node | null, isApart = false): Set<string> =>
+		new Set(node ? namesIn(textIn(file.source, node), isApart) : []);
 	const addNames = (names: ReadonlySet<string>): void => {
 		for (const name of names) into.names.add(name);
 	};
@@ -255,34 +241,37 @@ function addGiven(
 			continue;
 		}
 		if (node.type === "macro_definition") {
-			const words = wordsIn(node);
 			for (const name of wordsIn(node.childForFieldName("name"))) {
+				const text = textIn(file.source, node);
+				const words = namesInRules(text, isMakingObjects(graph, name));
 				if (writesImpl(graph, name)) addTo(into.rules, name, words);
 				if (isRead(graph, name)) addShown({ macros: null, words });
 				else addNames(words);
 			}
 			continue;
 		}
-		const macros = macrosRun(graph, file, node);
 		const given = heldBy(node);
-		const words = wordsIn(given);
-		if (given) {
-			const writers = (macros ?? []).filter((m) => renaming.has(m));
-			const text = textIn(file.source, given);
-			const aliases = aliasesGiven(graph, text, writers);
-			if (writers.length > 0 || aliases.length > 0)
-				into.renamed.push({ aliases, words, writers });
-		}
+		if (!given) continue;
+		const macros = macrosRun(graph, file, node);
+		const text = textIn(file.source, given);
+		const writers = (macros ?? []).filter((m) => renaming.has(m));
+		const aliases = aliasesGiven(graph, text, writers);
+		const isRenaming = writers.length > 0 || aliases.length > 0;
 		const isValue = !isTooDeep(node) && !mayImplement(graph, file, node);
 		const isPlain = isValue && isInFunction(node);
 		// An `impl` in a body holds everywhere, so a call there is passed over only if all that it runs is read. One of std
 		// that runs none of the repo writes nothing of its own.
-		if (macros && (isPlain || (isValue && macros.length === 0))) continue;
-		if (!given) continue;
+		const isPassed = macros && (isPlain || (isValue && macros.length === 0));
+		if (isPassed && !isRenaming) continue;
+		const isApart = mayMakeObject(graph, file, node);
+		const words = wordsIn(given, isApart);
+		if (isRenaming) into.renamed.push({ aliases, words, writers });
+		if (isPassed) continue;
 		if (macros) addShown({ macros, words });
-		// Most macros in a body are given values or code, which name types for other reasons.
-		else if (isPlain) addNames(aloneIn(textIn(file.source, given)));
-		else addNames(wordsIn(node));
+		// Most macros in a body are given values or code, which name types for other reasons, but not objects.
+		else if (isPlain)
+			addNames(new Set([...aloneIn(text), ...[...words].filter(isObject)]));
+		else addNames(wordsIn(node, isApart));
 	}
 }
 
@@ -318,7 +307,7 @@ function read(index: MethodIndex): Openness {
 	// A macro may be given another name of what it adds to.
 	for (const calls of [given, fills])
 		for (const [word, own] of [...calls]) {
-			const all = standFor(originals.get(word) ?? [], originals);
+			const all = standFor([word], originals);
 			all.delete(word);
 			for (const name of all)
 				calls.set(name, [...(calls.get(name) ?? []), ...own]);
@@ -331,22 +320,29 @@ function read(index: MethodIndex): Openness {
 	// A macro that is given one whose rules are not read may run it for what stands in its own rules. The set grows while
 	// it is read.
 	for (const name of names) {
-		for (const next of behind.get(name) ?? []) names.add(next);
+		for (const next of behindName(behind, name)) names.add(next);
 		for (const words of rules.get(name) ?? [])
 			for (const word of words) names.add(word);
 	}
 	return open;
 }
 
+type Behind = ReadonlyMap<string, readonly string[]>;
+
+/** What a name may stand for by one step. With another name of its trait an object has another one too. */
+function behindName(behind: Behind, name: string): readonly string[] {
+	const own = behind.get(name) ?? [];
+	if (!isObject(name)) return own;
+	const traits = behind.get(traitOf(name)) ?? [];
+	return [...own, ...traits.map((t) => (isObject(t) ? t : objectOf(t)))];
+}
+
 /** `names`, and all that they may stand for. */
-function standFor(
-	names: Iterable<string>,
-	behind: ReadonlyMap<string, readonly string[]>,
-): Set<string> {
+function standFor(names: Iterable<string>, behind: Behind): Set<string> {
 	const all = new Set(names);
 	// The set grows while it is read.
 	for (const name of all)
-		for (const next of behind.get(name) ?? []) all.add(next);
+		for (const next of behindName(behind, name)) all.add(next);
 	return all;
 }
 
@@ -365,13 +361,14 @@ function behindAliases(
 			words !== own &&
 			(words.has("impl") ||
 				(macros?.some((m) => writesImpl(graph, m)) ?? false));
-		for (const call of [
-			...(given.get(alias) ?? []).filter(writes),
-			...(fills.get(alias) ?? []),
-			...(headers.get(alias) ?? []),
-		])
-			if (call) addTo(doubts, call, alias);
-			else names.add(alias);
+		for (const name of [alias, objectOf(alias)])
+			for (const call of [
+				...(given.get(name) ?? []).filter(writes),
+				...(fills.get(name) ?? []),
+				...(headers.get(name) ?? []),
+			])
+				if (call) addTo(doubts, call, name);
+				else names.add(name);
 	};
 	for (const [macro, { aliases, names, runs }] of renamingMacros(graph)) {
 		for (const alias of aliases) {

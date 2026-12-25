@@ -524,6 +524,24 @@ it.each<[string, Record<string, string>, string, (number | string)[], string?]>(
 			UNPROVED,
 		],
 		[
+			"a method beside one that a macro writes for a trait object under another name",
+			{
+				[LIB]:
+					"macro_rules! imp { ($t:ty) => { impl $t { pub fn go(&self) {} } } }\npub trait D {}\npub trait U { fn go(&self) {} }\nimpl U for dyn D {}\nuse crate::D as Q;\nimp!(dyn Q);\nfn run(x: &'static dyn D) { x.go(); }\n",
+			},
+			"U.go",
+			UNPROVED,
+		],
+		[
+			"a method beside one that a macro writes for a trait object in a box",
+			{
+				[LIB]:
+					"macro_rules! un { (Box<$t:ty>) => { impl $t { pub fn go(&self) {} } } }\npub trait D {}\npub trait U { fn go(&self) {} }\nimpl U for dyn D {}\nun!(Box<dyn D>);\nfn run(x: &'static dyn D) { x.go(); }\n",
+			},
+			"U.go",
+			UNPROVED,
+		],
+		[
 			"a method that a function in the arguments of a macro calls",
 			{
 				[LIB]:

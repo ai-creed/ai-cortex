@@ -54,6 +54,7 @@ import { nodesOf } from "./nodes.js";
 import { STD_CRATES } from "./prelude.js";
 import { heldBy, isTooDeep, LISTED_MACROS } from "./source.js";
 import { words } from "./std-table.js";
+import { hasLoneDyn, makesObject } from "./trait-objects.js";
 
 type Source = Pick<FileDecls, "file" | "source">;
 
@@ -72,6 +73,7 @@ type Macros = Known & {
 	definitions: ReadonlyMap<string, readonly Definition[]>;
 	outcomes: ReadonlyMap<string, Outcome>;
 	implementing: ReadonlySet<string>; // those that may write an `impl`
+	making: ReadonlySet<string>; // those that may make an object of a trait that they are given otherwise
 	opaque: ReadonlySet<string>; // those that may run a macro whose rules are not read
 	renaming: ReadonlyMap<string, Renaming>; // those that may write an alias
 };
@@ -489,8 +491,9 @@ function renamingOf(all: Map<string, Renaming>, macro: string): Renaming {
 function textsRead(
 	known: Known,
 	definitions: ReadonlyMap<string, readonly Definition[]>,
-): Pick<Macros, "implementing" | "opaque" | "renaming"> {
+): Pick<Macros, "implementing" | "making" | "opaque" | "renaming"> {
 	const implementing = new Set<string>();
+	const making = new Set<string>();
 	const opaque = new Set<string>();
 	const renaming = new Map<string, Renaming>();
 	const calls = new Map<string, InnerCall[]>();
@@ -508,6 +511,12 @@ function textsRead(
 		for (const definition of list) addTo(byFile, definition.tokens, definition);
 		// What another macro writes into its rules does not show.
 		if (list.some((d) => d.isNested)) opaque.add(name);
+		const mayMake = list.some(
+			({ tokens, open }) =>
+				textsOf(tokens, open)?.some((rule) => makesObject(rule, tokens)) ??
+				true,
+		);
+		if (mayMake) making.add(name);
 	}
 	for (const [tokens, list] of byFile) {
 		const starts = new Map(list.map((d) => [d.open, d.name]));
@@ -544,13 +553,13 @@ function textsRead(
 		}
 	}
 	// The sets grow while they are read.
-	for (const macros of [implementing, opaque])
+	for (const macros of [implementing, making, opaque])
 		for (const name of macros)
 			for (const by of naming.get(name) ?? []) macros.add(by);
 	addRenaming(renaming, calls);
 	for (const [name, found] of renaming)
 		found.names = names.get(name) ?? new Set();
-	return { implementing, opaque, renaming };
+	return { implementing, making, opaque, renaming };
 }
 
 function rootsOf(graph: ModuleGraph): Roots {
@@ -975,22 +984,49 @@ export function aliasesGiven(
 	return tokens.list.flatMap((_, i) => read(i) ?? []);
 }
 
-/** Whether the macro call at `node` may write an `impl`. */
-export function mayImplement(
+/**
+ * Whether the macro call at `node` may run one of the macros of the kind, by its name or by one in its arguments, or has
+ * arguments of which `also` is true.
+ */
+function mayRun(
 	graph: ModuleGraph,
 	file: FileDecls,
 	node: Node,
+	kind: "implementing" | "making",
+	also: (tokens: Tokens) => boolean,
 ): boolean {
 	const tree = heldBy(node);
 	if (!tree) return true;
 	const all = macrosOf(graph);
 	const path = segmentsIn(node.childForFieldName("macro"), file.source);
 	const known = knownAt(all, file, node.startIndex);
-	const mayWrite = (name: string): boolean => all.implementing.has(name);
-	if (path && meaningsOf(known, path).own.some(mayWrite)) return true;
+	const isOne = (name: string): boolean => all[kind].has(name);
+	if (path && meaningsOf(known, path).own.some(isOne)) return true;
 	const tokens = Tokens.of(textIn(file.source, tree));
 	return (
-		tokens.list.some((_, i) => isImpl(tokens, i)) ||
-		macrosIn(known, wordsAt(tokens, 1, tokens.list.length)).some(mayWrite)
+		also(tokens) ||
+		macrosIn(known, wordsAt(tokens, 1, tokens.list.length)).some(isOne)
 	);
 }
+
+/** Whether the macro call at `node` may write an `impl`. */
+export const mayImplement = (
+	graph: ModuleGraph,
+	file: FileDecls,
+	node: Node,
+): boolean =>
+	mayRun(graph, file, node, "implementing", (tokens) =>
+		tokens.list.some((_, i) => isImpl(tokens, i)),
+	);
+
+/** Whether the macro call at `node` may make an object of a trait that it is given in another way. */
+export const mayMakeObject = (
+	graph: ModuleGraph,
+	file: FileDecls,
+	node: Node,
+): boolean =>
+	mayRun(graph, file, node, "making", ({ list }) => hasLoneDyn(list));
+
+/** Whether a macro of the repo may make an object of a trait that is named in its rules in another way. */
+export const isMakingObjects = (graph: ModuleGraph, macro: string): boolean =>
+	macrosOf(graph).making.has(macro);
