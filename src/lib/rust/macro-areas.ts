@@ -1,6 +1,7 @@
 // In which crates of the repo the text of a macro may be written.
 import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "./attributes.js";
+import { broughtFiles } from "./brought-files.js";
 import { attributesOf, type FileDecls } from "./declarations.js";
 import { type CrateContext, type ModuleGraph, textIn } from "./module-graph.js";
 import { around, nest, type Nested } from "./nested.js";
@@ -50,6 +51,7 @@ export class Areas {
 			const crates = this.cratesOf.get(file) ?? new Set();
 			this.cratesOf.set(file, crates.add(crate));
 		}
+		while (this.addBrought());
 		this.all = this.of(new Set(this.filesOf.keys()));
 	}
 
@@ -98,26 +100,48 @@ export class Areas {
 		return found;
 	}
 
-	/** `area` and all crates that depend on one of it, also through another one. */
-	private withCallers(area: Area): Area {
-		let wider = this.wider.get(area);
-		if (!wider) {
-			const found = new Set(area.crates);
-			const mayCall = ({ crate }: CrateContext): boolean =>
-				crate !== null &&
-				(crate.unclear.size > 0 ||
-					[...crate.names.values()].some((root) => {
-						const library = this.graph.libraries.get(root);
-						return library !== undefined && found.has(library);
-					}));
-			for (let size = -1; size !== found.size; ) {
-				size = found.size;
-				for (const crate of this.filesOf.keys())
-					if (mayCall(crate)) found.add(crate);
-			}
-			wider = this.of(found);
-			this.wider.set(area, wider);
+	/** Adds to the crates of a file those of each other one that may bring it unseen. Tells whether it had others. */
+	private addBrought(): boolean {
+		let isChanged = false;
+		const brought = broughtFiles(this.graph.files, this.cratesOf);
+		for (const [{ file, source }, files] of brought) {
+			const own = this.cratesOf.get(file)!;
+			// The macro that brings them may be called from another crate.
+			const isExported = /\bmacro_export\b/u.test(source);
+			for (const crate of isExported ? this.callersOf(own) : own)
+				for (const to of files) {
+					const crates = this.cratesOf.get(to)!;
+					isChanged ||= !crates.has(crate);
+					crates.add(crate);
+					this.filesOf.get(crate)!.add(to);
+				}
 		}
+		return isChanged;
+	}
+
+	/** `crates`, and all that depend on one of them, also through another one. */
+	private callersOf(
+		crates: ReadonlySet<CrateContext>,
+	): ReadonlySet<CrateContext> {
+		const found = new Set(crates);
+		const mayCall = ({ crate }: CrateContext): boolean =>
+			crate !== null &&
+			(crate.unclear.size > 0 ||
+				[...crate.names.values()].some((root) => {
+					const library = this.graph.libraries.get(root);
+					return library !== undefined && found.has(library);
+				}));
+		for (let size = -1; size !== found.size; ) {
+			size = found.size;
+			for (const crate of this.filesOf.keys())
+				if (mayCall(crate)) found.add(crate);
+		}
+		return found;
+	}
+
+	private withCallers(area: Area): Area {
+		const wider = this.wider.get(area) ?? this.of(this.callersOf(area.crates));
+		this.wider.set(area, wider);
 		return wider;
 	}
 

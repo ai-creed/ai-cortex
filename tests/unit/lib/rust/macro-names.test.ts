@@ -1089,6 +1089,39 @@ pub fn run() { info!(def, helper); helper(); }`,
 		},
 	);
 
+	const SAY_NOTHING = "macro_rules! say { ($($t:tt)*) => {} }";
+
+	it("does not know log in the rules of a file that another crate includes", async () => {
+		const source = `#[macro_use] mod inc { include!("../../app/src/m.rs"); } use dep::log; mod k { ${SAY_NOTHING} } ${YZ} fn run() { let x = Z; say!(bind, x); x.go(); }`;
+		const files = workspace(
+			member("app", LOG, "#[macro_use] mod m;"),
+			member("lib2", `dep = "1"\n${LOG}`, source),
+			{ "app/src/m.rs": SAY },
+		);
+		expect(await callsOf(files, "lib2/src/lib.rs::run", "go")).toEqual([
+			"::go",
+		]);
+	});
+
+	it.each([
+		["another log", "pub use dep::log;", "::go"],
+		["the same log", "pub use log;", "app/src/shared.rs::Z.go"],
+	])(
+		"knows log in a file that a macro brings to the library too by %s there",
+		async (_n, line, want) => {
+			const say = SAY.replace("log::info", "crate::log::info");
+			const files = {
+				...workspace(
+					member("app", `dep = "1"\n${LOG}`, `cfg! { mod shared; } ${line}`),
+				),
+				"app/src/main.rs": "mod shared; pub use log; fn main() {}",
+				"app/src/shared.rs": `${say} ${YZ} pub fn run() { let x = Z; say!(bind, x); x.go(); }`,
+			};
+			const caller = "app/src/shared.rs::run";
+			expect(await callsOf(files, caller, "go")).toEqual([want]);
+		},
+	);
+
 	it("reads the rules of a crate of the repo that is named log", async () => {
 		const info = "macro_rules! info { ($m:ident, $x:ident) => { $m!($x); } }";
 		const files = {
