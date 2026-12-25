@@ -17,7 +17,7 @@ import {
 	unnamedCandidates,
 } from "./candidates.js";
 import { isWritten } from "./dependencies.js";
-import type { MethodIndex, WrittenImpl } from "./method-index.js";
+import type { MethodIndex } from "./method-index.js";
 import { nameOf } from "./rows.js";
 import {
 	about,
@@ -140,6 +140,24 @@ function fromOnePlace(query: Query, type: Ty, candidates: Candidate[]): Found {
 		: result;
 }
 
+const writtenKey = (trait: string, method: string): string =>
+	`${trait}\0${method}`;
+
+/** What the impls of traits from outside the repo write, by the last name of the trait and that of the method. */
+function writtenOutside(index: MethodIndex): ReadonlySet<string> {
+	const known = index.cache.get("writtenOutside");
+	if (known) return known as Set<string>;
+	const found = new Set(
+		index.written.all.flatMap(({ trait, written }) =>
+			trait.k === "repo"
+				? []
+				: [...written.keys()].map((name) => writtenKey(nameOf(trait), name)),
+		),
+	);
+	index.cache.set("writtenOutside", found);
+	return found;
+}
+
 /** What `Type::name(...)` calls. */
 export function findFunction(
 	index: MethodIndex,
@@ -151,9 +169,7 @@ export function findFunction(
 ): Found {
 	if (type.k === "unknown" || type.k === "maybeRef") return unproved(name);
 	// What a path from outside names may be a trait, and then an `impl` of it in the repo may run.
-	const isWrittenFor = ({ trait, written }: WrittenImpl): boolean =>
-		written.has(name) && trait.k !== "repo" && nameOf(trait) === owner;
-	if (owner !== undefined && index.written.all.some(isWrittenFor))
+	if (owner !== undefined && writtenOutside(index).has(writtenKey(owner, name)))
 		return unproved(name);
 	const query = about(queryOf(index, name, scope, surroundings), type);
 	const result = fromOnePlace(query, type, candidatesOf(query, type));
