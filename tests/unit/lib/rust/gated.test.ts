@@ -647,6 +647,60 @@ describe("an import of what is something else under another cfg", () => {
 		},
 	);
 
+	const WITH_CRATE_A = {
+		"Cargo.toml": `${MANIFEST}a = { path = "a" }\n`,
+		"a/Cargo.toml": MANIFEST.replace("fixture", "a"),
+		"a/src/lib.rs": "pub fn go() {}",
+	};
+	it.each([
+		["a glob of a dependency", "pub use util::*; #[cfg(x)]", "::go"],
+		["an import", "#[cfg(not(x))] pub use util::x as go; #[cfg(x)]", "::go"],
+		["nothing else", "", "a.go"],
+	])(
+		"leaves a function open beside a crate of its module's name and %s",
+		async (_n, line, withY) => {
+			const items = `#[cfg(y)] mod a { ${line} pub fn go() {} }`;
+			const want = ["::go", withY, "a/src/lib.rs::go"];
+			for (const [around, inBody] of [
+				["use a::go;", ""],
+				["", "use a::go;"],
+			])
+				expect(
+					await callsUnder(
+						`${items} ${around}`,
+						`${inBody} go();`,
+						WITH_CRATE_A,
+					),
+				).toEqual(want);
+		},
+	);
+
+	it("leaves a function to the glob where a crate of the module's name is hidden", async () => {
+		const items =
+			"mod o { pub fn go() {} } #[cfg(y)] mod a { pub use util::*; #[cfg(not(y))] pub fn go() {} } use o::*; use a::go;";
+		expect(await callsUnder(items, "go();", WITH_CRATE_A)).toEqual([
+			"::go",
+			"::go",
+			"a/src/lib.rs::go",
+		]);
+	});
+
+	it.each([
+		["a function", "pub fn go() {}", "go", "c.go"],
+		["a type", "pub struct K; impl K { pub fn go() {} }", "K", "c.K.go"],
+	])(
+		"does not take %s of a glob where an import from outside may hide it",
+		async (_n, item, name, link) => {
+			const items = `mod c { ${item} } mod b { #[cfg(y)] pub use util::x as ${name}; pub use crate::c::*; } mod d { pub use crate::b::*; }`;
+			const call = name === "go" ? "go();" : "K::go();";
+			const want = ["::go", "::go", link];
+			for (const line of [`use b::${name};`, `use d::${name};`]) {
+				expect(await callsUnder(`${items} ${line}`, call)).toEqual(want);
+				expect(await callsUnder(items, `${line} ${call}`)).toEqual(want);
+			}
+		},
+	);
+
 	it("gives way to a module or type of the glob", async () => {
 		const items =
 			"mod a { pub mod m { pub fn go() {} } } mod b { #[cfg(y)] pub mod m { pub fn go() {} } #[cfg(not(y))] pub fn m() {} } use a::*; use b::m;";

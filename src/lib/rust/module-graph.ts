@@ -1,7 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import type { ImportEdge, SymbolKind } from "../models.js";
 import type { Crate } from "./cargo.js";
-import { coversAll, eitherOf, type Ways } from "./cfg.js";
+import { coversAll, eitherOf, opposite, type Ways } from "./cfg.js";
 import type { CrateConditions, Held, Verdict } from "./conditions.js";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
 import type { Entry as ListEntry } from "./lists.js";
@@ -81,9 +81,12 @@ export function conditionsIn(
 	targets: readonly Target[] = imp[ns] ?? [],
 ): readonly string[] {
 	const ways: (readonly string[])[] = [];
-	for (const { only } of targets) {
-		if (!only) return imp.conditions;
-		ways.push(...only);
+	// What hides a target may be one of those that are left out.
+	const isPart = targets.length < (imp[ns]?.length ?? 0);
+	for (const { only, unless } of targets) {
+		const hidden = isPart && unless ? [opposite(eitherOf(unless))] : [];
+		if (!only && hidden.length === 0) return imp.conditions;
+		ways.push(...(only ?? [[]]).map((way) => [...way, ...hidden]));
 	}
 	const isThere = ({ only = [[]] }: Target): boolean =>
 		only.every((way) => coversAll(ways, way));

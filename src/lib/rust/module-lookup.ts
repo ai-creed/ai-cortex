@@ -383,7 +383,12 @@ function lookup(
 		}
 		let mayBeType = false;
 		// The imports that may bring nothing of this namespace, and what they bring if they do.
-		const others: { imp: Import; targets: Target[]; isMore: boolean }[] = [];
+		const others: {
+			imp: Import;
+			targets: Target[];
+			isMore: boolean;
+			beside: Ways; // where the same import certainly brings something
+		}[] = [];
 		for (const imp of at.named.get(name) ?? []) {
 			if (imp === exclude) continue;
 			graph.reading?.add(imp);
@@ -393,25 +398,32 @@ function lookup(
 				taken = true;
 				addUnknown([...under, ...imp.conditions]);
 			} else if (mayBringMore(imp, ns)) {
-				others.push({ imp, targets: [UNKNOWN], isMore: true });
+				others.push({ imp, targets: [UNKNOWN], isMore: true, beside: [] });
 			} else {
 				const [sure, rest] = withoutOthers(imp, targets, ns);
-				if (rest.length > 0) others.push({ imp, targets: rest, isMore: false });
+				const start = ways.length;
 				if (sure.length > 0)
 					take(sure, visibility, conditionsIn(imp, ns, sure), onlyType);
+				const beside = ways.slice(start);
+				if (rest.length > 0)
+					others.push({ imp, targets: rest, isMore: false, beside });
 			}
 			mayBeType ||= ns === "type" && imp.mayBeType;
 		}
 		const own = ways.slice(before);
-		if (own.length > 0) unless = [...nearer, ...own];
+		const hiddenBy = (more: Ways): Ways | undefined =>
+			nearer.length + more.length > 0 ? [...nearer, ...more] : undefined;
 		const isTaken = taken;
-		for (const { imp, targets, isMore } of others) {
+		for (const { imp, targets, isMore, beside } of others) {
 			if (isMore && isTaken) continue;
 			const all = new Set([...under, ...imp.conditions]);
+			const rivals = own.filter((way) => !beside.includes(way));
 			// rustc rejects two things of one name in a module, so where another one is there these bring nothing.
-			if (!own.some((way) => way.every((c) => all.has(c))))
-				take(targets, imp.use.visibility, imp.conditions);
+			if (rivals.some((way) => way.every((c) => all.has(c)))) continue;
+			unless = hiddenBy(rivals);
+			take(targets, imp.use.visibility, imp.conditions);
 		}
+		unless = hiddenBy(own);
 		if (taken) continue;
 		// It stands before what the globs bring, and beside an item of its name it cannot be a type.
 		veiled ||= mayBeType;
