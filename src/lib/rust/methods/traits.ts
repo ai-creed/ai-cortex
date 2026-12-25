@@ -717,7 +717,7 @@ export function hasTraitRef(
 	aside = false,
 ): Known {
 	const asking = askingOf(env.index);
-	const key = `${tyKey(type)}\0${trait.id}\0${aside}\0${env.key}`;
+	const key = `${tyKey(type, true)}\0${trait.id}\0${aside}\0${env.key}`;
 	let known = asking.known.get(key);
 	if (known === undefined) {
 		const above = asking.open.get(key);

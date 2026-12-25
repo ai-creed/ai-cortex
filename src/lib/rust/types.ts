@@ -1,4 +1,6 @@
 import type { Node } from "web-tree-sitter";
+import { coversAll, opposite } from "./cfg.js";
+import { conditionsOf } from "./conditions.js";
 import type { Decl, FileDecls, UseDecl } from "./declarations.js";
 import { entriesOf, genericsIn, rangesOf, subjectOf } from "./lists.js";
 import {
@@ -27,11 +29,12 @@ export type Ty =
 			place?: number; // where a parameter has its type `impl Trait`, which has no name
 			opaque?: true; // a returned `impl Trait`, whose traits have to be in scope
 			lossy?: true; // a bound has arguments, such as `Iterator<Item = u8>`, which are not kept
+			parts?: number; // how many parts those have, `target` included
 	  }
 	| { k: "ref"; mut: boolean; to: Ty }
 	// `to` behind any number of references, none included, because the source does not show how many; never a reference
 	| { k: "maybeRef"; to: Ty }
-	| { k: "unknown" };
+	| { k: "unknown"; parts?: number }; // how many parts it is made of, where that is known and more than one
 
 export type SelfForm = "value" | "ref" | "mut" | "other"; // self, &self, &mut self, anything else such as `self: Rc<Self>`
 export type TraitMethods = ReadonlyMap<string, ReadonlyMap<string, SelfForm>>; // trait -> its methods with `self`, provided ones included
@@ -52,7 +55,8 @@ type Context = {
 	generics: Names;
 	graph: ModuleGraph;
 	aliases: ReadonlySet<Decl>; // the aliases that are being expanded
-	budget: { left: number }; // the parts that may still be read for the type at hand
+	// The parts that may still be read for the type at hand, and the definitions that may each have as many again.
+	budget: { left: number; choices: number };
 };
 
 type Path = { segments: string[]; args: Node | null };
@@ -63,6 +67,7 @@ const MAX_ALIASES = 16;
 
 // The largest type in the source of 870 crates has 65 parts.
 const MAX_PARTS = 256;
+const MOST_CHOICES = 64;
 
 /** The type of what has more parts than any real type. */
 const TOO_LARGE: Ty = { k: "unknown" };
@@ -72,23 +77,29 @@ export const isTooLarge = (t: Ty): boolean => t === TOO_LARGE;
 /** What a written type leaves to rustc to infer: `_`, or a type argument that is not there. */
 export const HOLE: Ty = { k: "unknown" };
 
+/** How many parts `types` have together. The count stops where it is above `MAX_PARTS`. */
+function partsIn(types: readonly Ty[]): number {
+	let count = 0;
+	const add = (t: Ty): boolean => {
+		count++;
+		if (t.k === "bound")
+			count += t.traits.length + t.outside.length + (t.parts ?? 0);
+		else if (t.k === "unknown") count += (t.parts ?? 1) - 1;
+		if (count > MAX_PARTS) return false;
+		if (t.k === "ref" || t.k === "maybeRef") return add(t.to);
+		return t.k === "bound" || t.k === "unknown" || t.args.every(add);
+	};
+	types.every(add);
+	return count;
+}
+
 /**
  * `t` unless it has too many parts. A line can make a type of twice the size of the one before out of parts that both
  * halves share, and what reads or prints such a type does not see that they are shared. So each type that outlives the
  * expression it is made for goes through here.
  */
-export function limited(t: Ty): Ty {
-	let left = MAX_PARTS;
-	const fits = (at: Ty): boolean => {
-		if (at.k === "bound") left -= at.traits.length + at.outside.length;
-		if (--left < 0) return false;
-		if (at.k === "ref" || at.k === "maybeRef") return fits(at.to);
-		if (at.k === "repo" || at.k === "std" || at.k === "outside")
-			return at.args.every(fits);
-		return at.k !== "bound" || !at.target || fits(at.target);
-	};
-	return fits(t) ? t : TOO_LARGE;
-}
+export const limited = (t: Ty): Ty =>
+	partsIn([t]) > MAX_PARTS ? TOO_LARGE : t;
 
 function holdsTooLarge(t: Ty): boolean {
 	switch (t.k) {
@@ -104,12 +115,19 @@ function holdsTooLarge(t: Ty): boolean {
 	}
 }
 
-/** What is left of a type that is not known, when these are its parts: whether it is too large. */
-export function unknownOf(parts: Ty[]): Ty {
-	if (parts.length === 0) return UNKNOWN;
-	const whole = limited({ k: "std", name: "tuple", args: parts });
-	return holdsTooLarge(whole) ? TOO_LARGE : UNKNOWN;
+/** A type of which nothing is known but that it is made `of` these, and how many parts it has. */
+function unknownWith(parts: number, of: readonly Ty[]): Ty {
+	if (parts > MAX_PARTS || of.some(holdsTooLarge)) return TOO_LARGE;
+	return parts > 1 ? { k: "unknown", parts } : UNKNOWN;
 }
+
+/** What is left of a type that is not known, when these are its parts. */
+export const unknownOf = (parts: readonly Ty[]): Ty =>
+	unknownWith(1 + partsIn(parts), parts);
+
+/** What is left of a type that is one of these, and it is not known which. */
+const unknownOneOf = (types: readonly Ty[]): Ty =>
+	unknownWith(Math.max(...types.map((t) => partsIn([t]))), types);
 
 /** Std traits with `Sized` as a supertrait. */
 const BRINGS_SIZED = words(
@@ -282,11 +300,12 @@ function parametersOf(
 			if (!fallback || inferred) return HOLE;
 			return context.aliases.has(decl) ? UNKNOWN : read(inside, fallback);
 		};
-		const arg =
-			first < last
-				? unknownOf(written.slice(first, last + 1))
-				: (written[first] ?? unwritten());
-		args.push(arg);
+		const isOpen = first < last;
+		const arg = isOpen
+			? unknownOneOf(written.slice(first, last + 1))
+			: (written[first] ?? unwritten());
+		// Among all arguments each written one counts once.
+		args.push(isOpen ? unknownOneOf(written.slice(last, last + 1)) : arg);
 		if (name) generics.set(textOf(inside, name), arg);
 	});
 	return { args, generics };
@@ -368,7 +387,13 @@ function named(context: Context, node: Node, inExpression = false): Ty {
 	if (head === "_") return HOLE;
 	if (head === "Self") return alone ? context.self : unread(context.self);
 	const generic = context.generics.get(head);
-	if (generic) return alone ? generic : unread(generic);
+	if (generic) {
+		if (alone) return generic;
+		const given = argumentsOf(context, args);
+		// Any part of an alias of a body may be the argument that is given for its parameter.
+		const largest = Math.max(1, ...given.map((t) => partsIn([t])));
+		return unknownWith(1 + partsIn([generic]) * largest, [generic, ...given]);
+	}
 	const found = resolve(context, segments);
 	if (!found || found.kind === "body") return unread();
 	// A primitive's name stays the primitive beside a module of that name, such as after `use std::str;`, and where
@@ -385,10 +410,34 @@ function named(context: Context, node: Node, inExpression = false): Ty {
 	if (found.kind !== "decls") return unread();
 	const written = argumentsOf(context, args);
 	const inferred = inExpression && written.length === 0;
-	const types = found.decls.map((decl) =>
-		fromDecl(context, decl, written, inferred),
+	const typeBy = (decl: Decl): Ty => fromDecl(context, decl, written, inferred);
+	if (found.decls.length === 1) return typeBy(found.decls[0]);
+	const { budget } = context;
+	budget.choices -= found.decls.length;
+	if (budget.choices < 0 || !excludeEachOther(context, found.decls))
+		return unknownOf([...written, ...found.decls.map(typeBy)]);
+	const { left } = budget;
+	let least = left;
+	const types = found.decls.map((decl) => {
+		budget.left = left;
+		const type = typeBy(decl);
+		least = Math.min(least, budget.left);
+		return type;
+	});
+	budget.left = least;
+	return unknownOneOf(types);
+}
+
+/** Whether no crate has more than one of `decls`. */
+function excludeEachOther({ graph }: Context, decls: readonly Decl[]): boolean {
+	const conditions = decls.map(({ node, file }) =>
+		conditionsOf(node, graph.files.get(file)!.source),
 	);
-	return types.length === 1 ? types[0] : unknownOf([...written, ...types]);
+	return conditions.every((own, i) =>
+		conditions
+			.slice(i + 1)
+			.every((other) => coversAll([[opposite(own)]], other)),
+	);
 }
 
 /** Whether a repo trait has `Sized` among its supertraits, also as `where Self: Sized`. */
@@ -514,7 +563,7 @@ function bounded(context: Context, bounds: Node[], dyn: boolean): Ty {
 			outside.some(isStdSized) ||
 			traits.some((trait) => traitBringsSized(context, trait)));
 	const type: Ty = { k: "bound", traits, outside, dyn, sized, target };
-	return lossy ? { ...type, lossy } : type;
+	return lossy ? { ...type, lossy, parts: partsIn(parts) } : type;
 }
 
 /** Whether a node stands in what a function gives back. */
@@ -613,10 +662,12 @@ function read(context: Context, node: Node): Ty {
 				? implTrait(context, node)
 				: unknownOf(childrenOf(node).map((child) => read(context, child)));
 		}
-		default:
+		default: {
 			// What a macro is given has a separator or a bracket for each part of a type.
-			context.budget.left -= Math.trunc(node.descendantCount / 2);
-			return UNKNOWN;
+			const parts = Math.trunc(node.descendantCount / 2);
+			context.budget.left -= parts;
+			return unknownWith(parts, []);
+		}
 	}
 }
 
@@ -631,7 +682,7 @@ const contextAt = (
 	generics,
 	graph,
 	aliases: new Set(),
-	budget: { left: MAX_PARTS },
+	budget: { left: MAX_PARTS, choices: MOST_CHOICES },
 });
 
 /** The type that `make` reads with `context`, unless it or the way to it is too large. */
@@ -683,26 +734,27 @@ export function boundOf(
 	return within(context, () => bounded(context, bounds, dyn));
 }
 
-/** All that is known of a type, as text. */
-export function tyKey(t: Ty): string {
+/** All that is known of a type, as text. `sized`: with how many parts it has that are not kept. */
+export function tyKey(t: Ty, sized = false): string {
+	const keyOf = (part: Ty): string => tyKey(part, sized);
 	switch (t.k) {
 		case "repo":
-			return `${t.decl.key}<${t.args.map(tyKey)}>`;
+			return `${t.decl.key}<${t.args.map(keyOf)}>`;
 		case "std":
-			return `${t.name}<${t.args.map(tyKey)}>`;
+			return `${t.name}<${t.args.map(keyOf)}>`;
 		case "ref":
-			return `&${t.mut ? "mut " : ""}${tyKey(t.to)}`;
+			return `&${t.mut ? "mut " : ""}${keyOf(t.to)}`;
 		case "maybeRef":
-			return `~${tyKey(t.to)}`;
+			return `~${keyOf(t.to)}`;
 		case "outside":
-			return `::${t.name}<${t.args.map(tyKey)}>`;
+			return `::${t.name}<${t.args.map(keyOf)}>`;
 		case "bound": {
-			const { dyn, sized, generic, place, opaque, lossy, target } = t;
-			const marks = [dyn, sized, generic, place, opaque, lossy].join();
-			return `dyn[${t.traits.map((d) => d.key)}][${t.outside.map((p) => p.join("::"))}]${marks}${target ? tyKey(target) : ""}`;
+			const marks = [t.dyn, t.sized, t.generic, t.place, t.opaque, t.lossy];
+			if (sized) marks.push(t.parts);
+			return `dyn[${t.traits.map((d) => d.key)}][${t.outside.map((p) => p.join("::"))}]${marks.join()}${t.target ? keyOf(t.target) : ""}`;
 		}
 		case "unknown":
-			return isTooLarge(t) ? "??" : "?";
+			return isTooLarge(t) ? "??" : `?${(sized && t.parts) || ""}`;
 	}
 }
 
@@ -719,7 +771,8 @@ export function common(a: Ty, b: Ty): Ty {
 	const pointers = ["ref", "maybeRef"];
 	if (pointers.includes(a.k) || pointers.includes(b.k))
 		return behind(common(peel(a), peel(b)));
-	if (a.k === "bound" && b.k === "bound" && tyKey(a) === tyKey(b)) return a;
+	if (a.k === "bound" && b.k === "bound" && tyKey(a) === tyKey(b))
+		return (a.parts ?? 0) < (b.parts ?? 0) ? b : a;
 	if (a.k === "repo" && b.k === "repo" && a.decl === b.decl)
 		return { ...a, args: args(a.args, b.args) };
 	if (
@@ -729,5 +782,5 @@ export function common(a: Ty, b: Ty): Ty {
 		a.args.length === b.args.length
 	)
 		return { ...a, args: args(a.args, b.args) };
-	return holdsTooLarge(a) || holdsTooLarge(b) ? TOO_LARGE : UNKNOWN;
+	return unknownOneOf([a, b]);
 }

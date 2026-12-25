@@ -269,18 +269,124 @@ describe("a type that is not known, for what it is made of", () => {
 		},
 	);
 
+	/** More than half of the parts that are read. */
+	const HALF = `(${"u8,".repeat(150)})`;
+	const PROVED = proved("array.hit", "A.hit");
+	const UNPROVED = unproved("hit", "A.hit", "array.hit");
+
 	it.each([
-		["once", "unsafe fn(X)", proved("array.hit", "A.hit")],
-		["twice", "unsafe fn(X, X)", unproved("hit", "A.hit", "array.hit")],
+		["once", "unsafe fn(X)", PROVED],
+		["twice", "unsafe fn(X, X)", UNPROVED],
 	])(
 		"counts an argument as often as an alias has it: %s",
 		async (_name, type, want) => {
-			const half = `(${"u8,".repeat(150)})`;
 			expect(
-				await answersFor(source(`F<${half}>`, `type F<X> = ${type};`, "")),
+				await answersFor(source(`F<${HALF}>`, `type F<X> = ${type};`, "")),
 			).toEqual(want);
 		},
 	);
+
+	const parts: [string, string, string?][] = [
+		["unsafe fn", "unsafe fn(X)"],
+		["result of an extern fn", 'extern "C" fn() -> X'],
+		["alias of an unsafe fn", "G<X>", "type G<X> = unsafe fn(X);"],
+		["projection", "<X as Sel>::Out", SEL],
+		["type of std that is not listed", "std::iter::Empty<X>"],
+		["type that nothing declares", "Missing<X>"],
+		["trait object with arguments", "Box<dyn Fn(X)>"],
+		["trait object with a type of its own", "Box<dyn Tr<X, O = u8>>", TR],
+		["trait object that is not known", "Box<dyn Missing + Tr<X>>", TR],
+		[
+			"type with a definition for each cfg",
+			"D<X>",
+			"#[cfg(a)] pub struct D<X>(X);\n#[cfg(not(a))] pub struct D<X>(X, u8);",
+		],
+	];
+	it.each(parts)(
+		"counts it in each part of a type that is not known: %s",
+		async (_name, part, items = "") => {
+			const sourceOf = (type: string): string =>
+				source(`F<${HALF}>`, `${items}\ntype F<X> = ${type};`, "");
+			expect(await answersFor(sourceOf(`(${part}, u8)`))).toEqual(PROVED);
+			expect(await answersFor(sourceOf(`(${part}, ${part})`))).toEqual(
+				UNPROVED,
+			);
+		},
+	);
+
+	it.each([
+		["a macro", `F<ty!(${HALF})>`, "macro_rules! ty { ($t:ty) => { $t } }"],
+		[
+			"an alias with a definition for each cfg",
+			"F<Q>",
+			"#[cfg(a)] type Q = #;\n#[cfg(not(a))] type Q = u8;",
+		],
+	])("counts what is given twice: %s", async (_name, type, items) => {
+		const sourceOf = (body: string): string =>
+			source(type, `${items}\ntype F<X> = ${body};`, HALF);
+		expect(await answersFor(sourceOf("(X, u8)"))).toEqual(PROVED);
+		expect(await answersFor(sourceOf("(X, X)"))).toEqual(UNPROVED);
+	});
+
+	const Q = (...conditions: string[]): string =>
+		conditions.map((c) => `#[cfg(${c})] type Q = ${HALF};`).join("\n");
+	it.each<[string, string, string, Answer]>([
+		["two that exclude each other", "Q", Q("a", "not(a)"), PROVED],
+		[
+			"three that exclude each other",
+			"Q",
+			Q("a", "all(b, not(a))", "not(any(a, b))"),
+			PROVED,
+		],
+		["two for a system each", "Q", Q("unix", "windows"), PROVED],
+		[
+			"two behind two others",
+			"R",
+			`${Q("a", "not(a)")}\n#[cfg(b)] type R = (Q, u8);\n#[cfg(not(b))] type R = (Q, u16);`,
+			PROVED,
+		],
+		[
+			"two types with parameters",
+			`D<${HALF}>`,
+			"#[cfg(a)] pub struct D<X>(X);\n#[cfg(not(a))] pub struct D<X>(X, u8);",
+			PROVED,
+		],
+		[
+			"two parameters",
+			`D<${HALF}>`,
+			"pub struct D<#[cfg(a)] X, #[cfg(not(a))] Y>(#[cfg(a)] X, #[cfg(not(a))] Y);",
+			PROVED,
+		],
+		["two that may both be there", "Q", Q("a", "b"), UNPROVED],
+		[
+			"three of which two may both be there",
+			"Q",
+			Q("a", "not(a)", "b"),
+			UNPROVED,
+		],
+		[
+			"a large one behind a small one",
+			"Q",
+			`#[cfg(a)] type Q = u8;\n#[cfg(not(a))] type Q = (${HALF}, ${HALF});`,
+			UNPROVED,
+		],
+	])(
+		"counts the largest of its definitions for a cfg: %s",
+		async (_name, type, items, want) => {
+			expect(await answersFor(source(type, items, ""))).toEqual(want);
+		},
+	);
+
+	it("is read in time where each definition for a cfg has two others", async () => {
+		const items = Array.from(
+			{ length: 15 },
+			(_, i) =>
+				`#[cfg(a)] type Q${i} = (Q${i + 1}, u8);\n#[cfg(not(a))] type Q${i} = (Q${i + 1}, u16);`,
+		).join("\n");
+		expect(
+			await answersFor(source("Q0", `${items}\ntype Q15 = u8;`, "")),
+		).toEqual(UNPROVED);
+	});
 });
 
 describe("a receiver that is too large to read", () => {
@@ -334,6 +440,19 @@ impl H for Vec<u8> { fn hit(&self) {} }
 pub fn call() { #[cfg(a)] type Q = ${type}; #[cfg(not(a))] type Q = u8; let v: Vec<Q> = q(); v.hit(); }`;
 		expect(await answersFor(source)).toEqual(want);
 	});
+
+	it.each([
+		["large", 150, unproved("hit", "H.hit", "Vec.hit")],
+		["small", 40, proved("Vec.hit", "H.hit")],
+	])(
+		"with an argument that an alias in the body has twice: %s",
+		async (_name, parts, want) => {
+			const source = `pub trait H { fn hit(&self); }
+impl H for Vec<u8> { fn hit(&self) {} }
+pub fn call() { type F<X> = (unsafe fn(X), X); let v: Vec<F<(${"u8,".repeat(parts)})>> = q(); v.hit(); }`;
+			expect(await answersFor(source)).toEqual(want);
+		},
+	);
 
 	it("is not proved to have a method that another argument has", async () => {
 		const source = `${W}impl W<u8> { pub fn hit(&self) {} }
