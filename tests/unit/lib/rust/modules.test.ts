@@ -800,13 +800,7 @@ it.each<[string, string, string, string, string[]]>([
 		"pub use std::arch::*;",
 		["a", "b"],
 	],
-	[
-		"another crate",
-		"sub",
-		"pub mod sub {}",
-		"pub use dep::*;",
-		["a", "b"],
-	],
+	["another crate", "sub", "pub mod sub {}", "pub use dep::*;", ["a", "b"]],
 ])(
 	"asks the table of std what a glob brings to the other file of a module: %s",
 	(_n, name, a, b, want) => {
@@ -986,17 +980,17 @@ it.each<[string, string, string[]]>([
 
 it.each<[string, string, string, string[]]>([
 	["the target", "unix", "unix", ["m/sub"]],
-	[
-		"the target, in other words",
-		"windows",
-		'target_os = "windows"',
-		["m/sub"],
-	],
+	["the target, in other words", "windows", 'target_os = "windows"', ["m/sub"]],
 	["a feature", 'feature = "f"', 'feature = "f"', ["m/sub"]],
 	["a name of the package", "x", "x", ["m/sub"]],
 	["another feature", 'feature = "f"', 'feature = "g"', ["m", "m/sub"]],
 	["what the crate decides", "test", "test", ["m", "m/sub"]],
-	["what the crate decides beside the target", "all(unix, doc)", "all(unix, doc)", ["m", "m/sub"]],
+	[
+		"what the crate decides beside the target",
+		"all(unix, doc)",
+		"all(unix, doc)",
+		["m", "m/sub"],
+	],
 ])(
 	"compares the cfg of a module with that of an importer in another crate of the package: %s",
 	(_n, own, user, want) => {

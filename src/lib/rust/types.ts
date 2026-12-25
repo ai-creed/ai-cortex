@@ -411,12 +411,18 @@ function named(context: Context, node: Node, inExpression = false): Ty {
 		);
 	}
 	if (absent)
-		types.push(namedInModule({ ...context, scope: absent }, path, inExpression));
+		types.push(
+			namedInModule({ ...context, scope: absent }, path, inExpression),
+		);
 	return types.reduce(common);
 }
 
 /** `named` for a path whose first name is no generic parameter. */
-function namedInModule(context: Context, path: Path, inExpression: boolean): Ty {
+function namedInModule(
+	context: Context,
+	path: Path,
+	inExpression: boolean,
+): Ty {
 	const { segments, args } = path;
 	const [head] = segments;
 	const alone = segments.length === 1 && !args;

@@ -415,8 +415,7 @@ function isImpl(tokens: Tokens, i: number): boolean {
 	// In a list only a header has parameters or `for`, and only a macro is given the word alone.
 	if (tokens.text(i + 1) === "<") return true;
 	// The first `for` of `impl for<'a> Go<'a>` names lifetimes.
-	let at =
-		tokens.text(i + 1) === "for" ? tokens.behindArguments(i + 2) : i + 1;
+	let at = tokens.text(i + 1) === "for" ? tokens.behindArguments(i + 2) : i + 1;
 	while (at < tokens.list.length && !/^[,;){+]$|^for$/u.test(tokens.text(at)))
 		at = tokens.behindGroup(at);
 	return at === i + 1 || ["for", "{"].includes(tokens.text(at));

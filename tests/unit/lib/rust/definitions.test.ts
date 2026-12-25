@@ -307,7 +307,10 @@ const HOLDER = "pub struct D<A>(A);";
 it.each([
 	["a field", `${TK} struct D<#[cfg(x)] T=K>{v:T} fn run(d:&D){d.v.go();}`],
 	["an alias", `${TK} type D<#[cfg(x)] T=K> = T; fn run(d:&D){d.go();}`],
-	["a tuple field", `${TK} struct D<#[cfg(x)] T=K>(T); fn run(d:&D){d.0.go();}`],
+	[
+		"a tuple field",
+		`${TK} struct D<#[cfg(x)] T=K>(T); fn run(d:&D){d.0.go();}`,
+	],
 	[
 		"a field of a variant",
 		`${TK} enum D<#[cfg(x)] T=K>{A(T)} fn run(d:&D){match d { D::A(t) => t.go() }}`,
