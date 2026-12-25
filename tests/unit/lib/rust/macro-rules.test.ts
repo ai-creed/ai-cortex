@@ -797,6 +797,122 @@ describe("a macro that gets its name or its text from a call", () => {
 	});
 });
 
+describe("what stands in braces in the rules of a macro", () => {
+	const DROP =
+		"mod q { macro_rules! drop_it { ($x:expr) => {} } pub(crate) use drop_it; }";
+	const DEF =
+		"macro_rules! def { ($n:ident) => { macro_rules! $n { ($e:expr) => {} } } }";
+	const RULES = "macro_rules! $n { ($e:expr) => {} }";
+
+	it.each([
+		["a call", "($($a:tt)*) => { $($a)* { bail } }", "def!"],
+		["a call by a path", "($($a:tt)*) => { $($a)* { bail } }", "crate::def!"],
+		["the mark of a call", "($b:tt $n:tt) => { def $b { $n } }", "! bail"],
+		[
+			"a definition",
+			"($($a:tt)*) => { $($a)* { ($e:expr) => {} } }",
+			"macro_rules! bail",
+		],
+		[
+			"a use line",
+			"($($a:tt)*) => { $($a)* {drop_it as bail}; }",
+			"use crate::q::",
+		],
+		[
+			"the word of a use line",
+			"($a:ident) => { $a {crate::q::drop_it as bail}; }",
+			"use",
+		],
+		[
+			"a module",
+			`($n:ident $($x:tt)*) => { #[macro_use] $($x)* { ${RULES} } }`,
+			"bail mod x",
+		],
+		[
+			"the name of a module",
+			`($n:ident $($x:ident)?) => { #[macro_use] mod $($x)? { ${RULES} } }`,
+			"bail x",
+		],
+	])(
+		"may drop the arguments of a call where %s in front of them is given",
+		async (_n, rule, given) => {
+			const macros = `${DROP} ${DEF} pub(crate) use def; macro_rules! run { ${rule} } run!(${given});`;
+			expect(await probe(macros, "bail!(helper());", "helper")).toEqual([
+				"::helper",
+			]);
+		},
+	);
+
+	it.each([
+		["a constant", `const _: () = { ${RULES} };`],
+		["a function", `fn f() { ${RULES} }`],
+		["a method", `struct S; impl S { fn f() { ${RULES} } }`],
+		["a type", `type A = [u8; { ${RULES} 1 }];`],
+		["a static", `static X: u8 = { ${RULES} 1 };`],
+		["a branch", `fn f(x: bool) { if !x { ${RULES} } }`],
+		["a constant that is given it", "const _: () = { def!($n); };"],
+	])(
+		"may drop the arguments of a call by a macro that a library exports from %s",
+		async (_n, rule) => {
+			const pkg = '[package]\nedition = "2021"\nversion = "0.1.0"\n';
+			const exported = (text: string): string =>
+				text.replace("macro_rules! $n", "#[macro_export] macro_rules! $n");
+			const a = await analyze({
+				"Cargo.toml": `${pkg}name = "app"\n[dependencies]\nlib2 = { path = "lib2" }\n`,
+				"src/lib.rs":
+					"use lib2::bail; pub fn helper() {} pub fn t() { bail!(helper()); }",
+				"lib2/Cargo.toml": `${pkg}name = "lib2"\n`,
+				"lib2/src/lib.rs": exported(
+					`${exported(DEF)} macro_rules! m { ($n:ident) => { ${rule} } } m!(bail);`,
+				),
+			});
+			expect(targets(a, "src/lib.rs::t", "helper")).toEqual(["::helper"]);
+		},
+	);
+
+	it.each([
+		[
+			"through a macro that is given",
+			"macro_rules! func { ($n:ident) => { fn $n() {} } } macro_rules! run { ($($a:tt)*) => { $($a)* { helper } } }",
+			"run!(func!);",
+		],
+		[
+			"in the arguments of a macro that is given",
+			"macro_rules! same { ($($a:tt)*) => { $($a)* } } macro_rules! run { ($($a:tt)*) => { $($a)* { fn helper() {} } } }",
+			"run!(same!);",
+		],
+		[
+			"by a macro whose head is given",
+			"macro_rules! run { ([$($a:tt)*] $n:ident) => { $($a)* $n { () => { fn helper() {} } } } }",
+			"run!([macro_rules!] made); made!();",
+		],
+		[
+			"in a foreign block whose head is given",
+			"macro_rules! run { ($($a:tt)*) => { $($a)* { fn helper(); } } }",
+			'run!(extern "C");',
+		],
+	])("may be a function that is written %s", async (_n, macros, body) => {
+		expect(await probe(macros, `${body} helper();`, "helper")).toEqual([
+			"::helper",
+		]);
+	});
+
+	it.each([
+		["a function", "fn $n() { fn helper() {} println!(); }"],
+		["a module", "mod $n { pub fn helper() {} }"],
+		["a method", "struct S; impl S { fn $n(&self) { fn helper() {} } }"],
+		["a block that it is given", "fn $n() $b"],
+		[
+			"a function with a macro",
+			"fn $n() { macro_rules! x { () => {} } x!(); }",
+		],
+	])("is nothing to the code beside it in %s", async (_n, rule) => {
+		const macros = `macro_rules! run { ($n:ident $b:block) => { ${rule} } }`;
+		const body = "run!(g { fn helper() {} }); helper();";
+		expect(await probe(macros, body, "helper")).toEqual([at("helper")]);
+	});
+});
+
 describe("an impl that a macro of a body writes", () => {
 	const GO = `
 pub trait Go { fn hit(self); }

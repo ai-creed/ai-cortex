@@ -7,11 +7,13 @@ import {
 } from "./lexer.js";
 import { plain } from "./macro-bindings.js";
 
-const LITERAL = '"'; // starts the text of a string or a char
+export const LITERAL = '"'; // starts the text of a string or a char
 // What the lexer gives as several tokens and rustc as one.
 const GLUED =
 	/^(?:<<=|>>=|&&|\|\||[=!<>]=|<<|>>|<-|[-+*/%^&|]=|[-+*/%^&|=!<>])/u;
 const SIGN = /^[-+*/%^&|=!<>]$/u;
+
+const OPENERS = new Set(["(", "[", "{"]);
 
 /** A part that a macro took from its arguments as one, which another macro cannot take apart. */
 export type Opaque = { end: number; kind: string };
@@ -75,6 +77,7 @@ export class Tokens {
 	readonly closers: ReadonlyMap<number, number>;
 	private openersByEnd: ReadonlyMap<number, number> | null = null;
 	private angles: ReadonlyMap<number, number> | null = null;
+	private making: Int32Array | null = null; // how many places before each one make macros
 
 	constructor(
 		readonly list: readonly Token[],
@@ -151,6 +154,24 @@ export class Tokens {
 	repetitionTo(i: number): number | undefined {
 		const open = this.openerOf(i);
 		return open !== undefined && this.text(open - 1) === "$" ? open : undefined;
+	}
+
+	/** Whether what stands at `i` defines, renames or calls a macro. */
+	makesMacros(i: number): boolean {
+		const text = this.text(i);
+		if (text === "!") return OPENERS.has(this.text(i + 1));
+		return text === "macro_rules" || text === "use";
+	}
+
+	/** Whether the tokens from `from` to `to` may do so, on their own or with what a macro writes behind them. */
+	mayMakeMacros(from: number, to: number): boolean {
+		if (this.text(to - 1) === "!") return true;
+		if (!this.making) {
+			this.making = new Int32Array(this.list.length + 1);
+			for (let i = 0; i < this.list.length; i++)
+				this.making[i + 1] = this.making[i] + (this.makesMacros(i) ? 1 : 0);
+		}
+		return this.making[to] > this.making[from];
 	}
 
 	/** The place behind the type arguments that start at `i`, or `i` where none do. */

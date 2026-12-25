@@ -2,14 +2,18 @@
 import type { Token } from "./lexer.js";
 import { plain } from "./macro-bindings.js";
 import { Fragments, OPEN_KINDS } from "./macro-fragments.js";
-import { type Opaque, Tokens } from "./macro-tokens.js";
+import { LITERAL, type Opaque, Tokens } from "./macro-tokens.js";
 import { words } from "./std-table.js";
+
+/** What stands in braces of a rule. `isNeeded`: it holds what may define or call a macro. */
+type Block = { end: number; names: Set<string>; isNeeded: boolean };
 
 /** One `matcher => body` of a macro. */
 export type Rule = {
 	matcher: Tokens; // with the brackets around it
-	body: Tokens; // without what is in the braces of functions and the like
+	body: Tokens;
 	repeated: ReadonlyMap<number, ReadonlySet<string>>; // the metavariables in each repetition of the body
+	blocks: ReadonlyMap<number, Block>; // the braces of the body, without those that are nested too deeply
 };
 
 /** The text of a rule: its matcher with the brackets around it, and where its body stands. */
@@ -78,43 +82,10 @@ export const spend = (budget: Budget, cost = 1): boolean => {
 	return budget.left >= 0;
 };
 
-// Braces behind one of these hold names that the statement around them defines or is given.
-const BEFORE_NAMES = words("$ ! :: use");
-
 // The offsets of each rule are moved by a number of its own, or its tokens could seem to touch those of another file.
 const BASE = 2 ** 31;
 const MOST_BASES = 2 ** 20;
 let bases = 0;
-
-/** Whether the brace at `i` may open the rules of a macro: `macro_rules! name {`, where any of the words may be given. */
-function opensRules(tokens: Tokens, i: number): boolean {
-	const at = tokens.isVariable(i - 2) ? i - 3 : i - 2;
-	return (
-		tokens.isWord(i - 1) &&
-		(tokens.text(at) === "!" || tokens.isVariable(at - 1))
-	);
-}
-
-/** Whether the brace at `i` opens a module, where a path leads to what is defined there. */
-const opensModule = (tokens: Tokens, i: number): boolean =>
-	tokens.text(tokens.isVariable(i - 2) ? i - 3 : i - 2) === "mod";
-
-/** The marks of `tokens` for a list that has taken only the tokens at `places` from it. */
-function opaqueAt(
-	tokens: Tokens,
-	places: readonly number[],
-): Map<number, Opaque> {
-	const found = new Map<number, Opaque>();
-	if (tokens.opaque.size === 0) return found;
-	for (const [i, place] of places.entries()) {
-		const own = tokens.opaque.get(place);
-		if (!own) continue;
-		let end = i + 1;
-		while (end < places.length && places[end] < own.end) end++;
-		found.set(i, { ...own, end });
-	}
-	return found;
-}
 
 /** Reads the rule whose body is between the given places of `tokens`; null where it is nested too deeply. */
 export function ruleOf(
@@ -125,40 +96,40 @@ export function ruleOf(
 	bases = (bases % MOST_BASES) + 1;
 	const base = bases * BASE;
 	const list: Token[] = [];
-	const places: number[] = [];
+	const opaque = new Map<number, Opaque>();
 	const repeated = new Map<number, Set<string>>();
-	const around: { end: number; names: Set<string> }[] = [];
-	let openUntil = from; // up to here a macro is given what is in braces
-	let skippedUntil = from;
+	const blocks = new Map<number, Block>();
+	const repetitionsAround: { end: number; names: Set<string> }[] = [];
+	const blocksAround: Block[] = [];
 	for (let i = from; i < to; i++) {
-		while (around.length > 0 && around.at(-1)!.end < i) around.pop();
-		const text = tokens.text(i);
+		const at = i - from;
+		for (const around of [repetitionsAround, blocksAround])
+			while (around.length > 0 && around.at(-1)!.end < at) around.pop();
 		if (tokens.isVariable(i))
-			for (const { names } of around) names.add(plain(tokens.text(i + 1)));
-		if (i < skippedUntil) continue;
+			for (const around of [repetitionsAround, blocksAround])
+				for (const { names } of around) names.add(plain(tokens.text(i + 1)));
+		if (tokens.makesMacros(i))
+			for (const block of blocksAround) block.isNeeded = true;
 		const token = tokens.list[i];
 		list.push({ ...token, start: token.start + base, end: token.end + base });
-		places.push(i);
-		const close = tokens.closers.get(i);
-		if (text === "$" && tokens.text(i + 1) === "(") {
-			const end = tokens.closers.get(i + 1);
-			if (end === undefined || around.length >= MOST_NESTED) return null;
+		const mark = tokens.opaque.get(i);
+		if (mark) opaque.set(at, { ...mark, end: mark.end - from });
+		if (tokens.text(i) === "$" && tokens.text(i + 1) === "(") {
+			const close = tokens.closers.get(i + 1);
+			if (close === undefined || repetitionsAround.length >= MOST_NESTED)
+				return null;
 			const names = new Set<string>();
-			repeated.set(list.length - 1, names);
-			around.push({ end, names });
+			repeated.set(at, names);
+			repetitionsAround.push({ end: close - from, names });
 		}
-		if (close === undefined) continue;
-		if (tokens.text(i - 1) === "!" || opensRules(tokens, i))
-			openUntil = Math.max(openUntil, close);
-		const isKept =
-			i < openUntil ||
-			BEFORE_NAMES.has(tokens.text(i - 1)) ||
-			opensModule(tokens, i) ||
-			tokens.opensExtern(i);
-		if (text === "{" && !isKept) skippedUntil = close;
+		const close = tokens.text(i) === "{" ? tokens.closers.get(i) : undefined;
+		if (close === undefined || blocksAround.length >= MOST_NESTED) continue;
+		const names = new Set<string>();
+		const block = { end: close - from, names, isNeeded: false };
+		blocks.set(at, block);
+		blocksAround.push(block);
 	}
-	const body = new Tokens(list, opaqueAt(tokens, places));
-	return { matcher, body, repeated };
+	return { matcher, body: new Tokens(list, opaque), repeated, blocks };
 }
 
 /** The repetition whose `$` is at `i`. */
@@ -402,12 +373,17 @@ class Matcher {
 
 const NOTHING: Token = { start: 0, end: 0, text: "" };
 
-/** Writes the body of a rule with what its metavariables stand for. */
+/**
+ * Writes the body of a rule with what its metavariables stand for. Braces come out empty if nothing in them matters to the
+ * code outside.
+ */
 class Transcriber {
 	readonly list: Token[] = [];
 	readonly opaque = new Map<number, Opaque>();
 
 	private readonly body: Tokens;
+	private wholeUntil = 0; // up to here the body is what a macro is given, or a fragment that was taken as one
+	private readonly making = new Map<Bound, boolean>();
 
 	constructor(
 		private readonly rule: Rule,
@@ -438,6 +414,48 @@ class Transcriber {
 		return true;
 	}
 
+	/** Whether something that a metavariable stands for may define or call a macro. */
+	private makesMacros(value: Bound): boolean {
+		const known = this.making.get(value);
+		if (known !== undefined) return known;
+		const found = Array.isArray(value)
+			? value.some((each) => this.makesMacros(each))
+			: this.args.mayMakeMacros(value.from, value.to);
+		this.making.set(value, found);
+		return found;
+	}
+
+	/** The text that was written last but `back`. */
+	private last(back: number): string {
+		return this.list.at(-1 - back)?.text ?? "";
+	}
+
+	/** Whether the bracket that was written last opens the arguments or the rules of a macro. */
+	private opensMacro(): boolean {
+		if (this.last(1) === "!") return true;
+		return this.last(2) === "!" && this.last(3) === "macro_rules";
+	}
+
+	/** Whether what is in the brace that was written last belongs to the code around it: `use a::{b}`, `extern "C" {}`. */
+	private isOpen(): boolean {
+		const before = this.last(1);
+		const word = before.startsWith(LITERAL) ? this.last(2) : before;
+		return before === "::" || before === "use" || word === "extern";
+	}
+
+	/** Reads the bracket at `i`, which was written last, and gives the place from which to write on. */
+	private enter(i: number, close: number, bound: Bindings): number {
+		if (this.opensMacro()) this.wholeUntil = Math.max(this.wholeUntil, close);
+		const block = this.rule.blocks.get(i);
+		if (!block || block.isNeeded || i < this.wholeUntil || this.isOpen())
+			return i;
+		for (const name of block.names) {
+			const value = bound.get(name);
+			if (value && this.makesMacros(value)) return i;
+		}
+		return close - 1;
+	}
+
 	/** Tells whether it could write all of it. */
 	write(from: number, to: number, bound: Bindings, nested = 0): boolean {
 		const { body, budget } = this;
@@ -447,8 +465,13 @@ class Transcriber {
 			if (body.text(i) !== "$" || body.text(i + 1) === "crate") {
 				const mark = body.opaque.get(i);
 				const at = this.list.length;
-				if (mark) this.opaque.set(at, { ...mark, end: at + mark.end - i });
+				if (mark) {
+					this.opaque.set(at, { ...mark, end: at + mark.end - i });
+					this.wholeUntil = Math.max(this.wholeUntil, mark.end);
+				}
 				this.list.push(body.list[i]);
+				const close = body.closers.get(i);
+				if (close !== undefined) i = this.enter(i, close, bound);
 				continue;
 			}
 			if (body.isVariable(i)) {
