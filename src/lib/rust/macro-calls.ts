@@ -215,8 +215,8 @@ const modulesIn = (tokens: readonly Token[]): string[] =>
 	);
 
 /**
- * The macros of std whose arguments are read as code, but under whose name the repo may have another, by one of its macros
- * or by a `use` line.
+ * The macros of std whose arguments are read as code, but under whose name the repo has or may have another: by a
+ * `macro_rules!`, by one of its macros, or by a `use` line.
  */
 export function listedMacrosMade(
 	files: readonly (Source & { tokens: Token[] })[],
@@ -226,12 +226,22 @@ export function listedMacrosMade(
 		for (const [name, original] of renamedIn(tokens))
 			aliases.set(name, (aliases.get(name) ?? new Set()).add(original));
 	const definitions = definitionsOf(files);
+	const inRules = [...definitions.values()].flatMap((list) =>
+		list.flatMap(({ tokens, open }) =>
+			renamedIn(tokens.list, open, tokens.closers.get(open)),
+		),
+	);
+	const named = new Set([
+		...definitions.keys(),
+		...aliases.keys(),
+		...inRules.map(([name]) => name),
+	]);
 	const isMaking =
 		files.some(({ tokens }) => mayNameMacros(tokens)) ||
 		([...definitions.values()].flat().some(takesApart) &&
 			files.some(({ tokens }) => givesLines(tokens)));
 	const listed = [...LISTED_MACROS].filter(
-		(name) => isMaking || aliases.has(name),
+		(name) => isMaking || named.has(name),
 	);
 	if (listed.length === 0) return [];
 	const modules = new Set(files.flatMap(({ tokens }) => modulesIn(tokens)));
@@ -578,7 +588,7 @@ function takenIn(file: FileDecls, roots: Roots): Set<string> {
 
 const macros = new WeakMap<ModuleGraph, Macros>();
 
-/** The names that `use` lines give, also those in the rules and arguments of macros, with what they stand for. */
+/** The names that `use` lines give, also those in the arguments of macros, with what they stand for. */
 function aliasesIn(
 	files: readonly FileDecls[],
 	definitions: Definitions,

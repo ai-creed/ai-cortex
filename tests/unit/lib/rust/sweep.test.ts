@@ -6,11 +6,8 @@ import { Language, type Node, Parser } from "web-tree-sitter";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { RepoAnalysis } from "../../../../src/lib/lang-adapter.js";
 import type { Range } from "../../../../src/lib/models.js";
-import {
-	callTokens,
-	lexRust,
-	repoMacroNames,
-} from "../../../../src/lib/rust/lexer.js";
+import { callTokens, lexRust } from "../../../../src/lib/rust/lexer.js";
+import { listedMacrosMade } from "../../../../src/lib/rust/macro-calls.js";
 import { maskRust, parseRust } from "../../../../src/lib/rust/source.js";
 import { cpuTimer } from "../../../helpers/cpu-time.js";
 import { analyze, targets } from "../../../helpers/rust-analyze.js";
@@ -398,7 +395,13 @@ describe("over all fixture files", () => {
 	it("gives every call exactly one outcome", () => {
 		const sources = Object.entries(files).filter(([f]) => f.endsWith(".rs"));
 		const repoMacros = new Set(
-			sources.flatMap(([, source]) => repoMacroNames(lexRust(source))),
+			listedMacrosMade(
+				sources.map(([file, source]) => ({
+					file,
+					source,
+					tokens: lexRust(source),
+				})),
+			),
 		);
 		const repoNames = new Set(
 			a.symbols

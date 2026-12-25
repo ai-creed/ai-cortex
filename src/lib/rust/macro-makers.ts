@@ -357,6 +357,8 @@ function makersIn(
 				if (!isWhole(tokens.list, i)) naming.add(by);
 			}
 			const line = text === "use" ? useAt(tokens.list, i) : undefined;
+			if (line?.kind === "whole")
+				if (renamedIn(tokens.list, i, line.end).length > 0) all.add(by);
 			if (line?.kind === "part") for (const set of [all, naming]) set.add(by);
 			if (line?.kind === "given") {
 				kinds ??= kindsIn(tokens, around[0].open, around[0].end);
@@ -459,7 +461,8 @@ class CallReader {
 	private readonly marked: Marks = new Map(); // the calls that show nothing
 	private readonly handed: Marks = new Map(); // those of which not every word may be the name of a macro
 	private readonly unread = new Set<string>(); // the macros that such calls may run
-	private readonly hidden: [tokens: Tokens, from: number, to: number][] = []; // all calls that show nothing
+	private readonly hidden: Marks = new Map(); // all calls that show nothing
+	private readonly inRules = new Map<Tokens, Set<number>>(); // where the rules of the macros start that those may write
 
 	constructor(private readonly before: Before) {
 		const { aliases, makers } = before;
@@ -666,9 +669,10 @@ class CallReader {
 		marks: Marks | null,
 	): void {
 		this.isShown = false;
-		this.hidden.push([tokens, at, to]);
-		const ends = marks?.get(tokens) ?? new Map<number, number>();
-		marks?.set(tokens, ends.set(at, to));
+		for (const calls of [this.hidden, marks]) {
+			const ends = calls?.get(tokens) ?? new Map<number, number>();
+			calls?.set(tokens, ends.set(at, to));
+		}
 	}
 
 	private addUnread(name: string): void {
@@ -718,16 +722,16 @@ class CallReader {
 				}
 			}
 		}
+		this.findWritten();
 	}
 
-	/** The macros of `all` without those in the rules of others that no call may write which shows nothing. */
-	withoutUnrun(all: Definitions): Definitions {
+	/** Finds the macros that the calls may run which show nothing, and what the rules of those define and rename. */
+	private findWritten(): void {
 		const { aliases, written } = this.before;
 		const run = new Set<string>();
-		const inRules = new Map<Tokens, Set<number>>(); // where the rules of the macros start that such a call may write
 		const add = (tokens: Tokens, from: number, to: number): void => {
-			const opened = inRules.get(tokens) ?? new Set();
-			inRules.set(tokens, opened);
+			const opened = this.inRules.get(tokens) ?? new Set();
+			this.inRules.set(tokens, opened);
 			for (let i = from; i < to; i++) {
 				if (tokens.text(i) === "macro_rules")
 					opened.add(tokens.isVariable(i + 2) ? i + 4 : i + 3);
@@ -737,22 +741,34 @@ class CallReader {
 				if (this.unshown.has(name)) run.add(UNNAMED);
 			}
 		};
-		for (const [tokens, from, to] of this.hidden) add(tokens, from, to);
+		for (const [tokens, ends] of this.hidden) {
+			let done = 0;
+			for (const [at, to] of [...ends].sort(([a], [b]) => a - b)) {
+				add(tokens, Math.max(at, done), to);
+				done = Math.max(done, to);
+			}
+		}
 		// The set grows while it is read.
 		for (const macro of run)
 			for (const { tokens, open, writtenBy } of written.get(macro) ?? []) {
 				// What stands in its rules was in those of a macro without a name.
 				if (writtenBy === "call") run.add(UNNAMED);
-				if (!inRules.get(tokens)?.has(open))
-					add(tokens, open, tokens.closers.get(open) ?? tokens.list.length);
+				const end = tokens.closers.get(open) ?? tokens.list.length;
+				for (const [name, original] of renamedIn(tokens.list, open, end))
+					addName(this.aliases, name, original);
+				if (!this.inRules.get(tokens)?.has(open)) add(tokens, open, end);
 			}
+	}
+
+	/** The macros of `all` without those in the rules of others that no call may write which shows nothing. */
+	withoutUnrun(all: Definitions): Definitions {
 		const found = new Map<string, readonly Definition[]>();
 		for (const [name, list] of all)
 			found.set(
 				name,
 				list.filter(
 					({ tokens, open, writtenBy }) =>
-						writtenBy !== "macro" || inRules.get(tokens)?.has(open),
+						writtenBy !== "macro" || this.inRules.get(tokens)?.has(open),
 				),
 			);
 		return found;
@@ -782,8 +798,9 @@ function fromSource(definitions: Definitions): Definitions {
 }
 
 /**
- * Finds the macros that those in `written`, which stand in the source, define and rename. `isOutside`: whether a path that
- * starts with this name leads to another crate.
+ * Finds the macros that those in `written`, which stand in the source, define and rename. What stands in the rules of one
+ * counts where a call writes it, or may do so. `aliases`: the names that `use` lines outside of rules give. `isOutside`:
+ * whether a path that starts with this name leads to another crate.
  */
 export function madeBy(
 	written: Definitions,
@@ -826,7 +843,7 @@ export function madeBy(
 		makers.all.size + makers.joining.size + makers.lining.size > 0 ||
 		[...read.values()].some(({ list }) => mayNameMacros(list)) ||
 		all.some((at) => givesLine(at, taking));
-	if (!isMaking) return { definitions: written, aliases, mayBe: () => false };
+	if (!isMaking) return { definitions: source, aliases, mayBe: () => false };
 	/** Whether there are as many macros whose calls matter. */
 	const areSame = (a: Makers, b: Makers): boolean =>
 		a.all.size === b.all.size &&

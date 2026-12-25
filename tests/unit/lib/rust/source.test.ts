@@ -2,11 +2,8 @@ import { createRequire } from "node:module";
 import type { Node, Parser } from "web-tree-sitter";
 import { beforeAll, describe, expect, it } from "vitest";
 import { cpuTimer } from "../../../helpers/cpu-time.js";
-import {
-	callTokens,
-	lexRust,
-	repoMacroNames,
-} from "../../../../src/lib/rust/lexer.js";
+import { callTokens, lexRust } from "../../../../src/lib/rust/lexer.js";
+import { listedMacrosMade } from "../../../../src/lib/rust/macro-calls.js";
 import {
 	LISTED_MACROS,
 	maskRust,
@@ -28,8 +25,11 @@ beforeAll(async () => {
 
 function masked(source: string) {
 	const tokens = lexRust(source);
-	return maskRust(source, tokens, new Set(repoMacroNames(tokens)));
+	return maskRust(source, tokens, new Set(macrosOf(source, tokens)));
 }
+
+const macrosOf = (source: string, tokens = lexRust(source)): string[] =>
+	listedMacrosMade([{ file: "src/lib.rs", source, tokens }]);
 
 const mask = (source: string): string => masked(source).text;
 const parse = (source: string) => parser.parse(source)!;
@@ -657,11 +657,11 @@ describe("unsafe extern blocks", () => {
 	});
 });
 
-describe("repoMacroNames", () => {
-	it("lists the names defined with macro_rules", () => {
+describe("listedMacrosMade", () => {
+	it("lists the names of std that are defined with macro_rules", () => {
 		const source =
-			"#[macro_export]\nmacro_rules! one { () => {} }\nmacro_rules!two(() => {});\n// macro_rules! no\none!();";
-		expect(repoMacroNames(lexRust(source))).toEqual(["one", "two"]);
+			"#[macro_export]\nmacro_rules! dbg { () => {} }\nmacro_rules!vec(() => {});\nmacro_rules! other { () => {} }\n// macro_rules! bail\ndbg!();";
+		expect(macrosOf(source)).toEqual(["dbg", "vec"]);
 	});
 });
 

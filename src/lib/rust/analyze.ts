@@ -4,7 +4,7 @@ import type { CallEdge, ModuleCall, RefEdge } from "../models.js";
 import { readCrates } from "./cargo.js";
 import { collectDeclarations, type FileDecls } from "./declarations.js";
 import { definitionNumbers, pickDefinition } from "./definitions.js";
-import { callTokens, lexRust, repoMacroNames, type Token } from "./lexer.js";
+import { callTokens, lexRust, type Token } from "./lexer.js";
 import { listedMacrosMade } from "./macro-calls.js";
 import { buildMethodIndex, type Outcome, traitImplRows } from "./methods.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
@@ -79,10 +79,7 @@ export function analyzeRust(
 	const lexed = lexFiles(contents);
 	if (lexed.length === 0) return emptyAnalysis();
 	// A repo macro with a listed name switches masking off everywhere, so all names come before the first mask.
-	const repoMacros = new Set([
-		...lexed.flatMap((l) => repoMacroNames(l.tokens)),
-		...listedMacrosMade(lexed),
-	]);
+	const repoMacros = new Set(listedMacrosMade(lexed));
 
 	const trees: Tree[] = [];
 	const files: FileDecls[] = [];

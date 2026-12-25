@@ -298,14 +298,32 @@ export function callTokens(tokens: Token[]): CallToken[] {
 	return calls;
 }
 
-/** The names that `use` lines give, also those in macros, each with the name that it stands for. */
+/** The place behind the rules of the `macro_rules!` at `i`, or behind that word where none follow. */
+function behindRules(tokens: readonly Token[], i: number, to: number): number {
+	if (tokens[i + 1]?.text !== "!") return i + 1;
+	let depth = 0;
+	for (let at = i + 2; at < to; at++) {
+		const { text } = tokens[at]!;
+		if (text === "(" || text === "[" || text === "{") depth++;
+		else if (OPENERS.has(text) && --depth <= 0) return at + 1;
+	}
+	return to;
+}
+
+/**
+ * The names that the `use` lines from `from` to `to` give, each with the name that it stands for. Those in the arguments
+ * of a macro count, and those in the rules of one do not: they are there only where a call of it writes them.
+ */
 export function renamedIn(
 	tokens: readonly Token[],
+	from = 0,
+	to = tokens.length,
 ): [name: string, original: string][] {
 	const found: [string, string][] = [];
-	for (let i = 0; i < tokens.length; i++) {
+	for (let i = from; i < to; i++) {
+		if (tokens[i]!.text === "macro_rules") i = behindRules(tokens, i, to) - 1;
 		if (tokens[i]!.text !== "use") continue;
-		for (i++; i < tokens.length && tokens[i]!.text !== ";"; i++) {
+		for (i++; i < to && tokens[i]!.text !== ";"; i++) {
 			if (tokens[i]!.text !== "as") continue;
 			const [original, name] = [tokens[i - 1]!, tokens[i + 1]];
 			if (name && isIdentifier(original) && isIdentifier(name))
@@ -313,15 +331,4 @@ export function renamedIn(
 		}
 	}
 	return found;
-}
-
-export function repoMacroNames(tokens: Token[]): string[] {
-	return tokens
-		.filter(
-			(token, i) =>
-				isIdentifier(token) &&
-				tokens[i - 1]?.text === "!" &&
-				tokens[i - 2]?.text === "macro_rules",
-		)
-		.map((token) => plainName(token.text));
 }
