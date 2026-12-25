@@ -813,6 +813,64 @@ describe("a macro that gets its name or its text from a call", () => {
 		},
 	);
 
+	const one = (rule: string, call: string): string =>
+		`macro_rules! one { ${rule} } ${call}`;
+	it.each([
+		["the word macro_rules", "dep::m!(macro_rules bail);"],
+		["the word macro_rules in brackets", "dep::m!({ macro_rules } bail);"],
+		["the words of a use line", "dep::m!(use q drop_it bail);"],
+		["the words of a use line in brackets", "dep::m!([use q] bail);"],
+		[
+			"the word macro_rules and a name of another call",
+			one("($n:ident) => { dep::m!(macro_rules ! $n); }", "one!(bail);"),
+		],
+		[
+			"the words of a use line and a name of another call",
+			one("($n:ident) => { dep::m!(use q drop_it $n); }", "one!(bail);"),
+		],
+		[
+			"words that a macro writes",
+			one("() => { dep::m!(use q drop_it bail); }", "one!();"),
+		],
+		[
+			"words that a macro hands on",
+			one("($($t:tt)*) => { dep::m!($($t)*); }", "one!(use q drop_it bail);"),
+		],
+	])(
+		"may drop its arguments where another crate is given %s",
+		async (_n, macros) => {
+			const rows = await probe(
+				`${DROP} ${macros}`,
+				"bail!(helper());",
+				"helper",
+			);
+			expect(rows).toEqual(["::helper"]);
+		},
+	);
+
+	it("may drop its arguments where another file gives a crate the words of a use line", async () => {
+		const a = await analyze({
+			"src/lib.rs": `${DROP} ${ITEMS} mod a;`,
+			"src/a.rs":
+				"use crate::q; dep::m!(use q drop_it bail); pub fn t() { bail!(crate::helper()); }",
+		});
+		expect(targets(a, "src/a.rs::t", "helper")).toEqual(["::helper"]);
+	});
+
+	it.each([
+		["the word macro_rules", "dep::m!(macro_rules fresh);"],
+		["the words of a use line", "dep::m!(use q drop_it fresh);"],
+		["a precise capture", "dep::m! { fn f() -> impl Sized + use<> {} }"],
+	])(
+		"keeps its arguments where another crate is given %s, but not its name",
+		async (_n, macros) => {
+			const body = 'println!("{}", helper());';
+			expect(await probe(`${DROP} ${macros}`, body, "helper")).toEqual([
+				at("helper"),
+			]);
+		},
+	);
+
 	const ITEM = "fn helper() {}";
 	it.each([
 		[

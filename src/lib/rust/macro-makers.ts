@@ -1,6 +1,6 @@
 // The macros that other macros define or rename. A call that is matched to a rule shows them: it is written out, and what
 // it writes is read in turn. Of any other call each word may be the name of one.
-import { isIdentifier, renamedIn, type Token } from "./lexer.js";
+import { isIdentifier, lexRust, renamedIn, type Token } from "./lexer.js";
 import { plain } from "./macro-bindings.js";
 import {
 	type Budget,
@@ -76,7 +76,7 @@ const isWhole = (tokens: readonly Token[], i: number): boolean =>
 	isIdentifier(tokens[i + 2]) &&
 	OPENERS.has(textAt(tokens, i + 3));
 
-/** A line up to its `;`, one with metavariables, only a part of one, or no import. `end`: the place behind its last word. */
+/** A line up to its `;`, one with metavariables, words without that `;`, or no import. `end`: the place behind its last word. */
 type UseLine = { kind: "whole" | "given" | "part" | "none"; end: number };
 
 /** What the `use` at `i` starts. */
@@ -94,7 +94,7 @@ function useAt(tokens: readonly Token[], i: number): UseLine {
 		else if (text === "$" && textAt(tokens, end + 1) !== "crate")
 			isGiven = true;
 	}
-	return { kind: isGiven ? "given" : "part", end };
+	return { kind: "part", end };
 }
 
 /** Whether a macro may get its name from another one in these tokens. */
@@ -356,6 +356,7 @@ function makersIn(
 				if (!isWhole(tokens.list, i)) naming.add(by);
 			}
 			const line = text === "use" ? useAt(tokens.list, i) : undefined;
+			if (line?.kind === "part") for (const set of [all, naming]) set.add(by);
 			if (line?.kind === "given") {
 				kinds ??= kindsIn(tokens, around[0].open, around[0].end);
 				if (mayRename(tokens, i, line.end, kinds)) {
@@ -610,8 +611,8 @@ class CallReader {
 		if (!isMaker && !takesLine && !holds("makers") && !holds("parts")) return;
 		const isNaming = this.naming.has(name) || holds("naming");
 		if (own.length === 0 && !isMaker) {
-			// One of another crate is taken to write the calls that it is given as they are.
-			if (holds("loose") && !isReading(name))
+			// One of another crate is taken to write the calls, lines and macros that it is given as they are.
+			if ((holds("loose") || holds("parts")) && !isReading(name))
 				this.giveUp(tokens, at, to, isNaming ? this.handed : null);
 			return;
 		}
@@ -766,9 +767,13 @@ export function madeBy(
 	const givesLine = (at: SourceText, taking: readonly string[]): boolean =>
 		taking.length > 0 &&
 		lineCallsIn(at).some((text) => taking.some((name) => text.includes(name)));
-	for (const { file, source } of all)
-		if (!read.has(file) && source.includes("macro_rules"))
-			read.set(file, Tokens.of(source));
+	const givesParts = (at: SourceText): boolean =>
+		written.size > 0 &&
+		lineCallsIn(at).some((text) => mayNameMacros(lexRust(text)));
+	for (const at of all)
+		if (!read.has(at.file))
+			if (at.source.includes("macro_rules") || givesParts(at))
+				read.set(at.file, Tokens.of(at.source));
 	const source = fromSource(written);
 	let made: Definitions = new Map();
 	let before: Before = {
