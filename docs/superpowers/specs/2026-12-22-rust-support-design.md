@@ -354,10 +354,17 @@ several macros of the repo have the name, each of them that takes the call count
 A macro may define another one or give it another name with a `use` line, and may take
 the name or a part of the text from its call. A call that is matched to a rule, all
 the way to the definition or the `use` line, is written out and read like the source:
-`def!(show, { println!("x") })` defines `show` and leaves `println` alone. Of any
-other call each word may be such a name, also one of `std` and one in front of `!`,
-and each item may be one that the new macro writes. When every such call in the repo
-is matched, a macro in the rules of one that is never called is not there.
+`def!(show, { println!("x") })` defines `show` and leaves `println` alone. Of a call
+of such a macro that is not matched each word may be such a name, also one of `std`
+and one in front of `!`, and each item may be one that the new macro writes.
+
+A macro of another crate is taken to write the calls, the `use` lines and the
+`macro_rules!` that it is given as they stand. It may take the other words apart.
+Where the name of a macro that defines or renames others is among them, or
+`macro_rules` or `use` without a whole definition or line, each word may be such a
+name, except a field, the start of a path, and the name of a call that is there
+without it. A macro in the rules of another one counts where a call writes it, or
+where a call that is not matched may run the other one.
 
 For the rule that a call takes:
 
@@ -392,7 +399,8 @@ pass it with a long list, as `libc_enum!` does in `nix`. Then all names of the c
 count, as where the rule cannot be told.
 
 The rules of macros from outside the repo are not read, only what the call gives
-them:
+them. When that is the name of a macro of the repo, they may run it, so what its
+rules write counts as well.
 
 - In a function body the place of a name in the arguments decides: behind `let` or
   `fn`, in the parameters of a closure, or alone between two separators, also with
@@ -410,7 +418,7 @@ them:
   an import of one, since rustc rejects a second one of the same name. An import from
   a crate that is not read may bring no function. It settles the name all the same,
   unless the macro is given what leads to a function of the name: a file, as in
-  `include!`, or the glob of a module.
+  `include!`, the glob of a module, or a macro of the repo that writes one of them.
 - One case is an exception, to keep noise low: beside an import under a `cfg` that
   brings a type from outside the repo, such a macro counts only when the call gives
   it the name of the type.
