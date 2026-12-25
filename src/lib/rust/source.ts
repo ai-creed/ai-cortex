@@ -91,7 +91,7 @@ function pathStart(tokens: Token[], at: number): number {
 /** Token index of the `]` of each attribute. */
 function attributeEnds(
 	tokens: Token[],
-	pairs: Map<number, number>,
+	pairs: ReadonlyMap<number, number>,
 ): Set<number> {
 	const ends = new Set<number>();
 	for (const [open, close] of pairs) {
@@ -145,7 +145,7 @@ function firstComma(
 	tokens: Token[],
 	from: number,
 	to: number,
-	pairs: Map<number, number>,
+	pairs: ReadonlyMap<number, number>,
 ): Token | undefined {
 	let angles = 0;
 	let lastClosed: number | undefined;
@@ -232,7 +232,7 @@ type Range = { from: number; to: number };
 /** Which of the places in `tokens` hold a name of `imported` that a path or an import leads past the macro of core. */
 function importedAt(
 	tokens: Token[],
-	pairs: Map<number, number>,
+	pairs: ReadonlyMap<number, number>,
 	{ imported: names, stdCrates }: RepoMacros,
 ): ReadonlySet<number> {
 	if (names.size === 0) return new Set();
@@ -582,7 +582,7 @@ type StructArguments = Record<"from" | "open" | "to" | "brace", number>;
 /** The type arguments in front of a `{`, of which those in a struct pattern are not in the tree. */
 export function structArguments(
 	tokens: Token[],
-	pairs: Map<number, number>,
+	pairs: ReadonlyMap<number, number>,
 ): StructArguments[] {
 	const found: StructArguments[] = [];
 	for (let i = 0; i + 1 < tokens.length; i++) {

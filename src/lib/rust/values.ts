@@ -98,7 +98,7 @@ function lastNameOf(tokens: Token[]): number | null {
 function isNoValue(
 	tokens: Token[],
 	at: number,
-	pairs: Map<number, number>,
+	pairs: ReadonlyMap<number, number>,
 ): boolean {
 	const previous = tokens[at - 1]?.text;
 	if (BEFORE_NO_VALUE.has(previous)) return true;
@@ -199,7 +199,7 @@ function valuesInTypes(
 	tokens: Token[],
 	start: number,
 	end: number,
-	pairs: Map<number, number>,
+	pairs: ReadonlyMap<number, number>,
 ): Span[] {
 	const found: Span[] = [];
 	const arrayEnds: number[] = [];
@@ -225,7 +225,7 @@ function valuesInTypes(
 function blankedArguments(
 	file: FileDecls,
 	tokens: Token[],
-	pairs: Map<number, number>,
+	pairs: ReadonlyMap<number, number>,
 ): Span[] {
 	const root = file.tree.rootNode;
 	return structArguments(tokens, pairs).flatMap(({ open, to, brace }) =>

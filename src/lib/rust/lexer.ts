@@ -273,15 +273,27 @@ const isPrefixed = (source: string, start: number): boolean =>
 	source[start - 1] === "$" ||
 	(source[start - 1] === "." && source[start - 2] !== ".");
 
+const brackets = new WeakMap<readonly Token[], ReadonlyMap<number, number>>();
+
 /** Token index of each closed `(`, `[` and `{`, mapped to the index of its closer. */
 export function matchingBrackets(
 	tokens: readonly Token[],
-): Map<number, number> {
+): ReadonlyMap<number, number> {
+	let pairs = brackets.get(tokens);
+	if (!pairs) {
+		pairs = bracketsIn(tokens);
+		brackets.set(tokens, pairs);
+	}
+	return pairs;
+}
+
+function bracketsIn(tokens: readonly Token[]): Map<number, number> {
 	const pairs = new Map<number, number>();
 	const open: number[] = [];
 	// How many of each opener are open: a closer that has none is not looked for among all of them.
 	const count: Record<string, number> = { "(": 0, "[": 0, "{": 0 };
 	tokens.forEach(({ text }, i) => {
+		if (text.length !== 1) return;
 		if (text === "(" || text === "[" || text === "{") {
 			open.push(i);
 			count[text]++;
@@ -302,7 +314,7 @@ export function matchingBrackets(
 /** Token index of each `<` that a `>` between the same brackets closes, mapped to the index of that `>`. */
 function matchingAngles(
 	tokens: Token[],
-	pairs: Map<number, number>,
+	pairs: ReadonlyMap<number, number>,
 ): Map<number, number> {
 	const found = new Map<number, number>();
 	const around: { end: number; open: number[] }[] = [];
@@ -326,13 +338,16 @@ function matchingAngles(
 	return found;
 }
 
-const angles = new WeakMap<Map<number, number>, Map<number, number>>();
+const angles = new WeakMap<
+	ReadonlyMap<number, number>,
+	ReadonlyMap<number, number>
+>();
 
 /** Index of the token after the generic arguments that open at `from`. */
 export function afterGenerics(
 	tokens: Token[],
 	from: number,
-	pairs: Map<number, number>,
+	pairs: ReadonlyMap<number, number>,
 ): number {
 	let known = angles.get(pairs);
 	if (!known) {

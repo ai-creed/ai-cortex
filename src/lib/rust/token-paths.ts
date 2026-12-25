@@ -218,7 +218,7 @@ function usesInMacros(
 }
 
 /** The `(` or `[` that the closer at `at` ends, or the `{` of a `}`. */
-function openersOf(pairs: Map<number, number>): Map<number, number> {
+function openersOf(pairs: ReadonlyMap<number, number>): Map<number, number> {
 	return new Map([...pairs].map(([open, close]) => [close, open]));
 }
 
