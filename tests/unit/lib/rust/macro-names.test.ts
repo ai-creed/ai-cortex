@@ -195,6 +195,73 @@ fn t(x: X) { trace!("{:?}", x); x.go(); }`;
 	});
 });
 
+describe("a macro with a name of those for logging", () => {
+	const manifest = (dependencies: string): Record<string, string> => ({
+		"Cargo.toml": `[package]\nname = "x"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n${dependencies}`,
+	});
+	const BIND = "macro_rules! bind { ($n:ident) => { let $n = Y; } }";
+	const BOUND = `struct Y; impl Y { fn go(self) {} } struct Z; impl Z { fn go(self) {} } ${BIND}`;
+	const inside = (items: string, body: string): string =>
+		`${BOUND} ${items} fn t() { let x = Z; ${body} x.go(); }`;
+
+	it.each(
+		table(`
+		its path | - | dep::info!(bind, x);
+		an import | use dep::info; | info!(bind, x);
+		an import of another name | use dep::run as info; | info!(bind, x);
+		an import in the body | - | use dep::info; info!(bind, x);
+		macro_use | #[macro_use] extern crate dep; | info!(bind, x);
+		a glob | use dep::*; | info!(bind, x);
+		another name for the crate | use dep as log; | log::info!(bind, x);
+		extern crate with another name | extern crate dep as log; | log::info!(bind, x);
+		a module of that name | mod log { pub use dep::info; } | log::info!(bind, x);
+		a re-export | mod a { pub use dep::info; } | crate::a::info!(bind, x);
+		a re-export by a glob | mod a { pub use dep::*; } use a::info; | info!(bind, x);
+		a module that a macro writes | macro_rules! m { () => { mod log { pub use dep::run as info; } } } m!(); | log::info!(bind, x);
+		a module that a macro names | macro_rules! m { ($n:ident) => { mod $n { pub use dep::run as info; } } } m!(log); | log::info!(bind, x);
+		a macro that names the crate | macro_rules! m { () => { extern crate dep as log; } } m!(); | log::info!(bind, x);
+		the rules of a macro | macro_rules! m { ($($t:tt)*) => { dep::info!($($t)*); } } | m!(bind, x);`),
+	)(
+		"may bind a variable where it is reached by %s",
+		async (_n, items, body) => {
+			const source = inside(items === "-" ? "" : items, body);
+			expect(await goIn(source, manifest('dep = "1"'))).toEqual(["::go"]);
+		},
+	);
+
+	it.each(
+		table(`
+		its path | - | log::info!(bind, x);
+		its full path | - | ::log::info!(bind, x);
+		an import | use log::info; | info!(bind, x);
+		an import beside a glob | use dep::*; use log::info; | info!(bind, x);
+		an import of another name | use log::info as say; | say!(bind, x);
+		an import in the body | - | use log::info; info!(bind, x);
+		macro_use | #[macro_use] extern crate log; | info!(bind, x);
+		the rules of a macro | macro_rules! m { ($($t:tt)*) => { log::info!($($t)*); } } | m!(bind, x);`),
+	)("binds none where %s leads to log", async (_n, items, body) => {
+		const source = inside(items === "-" ? "" : items, body);
+		const files = manifest('dep = "1"\nlog = "0.4"');
+		expect(await goIn(source, files)).toEqual(["src/lib.rs::Z.go"]);
+	});
+
+	it.each([
+		["tracing", 'trace = { package = "tracing", version = "0.1" }', "Z.go"],
+		["another crate", 'trace = { package = "dep", version = "1" }', undefined],
+	])("goes by the package behind the name: %s", async (_n, line, want) => {
+		const source = inside("", "trace::info!(bind, x);");
+		expect(await goIn(source, manifest(line))).toEqual([
+			want ? `src/lib.rs::${want}` : "::go",
+		]);
+	});
+
+	it("may be another one where the name of the crate log is given to that", async () => {
+		const source = inside("", "log::info!(bind, x);");
+		const files = manifest('log = { package = "dep", version = "1" }');
+		expect(await goIn(source, files)).toEqual(["::go"]);
+	});
+});
+
 const M = "mod m { pub fn go() {} pub fn other() {} }";
 const DEP = {
 	"Cargo.toml":

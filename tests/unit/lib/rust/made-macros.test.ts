@@ -254,6 +254,41 @@ mod q { macro_rules! ren { ($n:ident) => { pub(crate) use crate::r::drop_it as $
 	});
 });
 
+describe("a macro of another crate that is given the name of one", () => {
+	const DEF =
+		"macro_rules! def { ($n:ident) => { macro_rules! $n { ($e:expr) => {} } } }";
+	const HELPER = "fn helper()->bool{true}";
+	const FUNC =
+		"macro_rules! func { ($n:ident) => { fn $n() -> bool { false } } }";
+
+	it.each([
+		["a path", "dep::info!(def, bail);"],
+		["a path, without a comma", "dep::log!(def bail);"],
+		["an import", "use dep::info; info!(def, bail);"],
+		["an import of another name", "use dep::run as info; info!(def, bail);"],
+		["macro_use", "#[macro_use] extern crate dep; info!(def, bail);"],
+		["a glob", "use dep::*; info!(def, bail);"],
+		["another name", "dep::note!(def, bail);"],
+	])("may define it, also under a name for logging: %s", async (_n, call) => {
+		const source = `${DEF} ${HELPER} ${call} fn run() { bail!(helper()); }`;
+		expect(await helpers(source)).toEqual(UNPROVED);
+	});
+
+	it.each([
+		["a path", "", "dep::info!(func, helper);"],
+		["an import", "use dep::info;", "info!(func, helper);"],
+		["macro_use", "#[macro_use] extern crate dep;", "info!(func, helper);"],
+	])("may define a function in a body: %s", async (_n, items, call) => {
+		const source = `${items} ${FUNC} ${HELPER} fn run() { ${call} helper(); }`;
+		expect(await helpers(source)).toEqual(UNPROVED);
+	});
+
+	it("defines nothing without the name of a macro", async () => {
+		const source = `${DEF} ${HELPER} dep::info!(bail); fn run() { bail!(helper()); }`;
+		expect(await helpers(source)).toEqual(LINKED);
+	});
+});
+
 describe("a call in rules whose brackets are given", () => {
 	const DEF =
 		"macro_rules! def { ($n:ident) => { #[macro_export] macro_rules! $n { ($e:expr) => {} } } }";

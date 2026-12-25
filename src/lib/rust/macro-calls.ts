@@ -3,6 +3,7 @@ import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "./attributes.js";
 import type { FileDecls } from "./declarations.js";
 import { lexRust, renamedIn, type Token } from "./lexer.js";
+import { loggingIn } from "./logging.js";
 import { plain } from "./macro-bindings.js";
 import { type Budget, budgetFor, expand, textsOf } from "./macro-expansion.js";
 import {
@@ -660,7 +661,8 @@ function macrosOf(graph: ModuleGraph): Macros {
 	const taken = new Set(files.flatMap((file) => [...takenIn(file, roots)]));
 	const own = new Set(definitions.keys());
 	const mayBeTaken = (name: string): boolean => taken.has(name);
-	const known = { own, aliases, isMade, roots, taken, mayBeTaken };
+	const names = { own, aliases, isMade, roots, taken, mayBeTaken };
+	const known = { ...names, isLogging: loggingIn(graph, names) };
 	const texts = new Map(
 		[...definitions].map(([name, list]) => [
 			name,
@@ -735,6 +737,7 @@ export function macroEffect(
 ): Effect {
 	const name = path.at(-1)!;
 	const all = macrosOf(graph);
+	if (all.isLogging(path)) return "none";
 	const known = knownAt(all, graph.files.get(scope.file)!, at);
 	const effectOf = (macro: string): Effect => all.outcomes.get(macro)!.effect;
 	const meanings = meaningsOf(known, path);

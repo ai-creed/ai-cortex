@@ -4,7 +4,7 @@ import type { CallEdge } from "../../models.js";
 import { blockAt } from "../blocks.js";
 import { type Decl, isFunction, type UseDecl } from "../declarations.js";
 import { genericsIn } from "../lists.js";
-import { boundIn, isLogging, namesIn } from "../macro-bindings.js";
+import { boundIn, namesIn } from "../macro-bindings.js";
 import { macroEffect } from "../macro-calls.js";
 import type { Outcome } from "../methods.js";
 import {
@@ -533,7 +533,7 @@ export function hideByMacro(
 	const tree = childrenOf(node).find((c) => c.type === "token_tree");
 	const called = node.childForFieldName("macro");
 	const path = called && segmentsOf(walk, called);
-	if (!tree || (path && isLogging(walk.graph, path))) return;
+	if (!tree) return;
 	const text = textOf(walk, tree);
 	const scope = scopeOf(walk, frame, context);
 	const effect = path

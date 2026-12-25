@@ -11,7 +11,6 @@ import {
 	textsOf,
 } from "./macro-expansion.js";
 import {
-	isReading,
 	mayBeHanded,
 	MOST_STEPS,
 	type Names,
@@ -613,7 +612,7 @@ class CallReader {
 		const isNaming = this.naming.has(name) || holds("naming");
 		if (own.length === 0 && !isMaker) {
 			// One of another crate is taken to write the calls, lines and macros that it is given as they are.
-			if ((holds("loose") || holds("parts")) && !isReading(name))
+			if (holds("loose") || holds("parts"))
 				this.giveUp(tokens, at, to, isNaming ? this.handed : null);
 			return;
 		}

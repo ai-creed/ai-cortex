@@ -1,6 +1,4 @@
-import { attributesOf } from "./declarations.js";
 import { isIdentifier, KEYWORDS, lexRust } from "./lexer.js";
-import type { ModuleGraph } from "./module-graph.js";
 import { words } from "./std-table.js";
 
 const LITERAL = '"'; // stands for a string or a character, which the lexer leaves out
@@ -17,57 +15,6 @@ const AFTER_OPERAND = words(") ] } , ; . ( [ { .. ..= as");
 const OPERATORS = words("+ - * / % ^ & | < > = !");
 const ENDS_OPERAND = words(`) ] } ? ${LITERAL}`);
 const STARTS_OPERAND = words(`( [ { .. ..= ${LITERAL}`);
-
-export const LOGGING = words(
-	"trace debug info warn error log event span trace_span debug_span info_span warn_span error_span",
-);
-
-const LOGGING_CRATES = words("log tracing");
-
-/** The names of the macros of the repo, and those that a `use` line gives to something of another name. */
-function repoNames(graph: ModuleGraph): {
-	own: Set<string>;
-	taken: Set<string>;
-} {
-	const own = new Set<string>();
-	const taken = new Set<string>();
-	for (const { source, uses, localUses, decls } of graph.files.values()) {
-		for (const [, name] of source.matchAll(
-			/\bmacro_rules\s*!\s*(?:r#)?(\w+)/gu,
-		))
-			own.add(name);
-		for (const { alias, path } of [...uses, ...localUses])
-			if (alias && alias !== path.at(-1)) taken.add(alias);
-		for (const { kind, name, node } of decls)
-			if (
-				kind === "function" &&
-				attributesOf(node).some((a) =>
-					/\bproc_macro/u.test(source.slice(a.startIndex, a.endIndex)),
-				)
-			)
-				own.add(name);
-	}
-	return { own, taken };
-}
-
-const names = new WeakMap<ModuleGraph, ReturnType<typeof repoNames>>();
-
-/**
- * Whether the macro at `path` is one of `log` or `tracing`, which bind nothing, though `?x` and `%x` are syntax of
- * their own.
- */
-export function isLogging(graph: ModuleGraph, path: string[]): boolean {
-	const name = path.at(-1)!;
-	if (!LOGGING.has(name)) return false;
-	let known = names.get(graph);
-	if (!known) {
-		known = repoNames(graph);
-		names.set(graph, known);
-	}
-	// A path into the crate names its macro whatever a `use` line calls something else.
-	const written = path.length > 1 && LOGGING_CRATES.has(path[0]);
-	return !known.own.has(name) && (written || !known.taken.has(name));
-}
 
 export const isWord = (text = ""): boolean =>
 	/^(?:r#)?[_\p{XID_Start}]/u.test(text);

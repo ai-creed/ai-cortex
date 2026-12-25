@@ -1,6 +1,6 @@
 // What a macro does to the names of the block in which it is a statement, read from the statements that it writes.
 import { KEYWORDS } from "./lexer.js";
-import { LOGGING, plain } from "./macro-bindings.js";
+import { plain } from "./macro-bindings.js";
 import type { Tokens } from "./macro-tokens.js";
 import { STD_CRATES } from "./prelude.js";
 import { LISTED_MACROS } from "./source.js";
@@ -256,6 +256,7 @@ export type Known = {
 	roots: Roots;
 	taken: ReadonlySet<string>; // the names that `use` lines of the repo take from another crate
 	mayBeTaken: (name: string) => boolean; // whether one may bring this name to where the code stands
+	isLogging: (path: readonly string[]) => boolean; // whether it is one of `log` or `tracing`
 };
 
 /** Stands for the macros in the rules of others that get their name there. */
@@ -296,14 +297,10 @@ const READING_MACROS = words(
 	"concat stringify env option_env include_str include_bytes compile_error format_args line column file module_path cfg asm global_asm naked_asm",
 );
 
-/** Whether a macro of this name only reads what it is given, unless the repo has another one. */
-export const isReading = (name: string): boolean =>
-	LISTED_MACROS.has(name) || LOGGING.has(name) || READING_MACROS.has(name);
-
 const OWN_ROOTS = words("$ crate self super");
 
 /** The first name of a path, which may start with `::`. */
-const rootOf = ([first, second]: readonly string[]): string =>
+export const rootOf = ([first, second]: readonly string[]): string =>
 	first === "" ? second : first;
 
 /** Whether a path of more than one name may lead out of the repo. */
@@ -347,6 +344,8 @@ export const mayInclude = (
 
 /** What the macro at `path` may be. One that only reads its arguments, such as `assert!`, is none of these. */
 export function meaningsOf(known: Known, path: readonly string[]): Meanings {
+	if (known.isLogging(path))
+		return { own: [], isUnread: false, isThreadLocal: false };
 	const name = path.at(-1)!;
 	const isAlone = path.length === 1;
 	const root = rootOf(path);
@@ -366,9 +365,7 @@ export function meaningsOf(known: Known, path: readonly string[]): Meanings {
 	if (own.length === 0 && behind.size === 1 && !isMade) {
 		const isOfStd = !isForeign || (!isAlone && STD_CRATES.has(root));
 		const isReading =
-			LISTED_MACROS.has(name) ||
-			LOGGING.has(name) ||
-			(isOfStd && READING_MACROS.has(name));
+			LISTED_MACROS.has(name) || (isOfStd && READING_MACROS.has(name));
 		if (isReading) return { own, isUnread: false, isThreadLocal: false };
 		if (isOfStd && name === "thread_local")
 			return { own, isUnread: false, isThreadLocal: true };
