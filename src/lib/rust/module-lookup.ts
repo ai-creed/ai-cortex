@@ -982,7 +982,9 @@ function beyondModule(
 		/^[a-z_]/u.test(name) &&
 		!PRIMITIVES.has(name)
 	)
-		return [{ kind: "outside", path: [name] }];
+		return outside.length > 0
+			? [{ kind: "outside", path: [name], isGuess: true }]
+			: [{ kind: "outside", path: [name] }];
 	if (outside.length > 0) {
 		const [glob] = outside;
 		// What a module of std has under a name of the prelude is the same thing, unless it is an alias such as `io::Result`.
@@ -1231,8 +1233,10 @@ function step(
 	ns: Namespace,
 	viewer: Module,
 ): Target[] {
-	if (target.kind === "outside")
-		return [{ kind: "outside", path: [...target.path, name] }];
+	if (target.kind === "outside") {
+		const { kind, path, isGuess } = target;
+		return [{ kind, path: [...path, name], ...(isGuess && { isGuess }) }];
+	}
 	if (target.kind === "unknown")
 		return [isNamedByMacro(target) || isAbsent(target) ? target : UNKNOWN];
 	if (target.kind === "body") {

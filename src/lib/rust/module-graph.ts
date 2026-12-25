@@ -120,8 +120,14 @@ export type Namespace = (typeof NAMESPACES)[number];
 export type Target = (
 	| { kind: "decl"; decl: Decl }
 	| { kind: "module"; module: Module }
-	// `isTrait`: a table of a crate whose source was read says so.
-	| { kind: "outside"; path: readonly string[]; isTrait?: true }
+	// `isTrait`: a table of a crate whose source was read says so. `isGuess`: no `Cargo.toml` has the crate, and a glob from
+	// another one may bring its name.
+	| {
+			kind: "outside";
+			path: readonly string[];
+			isTrait?: true;
+			isGuess?: true;
+	  }
 	| { kind: "body"; item: Node } // an item of a function body, or a variant of one
 	// `made`: there is a macro that may define the name; "named": what can be read of it does so. `absent`: see `ABSENT`;
 	// "likely": a macro would have to define a name of the prelude, and holds no word of it

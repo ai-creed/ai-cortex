@@ -464,11 +464,21 @@ For the rule that a call takes:
   `let $n = $e;`.
 - The macros of `std` define nothing, except `thread_local!`, which defines the names
   behind `static`. Those of `log` and `tracing` define nothing either. A macro is one
-  of these two crates where its path or `Cargo.toml` leads there. For a bare name the
-  nearest `use` line around the call that surely brings it tells. Without such a line
-  the name alone tells, and only while nothing in the repo may bring another macro of
-  that name: a line for it from elsewhere, a glob or `#[macro_use]` that may lead to
-  another crate, one of these in a macro, or a file that is not read.
+  of these two crates where its path leads there, and that path is resolved like any
+  other. So the crate may have another name from a `use` or `extern crate` line, from
+  `Cargo.toml` or from a re-export in the repo, and a module or a crate of the repo that
+  is called `log` is not it. Where no `Cargo.toml` has the crate and a glob from another
+  one may bring its name, the path is not known to lead there. All this needs the
+  imports, so what macros define in blocks is read again once these are resolved.
+- What a macro holds, in its rules or its arguments, may be written anywhere. There the
+  path leads to one of the two crates where its first name means that in all of the repo,
+  as `Cargo.toml`, the lines for it and the names of the modules show, or where it starts
+  with `crate` and leads there in each crate that has it.
+- For a bare name the nearest `use` line around the call that surely brings it tells
+  whether the macro is one of `log` or `tracing`. Without such a line the name alone
+  tells, and only while nothing in the repo may bring another macro of that name: a line
+  for it from elsewhere, a glob or `#[macro_use]` that may lead to another crate, one of
+  these in a macro, or a file that is not read.
 
 Macros that hand names to one another are followed through the repo until nothing
 changes. There is one budget for that, 2^20 names for the whole repo. When it is

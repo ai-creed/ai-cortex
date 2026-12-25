@@ -2,12 +2,13 @@ import { TEST_ATTRIBUTES } from "./attributes.js";
 import type { Crate } from "./cargo.js";
 import { heldInEach } from "./conditions.js";
 import { type Decl, type FileDecls, isFunction } from "./declarations.js";
-import { readGenerated } from "./macro-calls.js";
+import { readBlocksAgain, readGenerated } from "./macro-calls.js";
 import {
 	KEYWORD_SEGMENTS,
 	mayGenerate,
 	type ModuleGraph,
 	modulesAt,
+	type Namespace,
 	type PathAnswer,
 	placeOf,
 	type Resolution,
@@ -58,6 +59,7 @@ export function buildModules(
 	readGenerated(graph);
 	resolveImports(graph);
 	graph.frozen = true;
+	readBlocksAgain(graph);
 	for (const module of graph.modules)
 		module.testsOfStd = new Set(
 			TEST_ATTRIBUTES.filter((name) => isAttributeOfStd(graph, module, name)),
@@ -230,7 +232,7 @@ export function meaningsOf(
 	graph: ModuleGraph,
 	scope: Scope,
 	segments: readonly string[],
-	ns: "type" | "value",
+	ns: Namespace,
 ): Target[] {
 	const held = heldInEach(graph, scope);
 	const readings = modulesAt(graph, scope.file, scope.modPath).map(

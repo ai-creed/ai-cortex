@@ -340,6 +340,114 @@ pub fn run() { info!(def, helper); helper(); }`,
 		const files = manifest('log = { package = "dep", version = "1" }');
 		expect(await goIn(source, files)).toEqual(["::go"]);
 	});
+
+	it("leaves a variable as it is where the crate log has another name", async () => {
+		const files = {
+			...manifest('log = "0.4"'),
+			"src/lib.rs":
+				'use log as journal; #[derive(Debug)] struct Z; impl Z {fn go(self){}} fn run(){let x=Z; journal::info!("{:?}",x); x.go();}',
+		};
+		expect(await callsOf(files, "src/lib.rs::run", "go")).toEqual([
+			"src/lib.rs::Z.go",
+		]);
+	});
+
+	const RULES = "($($t:tt)*) =>";
+
+	it.each(
+		table(`
+		a use line | use log as journal; | journal::info!(bind, x);
+		a use line for tracing | use tracing as journal; | journal::info!(bind, x);
+		a use line in the body | - | use log as journal; journal::info!(bind, x);
+		a use line behind another | use log as l; use l as journal; | journal::info!(bind, x);
+		extern crate | extern crate log as journal; | journal::info!(bind, x);
+		extern crate, from its root | extern crate log as journal; | ::journal::info!(bind, x);
+		a re-export | mod a { pub use log; } | a::log::info!(bind, x);
+		a re-export with another name | mod a { pub use log as journal; } | crate::a::journal::info!(bind, x);
+		a re-export of a re-export | mod a { pub use log; } mod b { pub use crate::a::log as journal; } | self::b::journal::info!(bind, x);
+		a re-export of the macro | mod a { pub use log::info; } | a::info!(bind, x);
+		a re-export of the macro with another name | mod a { pub use log::info as say; } use a::say; | say!(bind, x);
+		an import behind another name | use log as journal; use journal::info; | info!(bind, x);
+		an import from a re-export | mod a { pub use log; } use a::log::info; | info!(bind, x);
+		an import from a re-export in the body | mod a { pub use log; } | use a::log::info; info!(bind, x);
+		one line for each build | #[cfg(y)] use log as journal; #[cfg(not(y))] use tracing as journal; | journal::info!(bind, x);
+		its own name beside a module of that name elsewhere | mod a { pub mod log {} } | log::info!(bind, x);
+		a use line for the rules of a macro | use log as journal; macro_rules! m { ${RULES} { journal::info!($($t)*); } } | m!(bind, x);
+		a re-export for the rules of a macro | mod a { pub use log; } macro_rules! m { ${RULES} { $crate::a::log::info!($($t)*); } } | m!(bind, x);`),
+	)("binds none where log is reached by %s", async (_n, items, body) => {
+		const source = inside(items === "-" ? "" : items, body);
+		const files = manifest('log = "0.4"\ntracing = "0.1"');
+		expect(await goIn(source, files)).toEqual(["src/lib.rs::Z.go"]);
+	});
+
+	it("leaves the items around as they are where the crate log has another name", async () => {
+		const source = `${T} use log as journal; fn t() { journal::info!("{}", go()); go(); }`;
+		expect(await goIn(source, manifest('log = "0.4"'))).toEqual([OWN]);
+	});
+
+	it.each(
+		table(`
+		a module with the name of the crate | mod log { pub use dep::info; } | log::info!(bind, x);
+		a re-export with the name of the crate | mod a { pub use dep as log; } | a::log::info!(bind, x);
+		a line in the body | use log as journal; | use dep as journal; journal::info!(bind, x);
+		a line of another build | #[cfg(y)] use log as journal; #[cfg(not(y))] use dep as journal; | journal::info!(bind, x);
+		a re-export of another build | mod a { #[cfg(y)] pub use log; #[cfg(not(y))] pub use dep as log; } | a::log::info!(bind, x);
+		an import behind another name | use dep as journal; use journal::info; | info!(bind, x);
+		rules with a line of their own | use log as journal; macro_rules! m { ${RULES} { use dep as journal; journal::info!($($t)*); } } | m!(bind, x);
+		rules with a line for the name of the crate | macro_rules! m { ${RULES} { use dep as log; log::info!($($t)*); } } | m!(bind, x);
+		rules with a module of the name | macro_rules! m { ${RULES} { mod log { pub use dep::info; } log::info!($($t)*); } } | m!(bind, x);
+		rules that are given the name | use log as journal; macro_rules! m { ($n:ident $($t:tt)*) => { use dep as $n; $($t)* } } | m!(journal journal::info!(bind, x););
+		rules that are called beside another crate | use log as journal; macro_rules! m { ${RULES} { journal::info!($($t)*); } } | use dep as journal; m!(bind, x);
+		a re-export for the rules of a macro | mod a { pub use dep as log; } macro_rules! m { ${RULES} { $crate::a::log::info!($($t)*); } } | m!(bind, x);`),
+	)(
+		"may bind a variable where the name of log means %s",
+		async (_n, items, body) => {
+			expect(await goIn(inside(items, body), BOTH)).toEqual(["::go"]);
+		},
+	);
+
+	it.each(
+		table(`
+		a macro in the body writes a module of its name | macro_rules! w { () => { mod log { pub use dep::info; } } } | w!(); log::info!(bind, x);
+		a macro in the body writes a line for its name | macro_rules! w { () => { use dep as log; } } | w!(); log::info!(bind, x);
+		a macro in the body is given its name | macro_rules! w { ($n:ident) => { use dep as $n; } } | w!(log); log::info!(bind, x);
+		a glob brings a module of its name | use dep::*; | log::info!(bind, x);
+		a glob brings a module for a line | use dep::*; use log as journal; | journal::info!(bind, x);
+		a glob of a re-exported crate brings the macro | mod a { pub use dep; } use a::dep::*; mod b { use log::info; pub fn f() { info!("a"); } } | info!(bind, x);`),
+	)(
+		"may bind a variable where no manifest has log and %s",
+		async (_n, items, body) => {
+			const found = await goIn(inside(items, body), manifest('dep = "1"'));
+			expect(found).toEqual(["::go"]);
+		},
+	);
+
+	it("may bind a variable where a glob gives the other name of log to an inner module", async () => {
+		const found = await goInModule(
+			"use log as journal;",
+			"use dep::*;",
+			"journal::info!(bind, x);",
+		);
+		expect(found).toEqual(["::go"]);
+	});
+
+	it("reads the rules of a crate of the repo that is named log", async () => {
+		const info = "macro_rules! info { ($m:ident, $x:ident) => { $m!($x); } }";
+		const files = {
+			"Cargo.toml": '[workspace]\nmembers = ["app", "log"]\n',
+			"app/Cargo.toml":
+				'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nlog = { path = "../log" }\n',
+			"app/src/lib.rs": inside(
+				"use log as journal;",
+				"journal::info!(bind, x);",
+			),
+			"log/Cargo.toml":
+				'[package]\nname = "log"\nversion = "0.1.0"\nedition = "2021"\n',
+			"log/src/lib.rs": `#[macro_export] ${info}`,
+		};
+		const found = await callsOf(files, "app/src/lib.rs::t", "go");
+		expect(found.slice(-1)).toEqual(["::go"]);
+	});
 });
 
 const M = "mod m { pub fn go() {} pub fn other() {} }";

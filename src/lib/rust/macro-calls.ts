@@ -4,7 +4,7 @@ import { attributesIn, runsMacro } from "./attributes.js";
 import type { Crate } from "./cargo.js";
 import type { FileDecls } from "./declarations.js";
 import { lexRust, renamedIn, type Token } from "./lexer.js";
-import { type LoggingAt, loggingIn } from "./logging.js";
+import { type Logging, loggingIn } from "./logging.js";
 import { plain } from "./macro-bindings.js";
 import { type Budget, budgetFor, expand, textsOf } from "./macro-expansion.js";
 import {
@@ -64,8 +64,9 @@ import { hasLoneDyn, objectsOf, type Pointers } from "./trait-objects.js";
 type Source = Pick<FileDecls, "file" | "source">;
 
 export type Macros = Known & {
-	hasUnread: boolean; // that of the graph for which they were read
-	loggingAt: LoggingAt;
+	hasUnread: boolean; // that of the graph for which they were read, as is `frozen`
+	frozen: boolean;
+	logging: Logging;
 	definitions: Definitions;
 	outcomes: ReadonlyMap<string, Outcome>;
 	bringing: ReadonlySet<string>; // those that may write a `mod` line or an `include!`
@@ -680,9 +681,11 @@ function aliasesIn(
 	return aliases;
 }
 
-export function macrosOf(graph: ModuleGraph): Macros {
-	const done = macros.get(graph);
-	if (done?.hasUnread === graph.hasUnread) return done;
+/** What does not depend on where the imports lead. */
+type Written = Omit<Known, "isLogging"> &
+	Pick<Macros, "hasUnread" | "definitions">;
+
+function writtenIn(graph: ModuleGraph): Written {
 	const files = [...graph.files.values()];
 	const source = definitionsOf(files);
 	const roots = rootsOf(graph);
@@ -699,14 +702,26 @@ export function macrosOf(graph: ModuleGraph): Macros {
 				.map((node) => textIn(source, node))
 				.filter((text) => /\b(?:use|macro_rules)\b/u.test(text)),
 	}));
-	const made = madeBy(source, sources, renamed, isOutside, graph.hasUnread);
+	const { hasUnread } = graph;
+	const made = madeBy(source, sources, renamed, isOutside, hasUnread);
 	const { definitions, aliases, mayBe: isMade } = made;
 	const taken = new Set(files.flatMap((file) => [...takenIn(file, roots)]));
 	const own = new Set(definitions.keys());
 	const mayBeTaken = (name: string): boolean => taken.has(name);
 	const names = { own, aliases, isMade, roots, taken, mayBeTaken };
-	const loggingAt = loggingIn(graph, names);
-	const known = { ...names, isLogging: loggingAt() };
+	return { ...names, hasUnread, definitions };
+}
+
+/** The macros of the repo. Once the imports are resolved, more of the calls in them are known to be of `log`. */
+export function macrosOf(graph: ModuleGraph): Macros {
+	const { hasUnread, frozen } = graph;
+	const before = macros.get(graph);
+	const isSame = before?.hasUnread === hasUnread;
+	if (isSame && before.frozen === frozen) return before;
+	const written = isSame ? before : writtenIn(graph);
+	const { definitions } = written;
+	const logging = loggingIn(graph, written);
+	const known = { ...written, isLogging: logging.inMacros() };
 	const texts = new Map(
 		[...definitions].map(([name, list]) => [
 			name,
@@ -718,9 +733,8 @@ export function macrosOf(graph: ModuleGraph): Macros {
 	if (handedOn.isFull) for (const found of outcomes.values()) found.any = true;
 	const found = {
 		...known,
-		hasUnread: graph.hasUnread,
-		loggingAt,
-		definitions,
+		frozen,
+		logging,
 		outcomes,
 		...textsRead(known, definitions),
 	};
@@ -746,7 +760,7 @@ function broughtTo(file: FileDecls, roots: Roots): FromOutside {
 	return found;
 }
 
-/** What is known of the macros that the code of a file calls at an offset. */
+/** What is known of the macros that the macros in a file hold at an offset. */
 export function knownAt(all: Macros, file: FileDecls, at: number): Known {
 	const { names, hasGlob } = broughtTo(file, all.roots);
 	const isSeen = (name: string): boolean =>
@@ -758,7 +772,23 @@ export function knownAt(all: Macros, file: FileDecls, at: number): Known {
 			) === true;
 	const mayBeTaken = (name: string): boolean =>
 		names.has(name) || (hasGlob && all.own.has(name) && !isSeen(name));
-	return { ...all, mayBeTaken, isLogging: all.loggingAt(file, at) };
+	return { ...all, mayBeTaken, isLogging: all.logging.inMacros(file, at) };
+}
+
+/** What the macro may be that a file calls by `path` at an offset; without a path it may be any. */
+function calledAt(
+	all: Macros,
+	file: FileDecls,
+	at: number,
+	path: readonly string[] | null,
+): { known: Known; meanings: Meanings; isLogging: boolean } {
+	const known = knownAt(all, file, at);
+	const isLogging = path !== null && all.logging.isCalled(file, at, path);
+	const meanings =
+		path && !isLogging
+			? meaningsOf(known, path)
+			: { own: [], isUnread: !path, isThreadLocal: false };
+	return { known, meanings, isLogging };
 }
 
 /** What the calls in the arguments of a macro of the repo are, where it writes these as they are. */
@@ -783,10 +813,10 @@ export function macroEffect(
 ): Effect {
 	const name = path.at(-1)!;
 	const all = macrosOf(graph);
-	const known = knownAt(all, graph.files.get(scope.file)!, at);
-	if (known.isLogging(path)) return "none";
+	const file = graph.files.get(scope.file)!;
+	const { known, meanings, isLogging } = calledAt(all, file, at, path);
+	if (isLogging) return "none";
 	const effectOf = (macro: string): Effect => all.outcomes.get(macro)!.effect;
-	const meanings = meaningsOf(known, path);
 	const effect = meanings.own.map(effectOf).reduce(stronger, "none");
 	const modules = modulesAt(graph, scope.file, scope.modPath);
 	const isOwn =
@@ -924,11 +954,9 @@ function addDefined(
 		outcome.any = outcome.imports = outcome.unread = true;
 		return;
 	}
-	const known = knownAt(all, file, node.startIndex);
 	const path = segmentsIn(node.childForFieldName("macro"), file.source);
-	const { own, isUnread, isThreadLocal } = path
-		? meaningsOf(known, path)
-		: { own: [], isUnread: true, isThreadLocal: false };
+	const { known, meanings } = calledAt(all, file, node.startIndex, path);
+	const { own, isUnread, isThreadLocal } = meanings;
 	if (own.length === 0 && !isUnread && !isThreadLocal) return;
 	const tokens = Tokens.of(textIn(file.source, tree));
 	const to = tokens.closers.get(0) ?? tokens.list.length;
@@ -979,8 +1007,11 @@ function modPathOf(list: Node, source: string): string[] | null {
 
 const generated = new WeakMap<FileDecls, Map<number, Generated>>();
 
-/** Finds what the macros may define in the blocks and modules in which they are called. */
-export function readGenerated(graph: ModuleGraph): void {
+/** A block, module or file, and what the macros may define that are called in it. */
+type List = { file: FileDecls; node: Node; outcome: Outcome };
+
+/** What macros may define in the blocks, and unless `onlyBlocks` in the modules too. */
+function listsOf(graph: ModuleGraph, onlyBlocks: boolean): List[] {
 	const all = macrosOf(graph);
 	const handedOn = new HandedOn();
 	const lists: { file: FileDecls; node: Node; defined: Defined }[] = [];
@@ -989,6 +1020,7 @@ export function readGenerated(graph: ModuleGraph): void {
 		for (const node of nodesOf(file.tree, "macro_invocation")) {
 			const list = listAround(node);
 			if (!list || isValueOf(list, node)) continue;
+			if (onlyBlocks && list.type !== "block") continue;
 			let defined = here.get(list.id);
 			if (!defined) {
 				defined = { outcome: newOutcome(), all: new Set() };
@@ -997,19 +1029,41 @@ export function readGenerated(graph: ModuleGraph): void {
 			}
 			addDefined(all, file, node, defined, handedOn);
 		}
-		generated.set(file, new Map());
 	}
-	for (const { file, node, defined } of lists) {
-		const { outcome } = defined;
-		outcome.any ||= handedOn.isFull && defined.all.size > 0;
+	return lists.map(({ file, node, defined: { outcome, all } }) => {
+		outcome.any ||= handedOn.isFull && all.size > 0;
 		if (outcome.splits)
 			for (const name of outcome.inPaths) outcome.names.add(name);
-		if (node.type === "block") {
-			const { names, mentioned, any, imports } = outcome;
-			if (names.size > 0 || mentioned.size > 0 || any || imports)
-				generated.get(file)!.set(node.startIndex, outcome);
-			continue;
-		}
+		return { file, node, outcome };
+	});
+}
+
+function keepBlocks(graph: ModuleGraph, lists: readonly List[]): void {
+	for (const file of graph.files.values()) generated.set(file, new Map());
+	for (const { file, node, outcome } of lists) {
+		const { names, mentioned, any, imports } = outcome;
+		if (node.type !== "block") continue;
+		if (names.size > 0 || mentioned.size > 0 || any || imports)
+			generated.get(file)!.set(node.startIndex, outcome);
+	}
+}
+
+/**
+ * Finds again what macros may define in the blocks, once the imports tell where the paths of the macros lead. That can
+ * only become less.
+ */
+export function readBlocksAgain(graph: ModuleGraph): void {
+	keepBlocks(graph, listsOf(graph, true));
+	graph.blocks.clear();
+	graph.paths.clear();
+}
+
+/** Finds what the macros may define in the blocks and modules in which they are called. */
+export function readGenerated(graph: ModuleGraph): void {
+	const lists = listsOf(graph, false);
+	keepBlocks(graph, lists);
+	for (const { file, node, outcome } of lists) {
+		if (node.type === "block") continue;
 		const modPath = modPathOf(node, file.source);
 		for (const module of modPath ? modulesAt(graph, file.file, modPath) : []) {
 			// Two modules of one name share what their macros define.
@@ -1043,8 +1097,8 @@ export function macrosRun(
 	const path = segmentsIn(node.childForFieldName("macro"), file.source);
 	if (!tree || !path) return null;
 	const all = macrosOf(graph);
-	const known = knownAt(all, file, node.startIndex);
-	const { own, isUnread } = meaningsOf(known, path);
+	const { known, meanings } = calledAt(all, file, node.startIndex, path);
+	const { own, isUnread } = meanings;
 	if (isUnread) return null;
 	const tokens = Tokens.of(textIn(file.source, tree));
 	const given = wordsAt(tokens, 1, tokens.list.length, known);
@@ -1114,10 +1168,7 @@ function callAt(
 	if (!tree) return null;
 	const all = macrosOf(graph);
 	const path = segmentsIn(node.childForFieldName("macro"), file.source);
-	const known = knownAt(all, file, node.startIndex);
-	const meanings = path
-		? meaningsOf(known, path)
-		: { own: [], isUnread: true, isThreadLocal: false };
+	const { known, meanings } = calledAt(all, file, node.startIndex, path);
 	const tokens = Tokens.of(textIn(file.source, tree));
 	return { all, known, meanings, tokens };
 }

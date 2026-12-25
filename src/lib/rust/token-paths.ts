@@ -634,6 +634,12 @@ export const mayStartInRepoAt = (
 	path: readonly string[],
 ): boolean => mayStartInRepo(graph, regionAt(file, offset).scope, path);
 
+/** The modules and blocks around an offset. */
+export const scopeAtOffset = (file: FileDecls, offset: number): Scope => ({
+	...regionAt(file, offset).scope,
+	at: offset,
+});
+
 /** What a path written at `offset` names, seen from the modules and blocks around it. */
 export function resolveAt(
 	graph: ModuleGraph,

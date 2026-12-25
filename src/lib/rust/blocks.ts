@@ -52,10 +52,18 @@ function read(file: FileDecls, block: Node): BodyBlock | null {
 	if (entries.some((entry) => entry.gated))
 		entries = entriesOf(block, source, new Set(conditionsOf(block, source)));
 	entries.forEach(declare);
-	const generated = generatedAt(file, block.startIndex);
-	return uses.length > 0 || items.size > 0 || generated
-		? { start: block.startIndex, uses, items, generated }
-		: null;
+	const start = block.startIndex;
+	if (uses.length === 0 && items.size === 0 && !generatedAt(file, start))
+		return null;
+	return {
+		start,
+		uses,
+		items,
+		// This is read again once the imports are resolved.
+		get generated() {
+			return generatedAt(file, start);
+		},
+	};
 }
 
 /** The namespaces in which an item of a body has its name. */
