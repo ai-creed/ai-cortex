@@ -1,6 +1,7 @@
 // What the macro calls of the repo do to the names around them.
 import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "./attributes.js";
+import type { Crate } from "./cargo.js";
 import type { FileDecls } from "./declarations.js";
 import { lexRust, renamedIn, type Token } from "./lexer.js";
 import { type LoggingAt, loggingIn } from "./logging.js";
@@ -226,7 +227,25 @@ const bringsMacros = (tokens: readonly Token[]): boolean =>
 		return false;
 	});
 
-const NO_MACROS: RepoMacros = { everywhere: new Set(), imported: new Set() };
+const NO_MACROS: RepoMacros = {
+	everywhere: new Set(),
+	imported: new Set(),
+	stdCrates: new Set(),
+};
+
+/**
+ * Whether these tokens may give `name` to a module or a crate, or to a macro that does so. Else it only stands in front of
+ * `::` or in `extern crate name;`.
+ */
+const mayGiveName = (tokens: readonly Token[], name: string): boolean =>
+	tokens.some(({ text }, i) => {
+		if (plain(text) !== name) return false;
+		const next = tokens[i + 1]?.text;
+		return !(
+			next === "::" ||
+			(tokens[i - 1]?.text === "crate" && (next === ";" || next === "as"))
+		);
+	});
 
 /**
  * The macros of std whose arguments are read as code, but under whose name the repo has or may have another: by a
@@ -234,6 +253,7 @@ const NO_MACROS: RepoMacros = { everywhere: new Set(), imported: new Set() };
  */
 export function listedMacrosMade(
 	files: readonly (Source & { tokens: Token[] })[],
+	crates: readonly Pick<Crate, "names" | "outside">[] = [],
 	hasUnread = false,
 ): RepoMacros {
 	const aliases = new Map<string, Set<string>>();
@@ -282,7 +302,12 @@ export function listedMacrosMade(
 			(isAlone && CORE_MACROS.has(name) ? imported : everywhere).add(name);
 		}
 	}
-	return { everywhere, imported };
+	const isStd = (name: string): boolean =>
+		!hasUnread &&
+		!crates.some((c) => c.names.has(name) || c.outside.has(name)) &&
+		!files.some(({ tokens }) => mayGiveName(tokens, name));
+	const stdCrates = imported.size > 0 ? [...STD_CRATES].filter(isStd) : [];
+	return { everywhere, imported, stdCrates: new Set(stdCrates) };
 }
 
 /** The macros of the repo that arguments name. */

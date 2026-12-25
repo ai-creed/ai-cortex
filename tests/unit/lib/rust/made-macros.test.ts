@@ -204,7 +204,11 @@ const MANIFEST = (name: string, dependency = ""): string =>
 	`[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n${dependency}`;
 
 /** `helpers` for a crate `app` that uses the crate `made` beside it. */
-const helpersOfTwo = (app: string, made: string): Promise<string[]> =>
+const helpersOfTwo = (
+	app: string,
+	made: string,
+	more: Record<string, string> = {},
+): Promise<string[]> =>
 	callsOf(
 		{
 			"Cargo.toml": '[workspace]\nmembers = ["app", "made"]\n',
@@ -212,6 +216,7 @@ const helpersOfTwo = (app: string, made: string): Promise<string[]> =>
 			"app/src/lib.rs": app,
 			"made/Cargo.toml": MANIFEST("made"),
 			"made/src/lib.rs": made,
+			...more,
 		},
 		"app/src/lib.rs::run",
 		"helper",
@@ -335,6 +340,55 @@ mod q { macro_rules! ren { ($n:ident) => { pub(crate) use crate::r::drop_it as $
 		],
 	])("does not reach another crate of the repo by %s", async (_n, code) => {
 		const rows = await helpersOfTwo(`${HELPER} ${code}`, MADE);
+		expect(rows).toEqual(["app/src/lib.rs::helper"]);
+	});
+
+	const BRINGS = "{ pub(crate) use made::assert_eq; }";
+	const OWN_STD = `mod o { pub mod std ${BRINGS} }`;
+	it.each([
+		["a module", "core", `mod core ${BRINGS}`],
+		["a raw name of a module", "core", `mod r#core ${BRINGS}`],
+		["another name of the crate", "core", "use made as core;"],
+		["another name of extern crate", "alloc", "extern crate made as alloc;"],
+		["an import", "std", `${OWN_STD} use o::std;`],
+		["an import in a list", "std", `${OWN_STD} use o::{std};`],
+		[
+			"a macro that is given the name of a module",
+			"core",
+			`macro_rules! m { ($n:ident) => { mod $n ${BRINGS} } } m!(core);`,
+		],
+		[
+			"a macro that is given a name for the crate",
+			"core",
+			"macro_rules! m { ($n:ident) => { use made as $n; } } m!(core);",
+		],
+		["a macro of another crate", "core", "dep::name!(made, core);"],
+		["a file that is not read", "core", 'include!("t.in");'],
+	])("is reached by a name of std that is %s", async (_n, name, items) => {
+		const more = { "app/src/t.in": `mod core ${BRINGS}` };
+		for (const code of [
+			`fn run() { ${name}::${CALL} }`,
+			`use ${name}::assert_eq; fn run() { ${CALL} }`,
+		]) {
+			const app = `${HELPER} ${items} ${code}`;
+			expect(await helpersOfTwo(app, MADE, more)).toEqual(UNPROVED);
+		}
+	});
+
+	it("is reached by a name of std that Cargo.toml gives to its crate", async () => {
+		const line = 'core = { path = "../made", package = "made" }\n';
+		const app = `${HELPER} fn run() { core::${CALL} }`;
+		const more = { "app/Cargo.toml": MANIFEST("app", line) };
+		expect(await helpersOfTwo(app, MADE, more)).toEqual(UNPROVED);
+	});
+
+	it.each([
+		["core", "use core::fmt; use ::core::{mem, ops::Add};"],
+		["alloc", "extern crate alloc; use alloc::vec::Vec;"],
+		["std", "extern crate alloc as heap; mod core {}"],
+	])("is not the one of %s where that is the real one", async (name, items) => {
+		const app = `${HELPER} ${items} use ${name}::assert_eq; fn run() { ${CALL} }`;
+		const rows = await helpersOfTwo(app, MADE);
 		expect(rows).toEqual(["app/src/lib.rs::helper"]);
 	});
 });

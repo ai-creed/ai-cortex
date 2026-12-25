@@ -80,8 +80,9 @@ export function analyzeRust(
 	const lexed = lexFiles(contents);
 	if (lexed.length === 0) return emptyAnalysis();
 	const hasUnread = hasUnreadFiles(lexed);
+	const crates = readCrates(contents, new Set(contents.keys()));
 	// A repo macro with a listed name switches masking off everywhere, so all names come before the first mask.
-	const repoMacros = listedMacrosMade(lexed, hasUnread);
+	const repoMacros = listedMacrosMade(lexed, crates, hasUnread);
 
 	const trees: Tree[] = [];
 	const files: FileDecls[] = [];
@@ -104,7 +105,7 @@ export function analyzeRust(
 			}
 		}
 		const graph = buildModules(
-			readCrates(contents, new Set(contents.keys())),
+			crates,
 			new Map(files.map((f) => [f.file, f])),
 			hasUnread,
 		);

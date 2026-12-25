@@ -264,6 +264,7 @@ describe("a macro with a name of those for logging", () => {
 		["a glob of the repo", "mod a { pub use dep::*; } use a::*;"],
 		["a glob of another name", "use dep as d; use self::d::*;"],
 		["a glob of what is imported", "use dep::d; use self::d::*;"],
+		["a glob of a name of std", "extern crate dep as alloc; use alloc::*;"],
 		["an import in rules", "macro_rules! m { () => { use dep::info; } } m!();"],
 		[
 			"a glob in rules",

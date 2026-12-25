@@ -96,6 +96,12 @@ export function loggingIn(
 	const files = [...graph.files.values()];
 	const roots = rootsIn(graph, files, files.flatMap(linesOf));
 	const isFrom = (path: readonly string[]): boolean => roots.has(rootOf(path));
+	const { inside, outside } = known.roots;
+	const isOfStd = (path: readonly string[]): boolean => {
+		const root = rootOf(path);
+		const isOther = [inside, outside, known.aliases].some((s) => s.has(root));
+		return STD_CRATES.has(root) && !isOther;
+	};
 	const mayLeadOut = (path: readonly string[]): boolean =>
 		mayLeave(known.roots, path) ||
 		path.some((name) => known.aliases.has(name) || known.taken.has(name));
@@ -111,7 +117,7 @@ export function loggingIn(
 			...linesOf(file).flatMap((line) => broughtBy(file, line)),
 			...broughtInMacros(file),
 		]) {
-			if (isFrom(path) || STD_CRATES.has(rootOf(path))) continue;
+			if (isFrom(path) || isOfStd(path)) continue;
 			if (name !== "*") others.add(name);
 			else hasUnseen ||= mayLeadOut(path);
 		}

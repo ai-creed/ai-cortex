@@ -10,7 +10,6 @@ import {
 	type Token,
 } from "./lexer.js";
 import { nodesOf } from "./nodes.js";
-import { STD_CRATES } from "./prelude.js";
 
 export const LISTED_MACROS: ReadonlySet<string> = new Set([
 	"assert",
@@ -220,23 +219,26 @@ function typeStarts(source: string, tokens: Token[]): Set<number> {
 /**
  * The listed names under which a repo has or may have a macro of its own. `everywhere`: any call by such a name may be one
  * of it. `imported`: only those that a path or an import leads to it. In front of the others stands the one of core, and
- * rustc rejects them where it is in doubt.
+ * rustc rejects them where it is in doubt. `stdCrates`: the names of std, core and alloc that lead to these in all of the
+ * repo.
  */
-export type RepoMacros = Record<"everywhere" | "imported", ReadonlySet<string>>;
+export type RepoMacros = Record<
+	"everywhere" | "imported" | "stdCrates",
+	ReadonlySet<string>
+>;
 
 type Range = { from: number; to: number };
 
-/** Whether the path that starts at `at` leads into std. */
-const isIntoStd = (tokens: readonly Token[], at: number): boolean =>
-	STD_CRATES.has(tokens[tokens[at]?.text === "::" ? at + 1 : at]?.text ?? "");
-
-/** Which of the places in `tokens` hold one of `names` that a path or an import leads past the macro of core. */
+/** Which of the places in `tokens` hold a name of `imported` that a path or an import leads past the macro of core. */
 function importedAt(
 	tokens: Token[],
 	pairs: Map<number, number>,
-	names: ReadonlySet<string>,
+	{ imported: names, stdCrates }: RepoMacros,
 ): ReadonlySet<number> {
 	if (names.size === 0) return new Set();
+	/** Whether the path that starts at `at` leads into std. */
+	const isIntoStd = (at: number): boolean =>
+		stdCrates.has(tokens[tokens[at]?.text === "::" ? at + 1 : at]?.text ?? "");
 	const found = new Set<number>();
 	type Block = Range & { module: number; imports: Set<string> };
 	const file: Block = {
@@ -254,7 +256,7 @@ function importedAt(
 			const module = tokens[i - 2]?.text === "mod" ? i : block.module;
 			const to = pairs.get(i) ?? tokens.length;
 			around.push({ from: i, to, module, imports: new Set() });
-		} else if (text === "use" && !isIntoStd(tokens, i + 1)) {
+		} else if (text === "use" && !isIntoStd(i + 1)) {
 			for (let at = i + 1; at < block.to && tokens[at].text !== ";"; at++)
 				if (/^[,;}]$/u.test(tokens[at + 1]?.text ?? ""))
 					block.imports.add(plainName(tokens[at].text));
@@ -263,7 +265,7 @@ function importedAt(
 			if (start === i) {
 				const blocks = around.filter(({ module }) => module === block.module);
 				bare.push({ at: i, blocks });
-			} else if (!isIntoStd(tokens, start)) found.add(i);
+			} else if (!isIntoStd(start)) found.add(i);
 		}
 	});
 	// A block may hold the import behind the call.
@@ -280,7 +282,7 @@ function importedAt(
 export function maskRust(
 	source: string,
 	tokens: Token[],
-	{ everywhere, imported }: RepoMacros,
+	repoMacros: RepoMacros,
 ): {
 	text: string;
 	macros: ReadonlyMap<number, string>; // the names of the masked ones, by the start of their arguments
@@ -291,7 +293,7 @@ export function maskRust(
 	const macros = new Map<number, string>();
 	const pairs = matchingBrackets(tokens);
 	const attributes = attributeEnds(tokens, pairs);
-	const others = importedAt(tokens, pairs, imported);
+	const others = importedAt(tokens, pairs, repoMacros);
 	const blanked: { from: number; to: number }[] = [];
 	const blank = (from: number, to: number): void => {
 		for (let i = from; i < to; i++) {
@@ -352,7 +354,7 @@ export function maskRust(
 		}
 
 		if (!LISTED_MACROS.has(token.text)) return;
-		if (everywhere.has(token.text) || others.has(i)) return;
+		if (repoMacros.everywhere.has(token.text) || others.has(i)) return;
 		const bang = tokens[i + 1];
 		const closeIndex = pairs.get(i + 2);
 		if (bang?.text !== "!" || closeIndex === undefined) return;
