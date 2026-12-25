@@ -3,7 +3,7 @@ import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "./attributes.js";
 import type { FileDecls } from "./declarations.js";
 import { lexRust, renamedIn, type Token } from "./lexer.js";
-import { loggingIn } from "./logging.js";
+import { type LoggingAt, loggingIn } from "./logging.js";
 import { plain } from "./macro-bindings.js";
 import { type Budget, budgetFor, expand, textsOf } from "./macro-expansion.js";
 import {
@@ -62,6 +62,7 @@ import { hasLoneDyn, objectsOf, type Pointers } from "./trait-objects.js";
 type Source = Pick<FileDecls, "file" | "source">;
 
 type Macros = Known & {
+	loggingAt: LoggingAt;
 	definitions: Definitions;
 	outcomes: ReadonlyMap<string, Outcome>;
 	implementing: ReadonlySet<string>; // those that may write an `impl`
@@ -662,7 +663,8 @@ function macrosOf(graph: ModuleGraph): Macros {
 	const own = new Set(definitions.keys());
 	const mayBeTaken = (name: string): boolean => taken.has(name);
 	const names = { own, aliases, isMade, roots, taken, mayBeTaken };
-	const known = { ...names, isLogging: loggingIn(graph, names) };
+	const loggingAt = loggingIn(graph, names);
+	const known = { ...names, isLogging: loggingAt() };
 	const texts = new Map(
 		[...definitions].map(([name, list]) => [
 			name,
@@ -674,6 +676,7 @@ function macrosOf(graph: ModuleGraph): Macros {
 	if (handedOn.isFull) for (const found of outcomes.values()) found.any = true;
 	const found = {
 		...known,
+		loggingAt,
 		definitions,
 		outcomes,
 		...textsRead(known, definitions),
@@ -712,7 +715,7 @@ function knownAt(all: Macros, file: FileDecls, at: number): Known {
 			) === true;
 	const mayBeTaken = (name: string): boolean =>
 		names.has(name) || (hasGlob && all.own.has(name) && !isSeen(name));
-	return { ...all, mayBeTaken };
+	return { ...all, mayBeTaken, isLogging: all.loggingAt(file, at) };
 }
 
 /** What the calls in the arguments of a macro of the repo are, where it writes these as they are. */
@@ -737,8 +740,8 @@ export function macroEffect(
 ): Effect {
 	const name = path.at(-1)!;
 	const all = macrosOf(graph);
-	if (all.isLogging(path)) return "none";
 	const known = knownAt(all, graph.files.get(scope.file)!, at);
+	if (known.isLogging(path)) return "none";
 	const effectOf = (macro: string): Effect => all.outcomes.get(macro)!.effect;
 	const meanings = meaningsOf(known, path);
 	const effect = meanings.own.map(effectOf).reduce(stronger, "none");

@@ -11,7 +11,7 @@ import {
 } from "./module-graph.js";
 import { writtenModules } from "./modules.js";
 import { nodesOf, type NodeType } from "./nodes.js";
-import { linePaths } from "./token-paths.js";
+import { linePaths } from "./use-lines.js";
 
 /** `onlyType`: see `UseDecl`. `isLocal`: it stands in a body, where no path from a module leads. */
 type Kind = { onlyType: boolean; isLocal: boolean };

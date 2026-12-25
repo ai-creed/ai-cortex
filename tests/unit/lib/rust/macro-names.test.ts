@@ -255,6 +255,85 @@ describe("a macro with a name of those for logging", () => {
 		]);
 	});
 
+	const BOTH = manifest('dep = "1"\nlog = "0.4"');
+
+	it.each([
+		["a glob", "use dep::*;"],
+		["macro_use", "#[macro_use] extern crate dep;"],
+		["macro_use with its name", "#[macro_use(info)] extern crate dep;"],
+		["a glob of the repo", "mod a { pub use dep::*; } use a::*;"],
+		["a glob of another name", "use dep as d; use self::d::*;"],
+		["a glob of what is imported", "use dep::d; use self::d::*;"],
+		["an import in rules", "macro_rules! m { () => { use dep::info; } } m!();"],
+		[
+			"a glob in rules",
+			"macro_rules! m { ($p:ident) => { use $p::*; } } m!(dep);",
+		],
+		[
+			"an import that is given",
+			"macro_rules! m { ($n:ident) => { use dep::$n; } } m!(info);",
+		],
+		["an import for a macro", "dep::m! { use dep::run as info; }"],
+		["a crate for a macro", "dep::m! { #[macro_use] extern crate dep; }"],
+		["a file that is not read", 'include!("t.in");'],
+	])("may be another one beside %s", async (_n, items) => {
+		const files = {
+			...BOTH,
+			"src/t.in": "use dep::info;",
+			"src/other.rs": 'use log::info; pub fn x() { info!("a"); }',
+		};
+		const source = inside(`mod other; ${items}`, "info!(bind, x);");
+		expect(await goIn(source, files)).toEqual(["::go"]);
+	});
+
+	it("may define the function that is called behind it", async () => {
+		const files = {
+			...BOTH,
+			"src/other.rs": 'use log::info; pub fn x() { info!("a"); }',
+			"src/lib.rs": `mod other; use dep::*; pub fn helper() {}
+macro_rules! def { ($n:ident) => { fn $n() {} } }
+pub fn run() { info!(def, helper); helper(); }`,
+		};
+		expect(await callsOf(files, "src/lib.rs::run", "helper")).toEqual([
+			"::helper",
+		]);
+	});
+
+	/** The outcome of `x.go()` behind the body, in a module whose parent has the items beside a glob of `dep`. */
+	const goInModule = (items: string, own: string, body: string) => {
+		const source = `use dep::*; ${items} mod m { ${inside(own, body)} }`;
+		const files = { ...BOTH, "src/lib.rs": source.replaceAll(" - ", " ") };
+		return callsOf(files, "src/lib.rs::m.t", "go");
+	};
+
+	it.each(
+		table(`
+		the module around | use log::info; | use super::*; | info!(bind, x);
+		another module | mod a { use log::info; } | use dep::*; | info!(bind, x);
+		another body | - | use dep::*; fn u() { use log::info; } | info!(bind, x);
+		a block beside it | - | use dep::*; | { use log::info; } info!(bind, x);
+		a build of its own | - | use dep::*; #[cfg(y)] use log::info; | info!(bind, x);
+		the module, and another one in the body | - | use log::info; | use dep::info; info!(bind, x);
+		the module of the macro that calls it | use log::info; macro_rules! m { ($($t:tt)*) => { info!($($t)*); } } | use dep::*; | m!(bind, x);`),
+	)(
+		"may be another one beside a glob where the import is in %s",
+		async (_n, items, own, body) => {
+			expect(await goInModule(items, own, body)).toEqual(["::go"]);
+		},
+	);
+
+	it.each(
+		table(`
+		the module | - | use dep::*; use log::info; | info!(bind, x);
+		the body around | - | use dep::*; | use log::info; { info!(bind, x); }
+		the body, beside another one in the module | - | use dep::info; | use log::info; info!(bind, x);
+		the module, beside another one around it | use dep::info; | use log::info; | info!(bind, x);
+		one build and in all | - | use dep::*; use log::info; #[cfg(y)] use log::info as say; | info!(bind, x);`),
+	)("is the one that is imported in %s", async (_n, items, own, body) => {
+		const found = await goInModule(items, own, body);
+		expect(found).toEqual(["src/lib.rs::m.Z.go"]);
+	});
+
 	it("may be another one where the name of the crate log is given to that", async () => {
 		const source = inside("", "log::info!(bind, x);");
 		const files = manifest('log = { package = "dep", version = "1" }');
