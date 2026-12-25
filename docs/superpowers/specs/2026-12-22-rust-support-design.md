@@ -302,10 +302,10 @@ that an unproved call through an alias can have several, as described below:
   write an `impl` for it, and none where they write one for a pointer to it. Where the
   call cannot be written out, any name in it may be the one of an object.
 - A place that is read neither as items nor as a call may hold such a call too: the
-  guard of a `matches!`, the arguments of an attribute of another crate, code that
-  does not parse. If it names a macro that may write an `impl`, that macro may run.
-  Where the repo has code that is not read, each of them may, and each word in the
-  rules of one may be given to another one.
+  guard of a `matches!`, the type arguments of a struct pattern, the arguments of an
+  attribute of another crate, code that does not parse. If it names a macro that may
+  write an `impl`, that macro may run. Where the repo has code that is not read, each
+  of them may, and each word in the rules of one may be given to another one.
 - The rules of a macro of another crate are not read. What it is given counts as it
   stands: `mk!(dyn D)` may add methods to the object, and `mk!(Tr for Box<dyn D>)` only
   to the pointer. One that writes `dyn` itself or takes the type apart is not seen.

@@ -98,11 +98,12 @@ export function analyzeRust(
 			try {
 				const masked = maskRust(source, tokens, repoMacros);
 				const { text, typeStarts, macros, patterns } = masked;
-				const tree = parseRust(parser, text, typeStarts);
+				const hidden = [...patterns];
+				const tree = parseRust(parser, text, typeStarts, hidden);
 				maskedOf.set(file, { macros, patterns });
 				if (!tree) continue;
 				trees.push(tree);
-				files.push(collectDeclarations(file, source, tree, patterns));
+				files.push(collectDeclarations(file, source, tree, hidden));
 			} catch {
 				continue;
 			}

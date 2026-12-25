@@ -614,9 +614,9 @@ const patternBraces = (tree: Tree | null): ReadonlySet<number | undefined> =>
 function parsePatterns(
 	parser: Parser,
 	masked: string,
-): ReturnType<typeof parseSeparators> {
+): ReturnType<typeof parseSeparators> & { hidden: readonly Range[] } {
 	let read = parseSeparators(parser, masked);
-	if (!read.tree?.rootNode.hasError) return read;
+	if (!read.tree?.rootNode.hasError) return { ...read, hidden: [] };
 	const tokens = lexRust(masked);
 	const all = structArguments(tokens, matchingBrackets(tokens));
 	const parseWithout = (hidden: readonly StructArguments[]): void => {
@@ -627,12 +627,12 @@ function parsePatterns(
 				if (out[i] !== "\n" && out[i] !== "\r") out[i] = " ";
 		read = parseSeparators(parser, out.join(""));
 	};
-	if (all.length === 0) return read;
+	if (all.length === 0) return { ...read, hidden: [] };
 	parseWithout(all);
 	const braces = patternBraces(read.tree);
 	const inPattern = all.filter(({ brace }) => braces.has(brace));
 	if (inPattern.length < all.length) parseWithout(inPattern);
-	return read;
+	return { ...read, hidden: inPattern };
 }
 
 /**
@@ -680,17 +680,20 @@ export const heldBy = (macro: Node): Node | null =>
 
 /**
  * Parses masked text. Code that is too deep comes out as the call of an unknown macro. `starts`: the `typeStarts` that
- * came with the text.
+ * came with the text. `hidden` gets the type arguments that the tree does not have.
  */
 export function parseRust(
 	parser: Parser,
 	masked: string,
 	starts: ReadonlySet<number> = new Set(),
+	hidden: Range[] = [],
 ): Tree | null {
-	const { tree, text } = parsePatterns(
-		parser,
-		openTypes(parser, masked, starts),
-	);
+	const {
+		tree,
+		text,
+		hidden: inPatterns,
+	} = parsePatterns(parser, openTypes(parser, masked, starts));
+	for (const { from, to } of inPatterns) hidden.push({ from, to });
 	const deep = tree ? tooDeep(tree) : [];
 	if (deep.length === 0) return tree;
 	const out = text.split("");

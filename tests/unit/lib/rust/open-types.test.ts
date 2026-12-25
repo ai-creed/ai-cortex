@@ -666,7 +666,14 @@ macro_rules! mk { () => { impl dyn D { fn go(&self) {} } } } include!("t.in"); p
 		an attribute of another crate | ${HELD} #[dep::run(mk)] pub struct Z;
 		an inner attribute | ${HELD} mod z { #![dep::run(mk)] }
 		an attribute under a cfg | ${HELD} #[cfg_attr(x, dep::run(mk))] pub struct Z;
-		code that does not parse | ${HELD} fn broken( { mk!() }`),
+		code that does not parse | ${HELD} fn broken( { mk!() }
+		the type arguments of a pattern | macro_rules! mk { () => {{ impl dyn D # 1u8 }} } pub struct K<const N: u8> { a: u8 } pub fn b() { let K::<{ mk!() }> { a: _a } = K::<1> { a: 1 }; }
+		such arguments, with the word dyn | macro_rules! mk { ($d:ident) => {{ impl $d D # 1u8 }} } pub struct K<const N: u8> { a: u8 } pub fn b(k: K<1>) { let K::<{ mk!(dyn) }> { a: _a } = k; }
+		such arguments, with the object | macro_rules! mk { ($t:ty) => {{ impl $t # 1u8 }} } pub struct K<const N: u8> { a: u8 } pub fn b(k: K<1>) { let K::<{ mk!(dyn D) }> { a: _a } = k; }
+		such arguments, in a match | macro_rules! mk { () => {{ impl dyn D # 1u8 }} } pub struct K<const N: u8> { a: u8 } pub fn b(k: K<1>) { match k { K::<{ mk!() }> { .. } => {} } }
+		such arguments, in a pattern in another one | macro_rules! mk { () => {{ impl dyn D # 1u8 }} } pub struct K<const N: u8> { a: u8 } pub struct L { k: K<1> } pub fn b(l: L) { let L { k: K::<{ mk!() }> { a: _a } } = l; }
+		such arguments, in a parameter | macro_rules! mk { () => {{ impl dyn D # 1u8 }} } pub struct K<const N: u8> { a: u8 } pub fn b(K::<{ mk!() }> { a: _a }: K<1>) {}
+		such arguments, without a macro | pub struct K<const N: u8> { a: u8 } pub fn b(k: K<1>) { let K::<{ impl dyn D # 1u8 }> { a: _a } = k; }`),
 	)("may be the one of a macro that runs in %s", async (_n, items) => {
 		expect(await goBesideObject(items)).toEqual(["::go"]);
 	});
@@ -676,6 +683,8 @@ macro_rules! mk { () => { impl dyn D { fn go(&self) {} } } } include!("t.in"); p
 		a guard without the macro | ${HELD} pub fn b(k: u8) -> bool { matches!(1u8, 1 if k > 1) }
 		a guard with another one | ${HELD} macro_rules! yes { () => { true } } pub fn b() -> bool { matches!(1u8, _ if yes!()) }
 		a guard with one for another trait | trait E {} macro_rules! mk { () => {{ impl dyn E # true }} } pub fn b() -> bool { matches!(1u8, _ if mk!()) }
+		the type arguments of a pattern with another macro | ${HELD} macro_rules! one { () => { 1u8 } } pub struct K<const N: u8> { a: u8 } pub fn b(k: K<1>) { let K::<{ one!() }> { a: _a } = k; }
+		the type arguments of a pattern with the object | pub struct K<T: ?Sized> { a: u8, t: Box<T> } pub fn b(k: K<dyn D>) { let K::<dyn D> { a: _a, t: _t } = k; }
 		a pattern with the trait | mod n { pub const D: u8 = 1; } pub fn b() -> bool { matches!(1u8, n::D) }
 		an attribute of another crate | ${HELD} #[dep::run(two)] pub struct Z;`),
 	)("stays the same beside %s", async (_n, items) => {
