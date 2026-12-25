@@ -536,7 +536,7 @@ describe("a method of a trait object beside a macro", () => {
 		callsOf(
 			{
 				"Cargo.toml": MANIFEST,
-				"src/lib.rs": `${OBJECT} ${items.replaceAll(" #", ` ${GO}`)}`,
+				"src/lib.rs": `${OBJECT} ${items.replace(/ #(?![![])/gu, ` ${GO}`)}`,
 			},
 			"src/lib.rs::run",
 			"go",
@@ -617,6 +617,54 @@ describe("a method of a trait object beside a macro", () => {
 			expect(await goBesideObject(`${items} ${rules} ${call}`)).toEqual([
 				"::go",
 			]);
+	});
+
+	it("may be the one of a macro that an included file calls", async () => {
+		const source = `pub trait D {} pub trait U { fn go(&self); } impl U for dyn D { fn go(&self) {} }
+macro_rules! mk { () => { impl dyn D { fn go(&self) {} } } } include!("t.in"); pub fn run(x: &'static dyn D) { x.go(); }`;
+		const files = { "src/lib.rs": source, "src/t.in": "mk!();" };
+		expect(await callsOf(files, "src/lib.rs::run", "go")).toEqual(["::go"]);
+	});
+
+	const HELD = "macro_rules! mk { () => {{ impl dyn D # true }} }";
+	const HELD_BY_WORD =
+		"macro_rules! mk { ($d:ident) => {{ impl $d D # true }} }";
+	const HELD_BY_TYPE = "macro_rules! mk { ($t:ty) => {{ impl $t # true }} }";
+	it.each(
+		table(`
+		the guard of matches | ${HELD} pub fn b() -> bool { matches!(1u8, _ if mk!()) }
+		such a guard in an assertion | ${HELD} pub fn b() { assert!(matches!(1u8, _ if mk!())); }
+		such a guard in another one | ${HELD} pub fn b() -> bool { matches!(1u8, _ if matches!(2u8, _ if mk!())) }
+		such a guard, with the word dyn | ${HELD_BY_WORD} pub fn b() -> bool { matches!(1u8, _ if mk!(dyn)) }
+		such a guard, with the object | ${HELD_BY_TYPE} pub fn b() -> bool { matches!(1u8, _ if mk!(dyn D)) }
+		such a guard, by a second macro | ${HELD} macro_rules! two { () => { mk!() } } pub fn b() -> bool { matches!(1u8, _ if two!()) }
+		such a guard, by another name | ${HELD} use mk as other; pub fn b() -> bool { matches!(1u8, _ if other!()) }
+		such a guard, by another crate | ${HELD} pub fn b() -> bool { matches!(1u8, _ if dep::run!(mk)) }
+		such a guard, without a macro | pub fn b() -> bool { matches!(1u8, _ if { impl dyn D # true }) }
+		an argument of another crate | ${HELD} pub fn b() -> bool { dep::run!(mk!()) }
+		an argument of another crate, with the word dyn | ${HELD_BY_WORD} pub fn b() -> bool { dep::run!(mk!(dyn)) }
+		an argument of another crate, with the object | ${HELD_BY_TYPE} pub fn b() -> bool { dep::run!(mk!(dyn D)) }
+		an argument of another crate, by another name | ${HELD} use mk as other; pub fn b() -> bool { dep::run!(other) }
+		a static of a thread | ${HELD} thread_local! { static X: bool = mk!(); }
+		an argument that is pinned | ${HELD} pub fn b() { std::pin::pin!(mk!()); }
+		a text | ${HELD} pub fn b() { println!("{}", mk!()); }
+		an attribute of another crate | ${HELD} #[dep::run(mk)] pub struct Z;
+		an inner attribute | ${HELD} mod z { #![dep::run(mk)] }
+		an attribute under a cfg | ${HELD} #[cfg_attr(x, dep::run(mk))] pub struct Z;
+		code that does not parse | ${HELD} fn broken( { mk!() }`),
+	)("may be the one of a macro that runs in %s", async (_n, items) => {
+		expect(await goBesideObject(items)).toEqual(["::go"]);
+	});
+
+	it.each(
+		table(`
+		a guard without the macro | ${HELD} pub fn b(k: u8) -> bool { matches!(1u8, 1 if k > 1) }
+		a guard with another one | ${HELD} macro_rules! yes { () => { true } } pub fn b() -> bool { matches!(1u8, _ if yes!()) }
+		a guard with one for another trait | trait E {} macro_rules! mk { () => {{ impl dyn E # true }} } pub fn b() -> bool { matches!(1u8, _ if mk!()) }
+		a pattern with the trait | mod n { pub const D: u8 = 1; } pub fn b() -> bool { matches!(1u8, n::D) }
+		an attribute of another crate | ${HELD} #[dep::run(two)] pub struct Z;`),
+	)("stays the same beside %s", async (_n, items) => {
+		expect(await goBesideObject(items)).toEqual(["src/lib.rs::D.go"]);
 	});
 });
 

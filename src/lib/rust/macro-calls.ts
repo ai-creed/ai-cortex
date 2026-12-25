@@ -285,8 +285,10 @@ export function listedMacrosMade(
 }
 
 /** The macros of the repo that arguments name. */
-function macrosIn({ own, isMade }: Known, given: Words): string[] {
-	const names = [...given.names, ...given.inPaths];
+function macrosIn({ own, aliases, isMade }: Known, given: Words): string[] {
+	const names = [...given.names, ...given.inPaths].flatMap((name) =>
+		aliases.has(name) ? [...namesBehind(aliases, name)] : name,
+	);
 	const found = names.filter((name) => own.has(name));
 	return own.has(UNNAMED) && names.some(isMade) ? [...found, UNNAMED] : found;
 }
@@ -1098,6 +1100,22 @@ export function mayImplement(
 	return (
 		mayRun(call, all.implementing) ||
 		tokens.list.some((_, i) => isImpl(tokens, i))
+	);
+}
+
+/** Whether a text that starts at the offset `at` names a macro that may write an `impl`. */
+export function namesImplementing(
+	graph: ModuleGraph,
+	file: FileDecls,
+	text: string,
+	at: number,
+): boolean {
+	const all = macrosOf(graph);
+	if (all.implementing.size === 0) return false;
+	const known = knownAt(all, file, at);
+	const tokens = Tokens.of(text);
+	return macrosIn(known, wordsAt(tokens, 0, tokens.list.length, known)).some(
+		(name) => all.implementing.has(name),
 	);
 }
 

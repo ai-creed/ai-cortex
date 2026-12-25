@@ -13,6 +13,7 @@ import {
 	isRead,
 	macrosRun,
 	mayImplement,
+	namesImplementing,
 	objectsWritten,
 	renamingMacros,
 	writesImpl,
@@ -285,10 +286,20 @@ function addGiven(
 		}
 	};
 	const addShown = (given: Given): void => listGiven(into, given);
-	for (const node of unparsed(file.tree.rootNode)) {
-		const names = wordsIn(node);
-		if (names.has("impl") || names.has("trait")) addNames(names, true);
-	}
+	/** Adds what may get an `impl` from a text that is read neither as items nor as a macro call. */
+	const addText = (from: number, to: number): void => {
+		const text = file.source.slice(from, to);
+		const isRunning = namesImplementing(graph, file, text, from);
+		const names = isRunning ? anyIn(text) : new Set(namesIn(index, text));
+		if (isRunning || names.has("impl") || names.has("trait"))
+			addNames(names, true);
+	};
+	for (const { startIndex, endIndex } of [
+		...unparsed(file.tree.rootNode),
+		...nodesOf(file.tree, "attribute_item", "inner_attribute_item"),
+	])
+		addText(startIndex, endIndex);
+	for (const { from, to } of file.hidden) addText(from, to);
 	const nodes = nodesOf(
 		file.tree,
 		"impl_item",
@@ -360,7 +371,7 @@ function read(index: MethodIndex): Openness {
 		headers: new Map(),
 		rules: new Map(),
 		definitions: [],
-		isWritten: true,
+		isWritten: !graph.hasUnread,
 		renamed: [],
 		doubts: new Map(),
 		behind: new Map(),

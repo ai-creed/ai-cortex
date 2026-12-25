@@ -98,7 +98,7 @@ export function analyzeRust(
 				maskedOf.set(file, { macros, patterns });
 				if (!tree) continue;
 				trees.push(tree);
-				files.push(collectDeclarations(file, source, tree));
+				files.push(collectDeclarations(file, source, tree, patterns));
 			} catch {
 				continue;
 			}

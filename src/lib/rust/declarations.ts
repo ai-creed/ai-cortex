@@ -26,6 +26,7 @@ export type FileDecls = {
 	uses: UseDecl[]; // module-level `use` lines and `extern crate`
 	localUses: UseDecl[]; // `use` lines inside blocks, such as function bodies
 	impls: ImplDecl[];
+	hidden: readonly { from: number; to: number }[]; // what the grammar did not get to see, as a pattern of `matches!`
 };
 
 export type ModDecl = {
@@ -165,6 +166,7 @@ export function collectDeclarations(
 	file: string,
 	source: string,
 	tree: Tree,
+	hidden: FileDecls["hidden"] = [],
 ): FileDecls {
 	const out: FileDecls = {
 		file,
@@ -175,6 +177,7 @@ export function collectDeclarations(
 		uses: [],
 		localUses: [],
 		impls: [],
+		hidden,
 	};
 	const declaredTypes = new Set<string>();
 	const implMembers: ImplMember[] = [];
