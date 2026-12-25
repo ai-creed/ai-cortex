@@ -542,6 +542,33 @@ it.each<[string, Record<string, string>, string, (number | string)[], string?]>(
 			UNPROVED,
 		],
 		[
+			"a function in the arguments of a macro that gets its name through another one",
+			{
+				[LIB]:
+					"macro_rules! def { ($n:tt $b:tt $c:tt) => { macro_rules! $n { ($e:expr) => {} } } }\nmacro_rules! run { ($m:ident $($a:tt)*) => { $m!($($a)*); } }\nrun!(def bail!());\nfn helper() {}\nfn run() { bail!(helper()); }\n",
+			},
+			"helper",
+			UNPROVED,
+		],
+		[
+			"a function in the arguments of a macro that another one renames",
+			{
+				[LIB]:
+					"mod q { macro_rules! drop_it { ($x:expr) => {} } pub(crate) use drop_it; }\nmacro_rules! ren { ($a:ident) => { use q::drop_it as $a; } }\nren!(bail);\nfn helper() {}\nfn run() { bail!(helper()); }\n",
+			},
+			"helper",
+			UNPROVED,
+		],
+		[
+			"a function beside one that a macro writes which another one has taken",
+			{
+				[LIB]:
+					"macro_rules! mk { ($i:item) => { macro_rules! made { () => { $i } } } }\nfn helper() {}\nfn run() { mk!(fn helper() {}); made!(); helper(); }\n",
+			},
+			"helper",
+			UNPROVED,
+		],
+		[
 			"a method that a function in the arguments of a macro calls",
 			{
 				[LIB]:

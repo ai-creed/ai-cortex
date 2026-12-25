@@ -226,13 +226,13 @@ export type Roots = Record<"inside" | "outside", ReadonlySet<string>>;
 export type Known = {
 	own: ReadonlySet<string>;
 	aliases: Names;
-	isMade: (name: string) => boolean; // whether another macro may define one of this name
+	isMade: (name: string) => boolean; // whether another macro may give this name to one that does not show
 	roots: Roots;
 	taken: ReadonlySet<string>; // the names that `use` lines of the repo take from another crate
 	mayBeTaken: (name: string) => boolean; // whether one may bring this name to where the code stands
 };
 
-/** Stands for the macros of the repo whose name is made by another macro. */
+/** Stands for the macros in the rules of others that get their name there. */
 export const UNNAMED = "$";
 
 /** The names that a macro may have been defined by: `name`, and what it is an alias of. */
@@ -269,6 +269,10 @@ export const MOST_STEPS = 32;
 const READING_MACROS = words(
 	"concat stringify env option_env include_str include_bytes compile_error format_args line column file module_path cfg asm global_asm naked_asm",
 );
+
+/** Whether a macro of this name only reads what it is given, unless the repo has another one. */
+export const isReading = (name: string): boolean =>
+	LISTED_MACROS.has(name) || LOGGING.has(name) || READING_MACROS.has(name);
 
 const OWN_ROOTS = words("$ crate self super");
 
@@ -345,9 +349,10 @@ export function meaningsOf(known: Known, path: readonly string[]): Meanings {
 	}
 	const isUnread =
 		isForeign ||
+		isMade ||
 		own.length === 0 ||
 		[...behind].some((n) => !known.own.has(n) && !known.aliases.has(n));
-	if (isMade || (own.length === 0 && isAlone && known.own.has(UNNAMED)))
+	if (known.own.has(UNNAMED) && (isMade || (own.length === 0 && isAlone)))
 		own.push(UNNAMED);
 	return { own, isUnread, isThreadLocal: false };
 }
@@ -619,6 +624,13 @@ class StatementReader {
 
 	/** Reads a metavariable that is no part of a `let` or an item of the macro itself. */
 	private fragment(i: number): void {
+		// What another macro has put there may be any item.
+		if (this.isReplaced(i)) {
+			this.bind("any");
+			this.defineGiven(i);
+			this.found.imports = true;
+			return;
+		}
 		const { kind, isRun } = this.matchedAt(i) ?? { kind: "tt", isRun: false };
 		if ((kind === "ident" || kind === "tt") && this.mayBeKeyword(i, isRun)) {
 			this.bind("any");

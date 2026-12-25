@@ -299,7 +299,9 @@ export function callTokens(tokens: Token[]): CallToken[] {
 }
 
 /** The names that `use` lines give, also those in macros, each with the name that it stands for. */
-export function renamedIn(tokens: Token[]): [name: string, original: string][] {
+export function renamedIn(
+	tokens: readonly Token[],
+): [name: string, original: string][] {
 	const found: [string, string][] = [];
 	for (let i = 0; i < tokens.length; i++) {
 		if (tokens[i]!.text !== "use") continue;

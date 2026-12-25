@@ -86,6 +86,36 @@ const BASE = 2 ** 31;
 const MOST_BASES = 2 ** 20;
 let bases = 0;
 
+/** Whether the brace at `i` may open the rules of a macro: `macro_rules! name {`, where any of the words may be given. */
+function opensRules(tokens: Tokens, i: number): boolean {
+	const at = tokens.isVariable(i - 2) ? i - 3 : i - 2;
+	return (
+		tokens.isWord(i - 1) &&
+		(tokens.text(at) === "!" || tokens.isVariable(at - 1))
+	);
+}
+
+/** Whether the brace at `i` opens a module, where a path leads to what is defined there. */
+const opensModule = (tokens: Tokens, i: number): boolean =>
+	tokens.text(tokens.isVariable(i - 2) ? i - 3 : i - 2) === "mod";
+
+/** The marks of `tokens` for a list that has taken only the tokens at `places` from it. */
+function opaqueAt(
+	tokens: Tokens,
+	places: readonly number[],
+): Map<number, Opaque> {
+	const found = new Map<number, Opaque>();
+	if (tokens.opaque.size === 0) return found;
+	for (const [i, place] of places.entries()) {
+		const own = tokens.opaque.get(place);
+		if (!own) continue;
+		let end = i + 1;
+		while (end < places.length && places[end] < own.end) end++;
+		found.set(i, { ...own, end });
+	}
+	return found;
+}
+
 /** Reads the rule whose body is between the given places of `tokens`; null where it is nested too deeply. */
 export function ruleOf(
 	matcher: Tokens,
@@ -95,6 +125,7 @@ export function ruleOf(
 	bases = (bases % MOST_BASES) + 1;
 	const base = bases * BASE;
 	const list: Token[] = [];
+	const places: number[] = [];
 	const repeated = new Map<number, Set<string>>();
 	const around: { end: number; names: Set<string> }[] = [];
 	let openUntil = from; // up to here a macro is given what is in braces
@@ -107,6 +138,7 @@ export function ruleOf(
 		if (i < skippedUntil) continue;
 		const token = tokens.list[i];
 		list.push({ ...token, start: token.start + base, end: token.end + base });
+		places.push(i);
 		const close = tokens.closers.get(i);
 		if (text === "$" && tokens.text(i + 1) === "(") {
 			const end = tokens.closers.get(i + 1);
@@ -116,15 +148,17 @@ export function ruleOf(
 			around.push({ end, names });
 		}
 		if (close === undefined) continue;
-		if (tokens.text(i - 1) === "!") openUntil = Math.max(openUntil, close);
+		if (tokens.text(i - 1) === "!" || opensRules(tokens, i))
+			openUntil = Math.max(openUntil, close);
 		const isKept =
 			i < openUntil ||
 			BEFORE_NAMES.has(tokens.text(i - 1)) ||
-			tokens.text(i - 2) === "!" ||
+			opensModule(tokens, i) ||
 			tokens.opensExtern(i);
 		if (text === "{" && !isKept) skippedUntil = close;
 	}
-	return { matcher, body: new Tokens(list), repeated };
+	const body = new Tokens(list, opaqueAt(tokens, places));
+	return { matcher, body, repeated };
 }
 
 /** The repetition whose `$` is at `i`. */
@@ -411,6 +445,9 @@ class Transcriber {
 		for (let i = from; i < to; i++) {
 			if (!spend(budget)) return false;
 			if (body.text(i) !== "$" || body.text(i + 1) === "crate") {
+				const mark = body.opaque.get(i);
+				const at = this.list.length;
+				if (mark) this.opaque.set(at, { ...mark, end: at + mark.end - i });
 				this.list.push(body.list[i]);
 				continue;
 			}

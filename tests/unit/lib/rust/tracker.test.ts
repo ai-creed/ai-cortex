@@ -2280,9 +2280,15 @@ it.each([
 	],
 	[
 		"a macro in a macro",
-		`${ONLY_READS}\nmacro_rules! mk { () => { macro_rules! m { ($i:ident) => { let $i = Decoy; } } } }`,
+		`${ONLY_READS}\nmacro_rules! mk { () => { macro_rules! m { ($i:ident) => { let $i = Decoy; } } } }\nmk!();`,
 		"m!(s);",
 		MISS,
+	],
+	[
+		"a macro in a macro that is never called",
+		`${ONLY_READS}\nmacro_rules! mk { () => { macro_rules! m { ($i:ident) => { let $i = Decoy; } } } }`,
+		"m!(s);",
+		HIT,
 	],
 	["the path of the crate", ONLY_READS, "crate::m!(s);", HIT],
 	[

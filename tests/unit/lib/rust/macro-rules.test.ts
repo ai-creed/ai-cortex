@@ -488,6 +488,200 @@ describe("a macro of the repo that a use line renames", () => {
 	});
 });
 
+describe("a macro that gets its name or its text from a call", () => {
+	const DROP =
+		"mod q { macro_rules! drop_it { ($x:expr) => {} } pub(crate) use drop_it; }";
+	const REN = "macro_rules! ren { ($a:ident) => { use q::drop_it as $a; } }";
+	const RUN = "macro_rules! run { ($m:ident $($a:tt)*) => { $m!($($a)*); } }";
+	const DEF3 =
+		"macro_rules! def { ($n:tt $b:tt $c:tt) => { macro_rules! $n { ($e:expr) => {} } } }";
+	const DEF =
+		"macro_rules! def { ($n:ident) => { macro_rules! $n { ($e:expr) => {} } } }";
+
+	it.each([
+		["a macro that it is given with it", `${DEF3} ${RUN} run!(def bail!());`],
+		[
+			"two macros in turn",
+			`${DEF3} ${RUN} macro_rules! two { ($($a:tt)*) => { run!($($a)*); } } two!(def bail!());`,
+		],
+		["a macro of another crate", `${DEF3} dep::run!(def bail!());`],
+		[
+			"a macro of another crate that is given one which names it",
+			`${DEF} macro_rules! mine { () => { def!(bail); } } dep::run!(mine);`,
+		],
+		[
+			"a macro whose arguments do not tell the rule",
+			"macro_rules! def { ($($e:expr)? ; $n:tt $b:tt $c:tt) => { macro_rules! $n { ($x:expr) => {} } }; } macro_rules! run { ($($t:tt)*) => { def!($($t)*); } } run!(a ? ; bail ! ());",
+		],
+		[
+			"a macro that takes the name behind a comment",
+			"macro_rules! def { ($n:ident) => { macro_rules! /* name */ $n { ($e:expr) => {} } } } def!(bail);",
+		],
+		[
+			"a macro with comments between all tokens",
+			"macro_rules /* a */ ! /* b */ def /* c */ { ( $ /* d */ n /* e */ : /* f */ ident ) /* g */ => /* h */ { macro_rules /* i */ ! // j\n $ /* k */ n /* l */ { ($e:expr) => {} } } } def /* m */ ! /* n */ ( /* o */ bail /* p */ );",
+		],
+		[
+			"a macro that is given the word macro_rules",
+			"macro_rules! def { ($m:ident $n:ident) => { $m! $n { ($e:expr) => {} } } } def!(macro_rules bail);",
+		],
+		[
+			"a macro that is given the mark",
+			"macro_rules! def { ($e:tt $n:ident) => { macro_rules $e $n { ($x:expr) => {} } } } def!(! bail);",
+		],
+		[
+			"a macro that is given the whole definition",
+			"macro_rules! def { ($($t:tt)*) => { $($t)* } } def! { macro_rules! bail { ($x:expr) => {} } }",
+		],
+		["a use line", `${DROP} ${REN} ren!(bail);`],
+		[
+			"a use line of names that are given",
+			`${DROP} macro_rules! ren { ($n:ident $o:ident) => { use q::$n as $o; } } ren!(drop_it bail);`,
+		],
+		[
+			"a use line of a path that is given",
+			`${DROP} macro_rules! ren { ($($p:tt)*) => { use $($p)* as bail; } } ren!(q::drop_it);`,
+		],
+		[
+			"a use line that is given",
+			`${DROP} macro_rules! ren { ($($p:tt)*) => { use $($p)*; } } ren!(q::{drop_it as bail});`,
+		],
+		[
+			"a use line whose first word is given",
+			`${DROP} macro_rules! ren { ($u:ident $a:ident) => { $u q::drop_it as $a; } } ren!(use bail);`,
+		],
+		[
+			"a use line of a second macro",
+			`${DROP} ${REN} macro_rules! two { ($b:ident) => { ren!($b); } } two!(bail);`,
+		],
+		[
+			"a use line of a macro that is given it",
+			`${DROP} ${REN} ${RUN} run!(ren bail);`,
+		],
+		[
+			"a use line of a macro that another crate is given",
+			`${DROP} ${REN} dep::run!(ren bail);`,
+		],
+		[
+			"a use line with comments",
+			`${DROP} macro_rules! ren { ($a:ident) => { use /* a */ q /* b */ :: drop_it /* c */ as /* d */ $ /* e */ a; } } ren!(bail);`,
+		],
+		[
+			"a use line of a macro that has its name from one",
+			`${DROP} ${REN} mod r { macro_rules! mk { ($a:ident) => { use crate::q::drop_it as $a; } } pub(crate) use mk; } macro_rules! nam { ($a:ident) => { use r::mk as $a; } } nam!(make); make!(bail);`,
+		],
+	])("may drop its arguments behind %s", async (_n, macros) => {
+		expect(await probe(macros, "bail!(helper());", "helper")).toEqual([
+			"::helper",
+		]);
+	});
+
+	it.each([
+		[
+			"in a block of the macro that makes it",
+			'macro_rules! def { ($n:ident, $b:block) => { macro_rules! $n { () => { $b } } } } def!(show, { println!("x"); });',
+		],
+		[
+			"in a call that a second macro hands on",
+			`macro_rules! def { ($n:ident, $($b:tt)*) => { macro_rules! $n { () => { $($b)* } } } } ${RUN} run!(def show, println!("x"););`,
+		],
+		[
+			"beside another name for a use line",
+			`${DROP} macro_rules! ren { ($a:ident, $b:block) => { use q::drop_it as $a; fn v() $b } } ren!(show, { println!("x"); });`,
+		],
+		[
+			"in the arguments of a macro that casts",
+			'macro_rules! cast { ($v:expr, $t:ident) => { fn v() { $v as $t; } } } cast!({ println!("x"); 1u8 }, u16);',
+		],
+		[
+			"in the rules of a macro that makes another",
+			`${DEF} macro_rules! mine { () => { fn v() { println!("x"); } def!(show); } } mine!();`,
+		],
+		[
+			"in the arguments of another crate beside such a call",
+			`${DEF} dep::items! { def!(show); fn v() { println!("x"); } }`,
+		],
+	])("leaves the macros of std that stand %s", async (_n, macros) => {
+		const rows = await probe(macros, 'println!("{}", helper());', "helper");
+		expect(rows).toEqual([at("helper")]);
+	});
+
+	const ITEM = "fn helper() {}";
+	it.each([
+		[
+			"as an item",
+			"macro_rules! mk { ($i:item) => { macro_rules! made { () => { $i } } } }",
+			`mk!(${ITEM}); made!();`,
+		],
+		[
+			"as an item, for a name that is given",
+			"macro_rules! mk { ($n:ident, $i:item) => { macro_rules! $n { () => { $i } } } }",
+			`mk!(made, ${ITEM}); made!();`,
+		],
+		[
+			"as a list of items",
+			"macro_rules! mk { ($($i:item)*) => { macro_rules! made { () => { $($i)* } } } }",
+			`mk!(struct Q; ${ITEM}); made!();`,
+		],
+		[
+			"as tokens",
+			"macro_rules! mk { ($($t:tt)*) => { macro_rules! made { () => { $($t)* } } } }",
+			`mk!(${ITEM}); made!();`,
+		],
+		[
+			"as a tree that is unpacked",
+			"macro_rules! mk { ({ $($t:tt)* }) => { macro_rules! made { () => { $($t)* } } } }",
+			`mk!({ ${ITEM} }); made!();`,
+		],
+		[
+			"as a word and a name",
+			"macro_rules! mk { ($k:ident $n:ident) => { macro_rules! made { () => { $k $n() {} } } } }",
+			"mk!(fn helper); made!();",
+		],
+		[
+			"as a call of another macro",
+			`macro_rules! gen { () => { ${ITEM} } } macro_rules! mk { ($($t:tt)*) => { macro_rules! made { () => { $($t)* } } } }`,
+			"mk!(gen!();); made!();",
+		],
+		[
+			"through a second macro",
+			"macro_rules! mk { ($i:item) => { macro_rules! made { () => { $i } } } } macro_rules! two { ($i:item) => { mk!($i); } }",
+			`two!(${ITEM}); made!();`,
+		],
+		[
+			"through a macro of another crate",
+			"macro_rules! mk { ($i:item) => { macro_rules! made { () => { $i } } } }",
+			`dep::run!(mk ${ITEM}); made!();`,
+		],
+		[
+			"at the module",
+			`macro_rules! mk { ($i:item) => { macro_rules! made { () => { $i } } } } mk!(${ITEM.replace("()", "(_: u8)")});`,
+			"made!();",
+		],
+	])(
+		"may write an item that the macro which makes it is given %s",
+		async (_n, macros, body) => {
+			expect(await probe(macros, `${body} helper();`, "helper")).toEqual([
+				"::helper",
+			]);
+		},
+	);
+
+	it.each([
+		["another item", "mk!(fn g() {}); made!();"],
+		[
+			"an item that no call of it writes",
+			`mk!(${ITEM.replace("helper", "g")});`,
+		],
+	])("leaves a function alone beside %s", async (_n, body) => {
+		const mk =
+			"macro_rules! mk { ($i:item) => { macro_rules! made { () => { $i } } } }";
+		expect(await probe(mk, `${body} helper();`, "helper")).toEqual([
+			at("helper"),
+		]);
+	});
+});
+
 describe("an impl that a macro of a body writes", () => {
 	const GO = `
 pub trait Go { fn hit(self); }

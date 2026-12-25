@@ -2,17 +2,16 @@
 import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "./attributes.js";
 import type { FileDecls } from "./declarations.js";
-import { renamedIn, type Token } from "./lexer.js";
+import { lexRust, renamedIn, type Token } from "./lexer.js";
 import { plain } from "./macro-bindings.js";
+import { type Budget, budgetFor, expand, textsOf } from "./macro-expansion.js";
 import {
-	type Budget,
-	budgetFor,
-	expand,
-	type Rule,
-	ruleOf,
-	textsOf,
-} from "./macro-expansion.js";
-import { namesOfMacros } from "./macro-makers.js";
+	type Definition,
+	type Definitions,
+	madeBy,
+	mayNameMacros,
+	rulesOf,
+} from "./macro-makers.js";
 import {
 	addCall,
 	addUnread,
@@ -58,19 +57,8 @@ import { hasLoneDyn, makesObject } from "./trait-objects.js";
 
 type Source = Pick<FileDecls, "file" | "source">;
 
-/** One `macro_rules!`. */
-type Definition = {
-	name: string;
-	file: string;
-	tokens: Tokens;
-	open: number; // where its rules open
-	isNested: boolean; // another macro writes it
-	seenIn: readonly [start: number, end: number]; // where its file can call it by its name alone
-	rules?: readonly Rule[] | null; // null: not all of them can be read
-};
-
 type Macros = Known & {
-	definitions: ReadonlyMap<string, readonly Definition[]>;
+	definitions: Definitions;
 	outcomes: ReadonlyMap<string, Outcome>;
 	implementing: ReadonlySet<string>; // those that may write an `impl`
 	making: ReadonlySet<string>; // those that may make an object of a trait that they are given otherwise
@@ -162,7 +150,8 @@ function isFirst(tokens: Tokens, i: number): boolean {
 
 /** What each rule of a macro does. */
 function statementsOf(definition: Definition, known: Known): Statements[] {
-	const { tokens, open, isNested } = definition;
+	const { tokens, open, writtenBy } = definition;
+	const isNested = writtenBy === "macro";
 	const rules = textsOf(tokens, open);
 	if (!rules)
 		return [
@@ -189,19 +178,6 @@ function statementsOf(definition: Definition, known: Known): Statements[] {
 	});
 }
 
-function rulesOf(definition: Definition): readonly Rule[] | null {
-	if (definition.rules === undefined) {
-		const rules = definition.isNested
-			? [null]
-			: (textsOf(definition.tokens, definition.open) ?? [null]).map(
-					(text) => text && ruleOf(text.matcher, definition.tokens, text.body),
-				);
-		const read = rules.filter((rule) => rule !== null);
-		definition.rules = read.length === rules.length ? read : null;
-	}
-	return definition.rules;
-}
-
 /** Every `macro_rules!` of a file, those in bodies and in other macros too. */
 function* definitionsIn({ file, source }: Source): Generator<Definition, void> {
 	if (!source.includes("macro_rules")) return;
@@ -216,11 +192,11 @@ function* definitionsIn({ file, source }: Source): Generator<Definition, void> {
 			continue;
 		const isUnnamed = tokens.text(i + 2) === "$";
 		const open = isUnnamed ? i + 4 : i + 3;
-		const isNested = i < nestedUntil;
+		const writtenBy = i < nestedUntil ? "macro" : "source";
 		const name = isUnnamed ? UNNAMED : plain(tokens.text(i + 2));
 		const end = tokens.list[blockEnds.at(-1) ?? Infinity]?.start ?? Infinity;
 		const seenIn = [tokens.list[i].start, end] as const;
-		yield { name, file, tokens, open, isNested, seenIn };
+		yield { name, file, tokens, open, writtenBy, seenIn };
 		nestedUntil = Math.max(nestedUntil, tokens.closers.get(open) ?? 0);
 	}
 }
@@ -244,18 +220,15 @@ export function listedMacrosMade(
 	for (const { tokens } of files)
 		for (const [name, original] of renamedIn(tokens))
 			aliases.set(name, (aliases.get(name) ?? new Set()).add(original));
-	const isMaking = files.some(({ source }) =>
-		/\bmacro_rules\s*!\s*\$/u.test(source),
-	);
+	const isMaking = files.some(({ tokens }) => mayNameMacros(tokens));
 	const listed = [...LISTED_MACROS].filter(
 		(name) => isMaking || aliases.has(name),
 	);
 	if (listed.length === 0) return [];
-	const definitions = definitionsOf(files);
-	const isMade = namesOfMacros(definitions, files, aliases);
+	const made = madeBy(definitionsOf(files), files, aliases);
 	return listed.filter((name) =>
-		[...namesBehind(aliases, name)].some(
-			(behind) => definitions.has(behind) || isMade(behind),
+		[...namesBehind(made.aliases, name)].some(
+			(behind) => made.definitions.has(behind) || made.mayBe(behind),
 		),
 	);
 }
@@ -264,7 +237,7 @@ export function listedMacrosMade(
 function macrosIn({ own, isMade }: Known, given: Words): string[] {
 	const names = [...given.names, ...given.inPaths];
 	const found = names.filter((name) => own.has(name));
-	return names.some(isMade) ? [...found, UNNAMED] : found;
+	return own.has(UNNAMED) && names.some(isMade) ? [...found, UNNAMED] : found;
 }
 
 /** Counts what a macro that arguments name may do when it is not of the repo. Tells whether that changed `into`. */
@@ -510,7 +483,7 @@ function textsRead(
 		attributes.set(name, new Set());
 		for (const definition of list) addTo(byFile, definition.tokens, definition);
 		// What another macro writes into its rules does not show.
-		if (list.some((d) => d.isNested)) opaque.add(name);
+		if (list.some((d) => d.writtenBy !== "source")) opaque.add(name);
 		const mayMake = list.some(
 			({ tokens, open }) =>
 				textsOf(tokens, open)?.some((rule) => makesObject(rule, tokens)) ??
@@ -586,25 +559,48 @@ function takenIn(file: FileDecls, roots: Roots): Set<string> {
 
 const macros = new WeakMap<ModuleGraph, Macros>();
 
+/** The names that `use` lines give, also those in the rules and arguments of macros, with what they stand for. */
+function aliasesIn(
+	files: readonly FileDecls[],
+	definitions: Definitions,
+): Map<string, Set<string>> {
+	const aliases = new Map<string, Set<string>>();
+	const add = (alias: string, original: string): void => {
+		if (alias !== original && alias !== "_")
+			aliases.set(alias, (aliases.get(alias) ?? new Set()).add(original));
+	};
+	const lexed = new Set<string>();
+	for (const { file, tokens } of [...definitions.values()].flat()) {
+		if (lexed.has(file)) continue;
+		lexed.add(file);
+		for (const [alias, original] of renamedIn(tokens.list))
+			add(alias, original);
+	}
+	for (const { file, tree, source, uses, localUses } of files) {
+		for (const { alias, path } of [...uses, ...localUses])
+			if (alias && path.length > 0) add(alias, path.at(-1)!);
+		if (lexed.has(file)) continue;
+		for (const node of nodesOf(tree, "macro_invocation")) {
+			const given = textIn(source, node);
+			if (/\buse\b/u.test(given) && /\bas\b/u.test(given))
+				for (const [alias, original] of renamedIn(lexRust(given)))
+					add(alias, original);
+		}
+	}
+	return aliases;
+}
+
 function macrosOf(graph: ModuleGraph): Macros {
 	const done = macros.get(graph);
 	if (done) return done;
 	const files = [...graph.files.values()];
-	const aliases = new Map<string, Set<string>>();
-	for (const { alias, path } of files.flatMap((f) => [
-		...f.uses,
-		...f.localUses,
-	])) {
-		const original = path.at(-1);
-		if (alias && original && alias !== original)
-			aliases.set(alias, (aliases.get(alias) ?? new Set()).add(original));
-	}
-	const definitions = definitionsOf(files);
+	const source = definitionsOf(files);
+	const made = madeBy(source, files, aliasesIn(files, source));
+	const { definitions, aliases, mayBe: isMade } = made;
 	const roots = rootsOf(graph);
 	const taken = new Set(files.flatMap((file) => [...takenIn(file, roots)]));
 	const own = new Set(definitions.keys());
 	const mayBeTaken = (name: string): boolean => taken.has(name);
-	const isMade = namesOfMacros(definitions, files, aliases);
 	const known = { own, aliases, isMade, roots, taken, mayBeTaken };
 	const texts = new Map(
 		[...definitions].map(([name, list]) => [
@@ -688,7 +684,7 @@ export function macroEffect(
 	const isOwn =
 		all.definitions
 			.get(name)
-			?.some((d) => d.file === scope.file && !d.isNested) ||
+			?.some((d) => d.file === scope.file && d.writtenBy === "source") ||
 		(modules.length > 0 && modules.every((m) => m.crate.macros.has(name)));
 	const own =
 		isOwn && !meanings.isUnread ? effect : stronger(effect, "written");
@@ -930,8 +926,9 @@ export function macrosRun(
 	const { own, isUnread } = meaningsOf(known, path);
 	if (isUnread) return null;
 	const tokens = Tokens.of(textIn(file.source, tree));
-	const given = macrosIn(known, wordsAt(tokens, 1, tokens.list.length));
-	const macros = [...own, ...given];
+	const given = wordsAt(tokens, 1, tokens.list.length);
+	const macros = [...own, ...macrosIn(known, given)];
+	if ([...given.names, ...given.inPaths].some(known.isMade)) return null;
 	if (macros.some((name) => all.opaque.has(name))) return null;
 	const attributes = new Set<string>();
 	return tokens.list.some((_, i) => mayRunUnread(known, tokens, i, attributes))
@@ -949,9 +946,9 @@ export const macrosBehind = (
 export function mayBeUnread(graph: ModuleGraph, name: string): boolean {
 	const all = macrosOf(graph);
 	const { own, isUnread } = meaningsOf(all, [name]);
-	return (
-		isUnread || own.some((n) => all.definitions.get(n)?.some((d) => d.isNested))
-	);
+	const isWritten = (macro: string): boolean =>
+		all.definitions.get(macro)?.some((d) => d.writtenBy !== "source") === true;
+	return isUnread || own.some(isWritten);
 }
 
 /** Whether a macro of the repo runs no other than those whose rules are read. */
