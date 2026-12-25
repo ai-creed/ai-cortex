@@ -10,6 +10,7 @@ import {
 	ruleOf,
 	textsOf,
 } from "./macro-expansion.js";
+import { useTreeEnd } from "./macro-fragments.js";
 import {
 	mayBeHanded,
 	MOST_STEPS,
@@ -79,19 +80,6 @@ const isWhole = (tokens: readonly Token[], i: number): boolean =>
 /** A line up to its `;`, one with metavariables, words without that `;`, or no import. `end`: the place behind its last word. */
 type UseLine = { kind: "whole" | "given" | "part" | "none"; end: number };
 
-const IN_IMPORT = words(":: { } , * $");
-
-/** Whether an import may consist of these tokens as they stand, where each `$` is that of `$crate`. */
-const mayBeImport = (tokens: readonly Token[]): boolean =>
-	tokens.length > 0 &&
-	tokens.every((token, i) => {
-		if (!isIdentifier(token)) return IN_IMPORT.has(token.text);
-		const next = tokens[i + 1];
-		return (
-			!next || !isIdentifier(next) || token.text === "as" || next.text === "as"
-		);
-	});
-
 /** What the `use` at `i` starts. */
 function useAt(tokens: readonly Token[], i: number): UseLine {
 	if (textAt(tokens, i + 1) === "<") return { kind: "none", end: i };
@@ -102,10 +90,8 @@ function useAt(tokens: readonly Token[], i: number): UseLine {
 		const text = textAt(tokens, end);
 		if (text === ";" && depth === 0) {
 			if (isGiven) return { kind: "given", end };
-			return {
-				kind: mayBeImport(tokens.slice(i + 1, end)) ? "whole" : "part",
-				end,
-			};
+			const isWholeLine = useTreeEnd(tokens, i + 1) === end;
+			return { kind: isWholeLine ? "whole" : "part", end };
 		}
 		if (OPENERS.has(text)) depth++;
 		else if (/^[)\]}]$/u.test(text) && --depth < 0) break;

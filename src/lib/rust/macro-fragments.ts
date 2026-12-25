@@ -1,5 +1,5 @@
 // Where the fragments end that a macro takes from its arguments, such as `$e:expr`, as far as tokens can tell.
-import { KEYWORDS } from "./lexer.js";
+import { isIdentifier, KEYWORDS, type Token } from "./lexer.js";
 import type { Tokens } from "./macro-tokens.js";
 import { words } from "./std-table.js";
 
@@ -10,6 +10,7 @@ const RESERVED = words(
 	"abstract become box do final macro override priv typeof unsized virtual yield",
 );
 const PATH_WORDS = words("self Self super crate");
+const IN_USE_PATH = words("self super crate");
 const EXPRESSION_KEYWORDS = words(
 	"box break const continue do false for if let loop match move return static true unsafe while yield self Self super crate",
 );
@@ -40,6 +41,45 @@ export const OPEN_KINDS = words("ident tt lifetime");
 
 // Far more than real code has.
 const MOST_NESTED = 32;
+
+// Those of one edition count too: a line that holds one may be no import.
+const NO_NAMES = new Set([...KEYWORDS, ...RESERVED, ...SOFT_KEYWORDS, "_"]);
+
+const isName = (token: Token | undefined): boolean =>
+	token !== undefined && isIdentifier(token) && !NO_NAMES.has(token.text);
+
+/** The place behind what a `use` line can bring from `start` on, all of `a::{b as c, d::*}`; null where rustc reads none. */
+export function useTreeEnd(
+	tokens: readonly Token[],
+	start: number,
+	depth = 0,
+): number | null {
+	const textAt = (i: number): string | undefined => tokens[i]?.text;
+	let i = start;
+	for (;;) {
+		// In front of the first part a `::` may be missing.
+		if (textAt(i) === "::") i++;
+		else if (i > start) break;
+		if (textAt(i) === "*") return i + 1;
+		if (textAt(i) === "{") {
+			if (depth > MOST_NESTED) return null;
+			for (i++; textAt(i) !== "}"; i++) {
+				const end = useTreeEnd(tokens, i, depth + 1);
+				if (end === null) return null;
+				i = end;
+				if (textAt(i) === "}") break;
+				if (textAt(i) !== ",") return null;
+			}
+			return i + 1;
+		}
+		if (textAt(i) === "$" && textAt(i + 1) === "crate") i++;
+		else if (!isName(tokens[i]) && !IN_USE_PATH.has(textAt(i) ?? ""))
+			return null;
+		i++;
+	}
+	if (textAt(i) !== "as") return i;
+	return textAt(i + 1) === "_" || isName(tokens[i + 1]) ? i + 2 : null;
+}
 
 /**
  * Reads fragments from tokens that end at `to`. Each method gives the place behind what it reads, or null where these

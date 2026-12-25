@@ -390,6 +390,23 @@ describe("a use line in the arguments of another crate", () => {
 		["brackets", "use (q drop_it) as bail;"],
 		["a field", "use q.drop_it = bail;"],
 		["no end", "use q drop_it bail"],
+		["commas", "use q, drop_it, bail;"],
+		["stars", "use q * drop_it * bail;"],
+		["words in braces", "use {q} drop_it {bail};"],
+		["a word behind a list", "use q::{drop_it} bail;"],
+		["a comma behind a path", "use q::drop_it, bail;"],
+		["a path behind a star", "use q::*::drop_it::bail;"],
+		["a path behind a list", "use {q}::drop_it::bail;"],
+		["a list behind a name", "use q::drop_it {bail};"],
+		["two commas in a list", "use {q,, drop_it, bail};"],
+		["no new name", "use q::drop_it::bail as;"],
+		["no end of a list", "use q::{drop_it::};use {q::bail;};"],
+		["two signs", "use q::::drop_it::bail;"],
+		["two names", "use q as drop_it as bail;"],
+		["a star with a name", "use q::* as bail;"],
+		["a keyword", "use q::fn::bail;"],
+		["a crate behind a name", "use q $crate::bail;"],
+		["nothing", "use ; use q, bail;"],
 	])("may rename one where it is no import: %s", async (_n, given) => {
 		const source = `${DROP} dep::us!(${given}); ${HELPER} ${RUN}`;
 		expect(await helpers(source)).toEqual(UNPROVED);
@@ -398,6 +415,10 @@ describe("a use line in the arguments of another crate", () => {
 	it.each([
 		["one name", "use crate::o::bail;"],
 		["a list", "use crate::o::{self, bail};"],
+		["a list with a last comma", "use crate::{o::{bail,}, p::{},};"],
+		["a list alone", "use {crate::o::bail, ::a::*};"],
+		["all of the crates", "use ::{o::bail, p}; use ::*;"],
+		["the module around", "use super::super::o::{bail as r#other};"],
 		["more of them", "use a::*; use ::b as c; use {d, e::f as _}; use r#g;"],
 		["one of the crate of a macro", "use $crate::o::bail;"],
 	])("stays one as it stands: %s", async (_n, given) => {
