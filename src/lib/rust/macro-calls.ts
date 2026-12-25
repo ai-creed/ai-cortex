@@ -1,6 +1,6 @@
 // What the macro calls of the repo do to the names around them.
 import type { Node } from "web-tree-sitter";
-import { attributesIn, runsMacro } from "./attributes.js";
+import { attributesAt, runsMacro } from "./attributes.js";
 import type { Crate } from "./cargo.js";
 import type { FileDecls } from "./declarations.js";
 import { lexRust, renamedIn, type Token } from "./lexer.js";
@@ -24,7 +24,7 @@ import {
 	type Known,
 	MOST_STEPS,
 	type Matched,
-	mayBeRun,
+	mayBeHanded,
 	mayInclude,
 	mayLeave,
 	type Meanings,
@@ -476,12 +476,11 @@ function mayRunMacro(tokens: Tokens, i: number, given: Set<string>): boolean {
 	const open = tokens.text(i + 1) === "!" ? i + 2 : i + 1;
 	const close = tokens.closers.get(open);
 	if (tokens.text(open) !== "[" || close === undefined) return false;
-	if (tokens.text(open + 1) !== "$") {
-		const parts = tokens.list.slice(open + 1, close);
-		const text = parts.map((token) => token.text.replace(/^"/u, "")).join(" ");
+	if (tokens.text(open + 1) !== "$")
 		// What is on the item is not a type of the source, and a derive adds to nothing else.
-		return attributesIn(text).some((a) => a.name !== "derive" && runsMacro(a));
-	}
+		return attributesAt(tokens, open).some(
+			(a) => a.name !== "derive" && runsMacro(a),
+		);
 	for (let at = open + 1; at < close; at++) {
 		if (!tokens.isVariable(at)) continue;
 		const name = plain(tokens.text(at + 1));
@@ -595,7 +594,7 @@ function textsRead(
 					names.set(by, (names.get(by) ?? new Set()).add(word));
 				if (name !== undefined) addTo(naming, name, by);
 				const given = tokens.givenBehind(i + 1);
-				const isRun = given !== undefined || mayBeRun(tokens, i);
+				const isRun = given !== undefined || mayBeHanded(tokens, i);
 				if (isRun && word !== undefined && mayInclude(known, [word]))
 					bringing.add(by);
 				for (const macro of word === undefined ? [] : macrosNamed(word)) {

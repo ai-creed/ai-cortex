@@ -108,6 +108,111 @@ describe("code that is not read", () => {
 		expect(await helpersIn(items, more)).toEqual(UNPROVED);
 	});
 
+	const WITH_ITEMS =
+		'macro_rules! inc { ($($t:tt)*) => { $($t)* include!("t.in"); } }';
+	const WRITES = "macro_rules! w { ($($t:tt)*) => { $($t)* } }";
+	it.each<[string, string, Files]>([
+		["runs a macro", "#[macro_rules_attribute::apply(inc)] struct Q;", {}],
+		["is given the call", '#[pm::put(include!("t.in"))] struct Q;', {}],
+		["a cfg_attr holds", "#[cfg_attr(all(), pm::apply(inc))] struct Q;", {}],
+		["an import names", "use pm::apply; #[apply(inc)] struct Q;", {}],
+		[
+			"is given a path to the macro",
+			"pub(crate) use inc; #[pm::apply(crate::inc)] struct Q;",
+			{},
+		],
+		[
+			"is given another name of the macro",
+			"use inc as other; #[pm::apply(other)] struct Q;",
+			{},
+		],
+		["belongs to a derive", "#[derive(pm::Put)] #[put_in(inc)] struct Q;", {}],
+		[
+			"stands in the rules of a macro",
+			"macro_rules! w { () => { #[pm::apply(inc)] struct Q; } } w!();",
+			{},
+		],
+		[
+			"stands in the rules of a macro that is given the name",
+			"macro_rules! w { ($n:ident) => { #[pm::apply($n)] struct Q; } } w!(inc);",
+			{},
+		],
+		["a macro is given", `${WRITES} w! { #[pm::apply(inc)] struct Q; }`, {}],
+		[
+			"runs a macro that calls the one that includes",
+			"macro_rules! w { ($($t:tt)*) => { inc! { $($t)* } } } #[pm::apply(w)] struct Q;",
+			{},
+		],
+		[
+			"stands in another file",
+			"#[macro_use] mod a;",
+			{ "src/a.rs": "#[pm::apply(inc)] struct Q;" },
+		],
+		["stands in a body", "fn other() { #[pm::apply(inc)] struct Q; }", {}],
+		["is given `include`", "#[pm::put(include)] struct Q;", {}],
+		["opens the file", "#![pm::apply(inc)] struct Q;", {}],
+	])(
+		"is there by an attribute of another crate that %s",
+		async (_n, items, more) => {
+			const files = { "src/t.in": "mk!();", ...more };
+			expect(await helpersIn(`${WITH_ITEMS} ${items}`, files)).toEqual(
+				UNPROVED,
+			);
+		},
+	);
+
+	it("is there by an attribute that runs a macro with a module", async () => {
+		const items =
+			'macro_rules! inc { ($($t:tt)*) => { $($t)* #[macro_use] #[path = "t.in"] mod t; } } #[macro_rules_attribute::apply(inc)] struct Q;';
+		const files = { "src/t.in": "mk!();", "src/t.rs": "" };
+		expect(await helpersIn(items, files)).toEqual(UNPROVED);
+	});
+
+	it.each<[string, string]>([
+		["a call without the !", "inc(x)"],
+		["a name with a type", "inc: x"],
+		["a name with a value", "inc = x"],
+		["a name with a parameter", "inc<x>"],
+		["the end of a path", "a::inc x"],
+		["a call of `include` without the !", 'include("t.in")'],
+		["`include` with a value", 'include = "t.in"'],
+	])(
+		"is there by a macro or an attribute of another crate that is given %s",
+		async (_n, given) => {
+			const files = { "src/t.in": "mk!();" };
+			for (const items of [
+				`dep::mcall!(${given});`,
+				`#[pm::apply(${given})] struct Q;`,
+			])
+				expect(await helpersIn(`${WITH_ITEMS} ${items}`, files)).toEqual(
+					UNPROVED,
+				);
+		},
+	);
+
+	it.each<[string, string]>([
+		["a macro that brings nothing", `${WRITES} #[pm::apply(w)] struct Q;`],
+		["another name", "#[pm::same(x)] struct Q;"],
+		["the start of a path", "#[pm::same(include::x)] struct Q;"],
+		["nothing, and is called `include`", "#[pm::include] struct Q;"],
+		["include_str!", '#[pm::put(include_str!("t.in"))] struct Q;'],
+	])("is not there by an attribute that is given %s", async (_n, items) => {
+		const files = { "src/t.in": "mk!();" };
+		expect(await helpersIn(`${WITH_ITEMS} ${items}`, files)).toEqual(LINKED);
+	});
+
+	it.each<[string, string]>([
+		["a doc from a file", '#[doc = include_str!("t.in")] struct Q;'],
+		["a text", '#[deprecated(note = "include")] struct Q;'],
+		["a lint", "#[allow(unused)] struct Q;"],
+		["a derive of std", "#[derive(Clone)] struct Q;"],
+		["an attribute of a tool", "#[rustfmt::skip] struct Q;"],
+		["a macro to import", "#[macro_use(inc)] extern crate dep as other;"],
+	])("is not there by an attribute of rustc with %s", async (_n, items) => {
+		const files = { "src/t.in": "mk!();" };
+		expect(await helpersIn(`${WITH_ITEMS} ${items}`, files)).toEqual(LINKED);
+	});
+
 	it.each<[string, string, Files]>([
 		["a function `include`", "fn include(){}", {}],
 		[

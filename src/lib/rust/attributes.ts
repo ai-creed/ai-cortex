@@ -1,12 +1,14 @@
 import { eitherOf, opposite } from "./cfg.js";
 import { lexRust, matchingBrackets, stringValue, type Token } from "./lexer.js";
+import { LITERAL, type Tokens } from "./macro-tokens.js";
 import { words } from "./std-table.js";
 
-/** An attribute without the `cfg_attr` around it. No text of it has comments, spaces or `r#`. */
+/** An attribute without the `cfg_attr` around it. No text of it but `list` has comments, spaces or `r#`. */
 export type Attribute = {
 	name: string; // its path, such as `derive` or `tokio::test`, without that of the prelude of std
 	when: readonly string[]; // the conditions of the `cfg_attr` around it, as `cfg(...)`
 	given: readonly string[]; // what stands between the commas of its list
+	list: string; // its list as it is written
 	value: string | null; // the string behind the `=`, when it has no escapes
 	text: string;
 };
@@ -88,6 +90,7 @@ export function attributesIn(text: string): Attribute[] {
 				name,
 				when,
 				given: parts.map(([a, b]) => textOf(a, b)),
+				list: hasList ? text.slice(tokens[end].end, tokens[to - 1].start) : "",
 				value: value.includes("\\") ? null : stringValue(value),
 				text: textOf(from, to),
 			});
@@ -95,6 +98,15 @@ export function attributesIn(text: string): Attribute[] {
 	};
 	read(0, tokens.length, [], 0);
 	return found;
+}
+
+/** The same for the attribute that opens with the bracket at `open`; none where it does not close. */
+export function attributesAt(tokens: Tokens, open: number): Attribute[] {
+	const parts = tokens.list.slice(open + 1, tokens.closers.get(open) ?? open);
+	const texts = parts.map(({ text }) =>
+		text.startsWith(LITERAL) ? text.slice(LITERAL.length) : text,
+	);
+	return attributesIn(texts.join(" "));
 }
 
 const BUILT_IN_ATTRIBUTES = words(

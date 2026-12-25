@@ -430,11 +430,13 @@ macro in the rules of another one counts, and each name that these rules may giv
 one. It has some where a `mod` line or an `include!` leads to a file that is not one of
 its `.rs` files, or an `include!` has an argument that names no file. The file of a
 `mod` line is the one that the module tree of section 2 finds, with `#[path]`, inline
-modules and `mod.rs`. Lines that a macro call holds or writes count too, and where such
-a call cannot be written out, it may lead to such a file. `include_str!`,
-`include_bytes!` and a field, function or attribute with the name `include` bring no
-code. What a file that is not read defines itself, and what it gives to a macro, is not
-seen.
+modules and `mod.rs`. Lines that a macro call or an attribute holds, or that a macro
+writes, count too, and where such a call cannot be written out, it may lead to such a
+file. So may a macro or an attribute of another crate that is given the name `include`
+or that of a macro with such a line, except a field and the start of a path. Elsewhere a
+field, function or attribute with the name `include` brings no code, and `include_str!`
+and `include_bytes!` never do. What a file that is not read defines itself, and what it
+gives to a macro, is not seen.
 
 The new macro may have the name of one of `core`, such as `assert`. A call by the bare
 name is still the one of `core`, because rustc rejects it as ambiguous where both are

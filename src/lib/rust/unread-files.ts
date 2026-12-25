@@ -1,6 +1,6 @@
 // Whether the repo has code that is not read: the file of a `mod` line or of an `include!` that is not there as Rust.
 import path from "node:path";
-import { attributesIn } from "./attributes.js";
+import { type Attribute, attributesAt, runsMacro } from "./attributes.js";
 import type { Crate } from "./cargo.js";
 import type { FileDecls } from "./declarations.js";
 import { stringValue } from "./lexer.js";
@@ -8,14 +8,14 @@ import { knownAt, type Macros, macrosOf, writtenBy } from "./macro-calls.js";
 import { budgetFor } from "./macro-expansion.js";
 import {
 	type Known,
-	mayBeRun,
+	mayBeHanded,
 	mayInclude,
 	meaningsOf,
 	modifiersTo,
 	namesBehind,
 	pathTo,
 } from "./macro-statements.js";
-import { LITERAL, Tokens } from "./macro-tokens.js";
+import { Tokens } from "./macro-tokens.js";
 import {
 	choicesOf,
 	type Home,
@@ -34,23 +34,24 @@ import { nameIn, nodesOf, unparsedIn } from "./nodes.js";
 /** A file that is read, and where its modules are looked up. */
 type Read = { file: string; home: Home };
 
-/** What a macro is given or writes, or a part of a file that did not parse. */
-type Text = { tokens: Tokens; homes: readonly Home[] };
+/**
+ * What a macro is given or writes, an attribute, or a part of a file that did not parse. `isForeign`: it is given to a
+ * macro of another crate.
+ */
+type Text = { tokens: Tokens; homes: readonly Home[]; isForeign?: boolean };
 
 /** The `path`s that the attributes in front of the `mod` at `i` give it; null where they cannot be read. */
 function pathsBefore(tokens: Tokens, i: number): ModulePath[] | null {
-	const written: string[] = [];
+	const written: Attribute[] = [];
 	for (let at = modifiersTo(tokens, i); at < i; at++) {
 		const close = tokens.closers.get(at + 1);
 		if (tokens.text(at) !== "#" || close === undefined) continue;
-		const parts = tokens.list
-			.slice(at + 2, close)
-			.map(({ text }) => (text.startsWith(LITERAL) ? text.slice(1) : text));
-		if (parts.includes("$")) return null;
-		written.push(parts.join(" "));
+		if (tokens.list.slice(at, close).some(({ text }) => text === "$"))
+			return null;
+		written.push(...attributesAt(tokens, at + 1));
 		at = close;
 	}
-	return pathsFrom(written.flatMap(attributesIn));
+	return pathsFrom(written);
 }
 
 /** Reads which files the `mod` lines and the `include!`s of a file name. */
@@ -97,7 +98,12 @@ class Reader {
 		}
 		if (!this.words.test(source)) return this.found;
 		const nodes = [
-			...nodesOf(tree, "macro_invocation"),
+			...nodesOf(
+				tree,
+				"macro_invocation",
+				"attribute_item",
+				"inner_attribute_item",
+			),
 			...unparsedIn(tree.rootNode),
 		];
 		const parts = nodes.map((n) => ({ from: n.startIndex, to: n.endIndex }));
@@ -136,9 +142,10 @@ class Reader {
 		const budget = budgetFor(first.tokens.list.length);
 		const texts = [first];
 		// The list grows while it is read.
-		for (const { tokens, homes: outer } of texts) {
+		for (const { tokens, homes: outer, isForeign } of texts) {
 			const around: { end: number; homes: readonly Home[] }[] = [];
-			let foreignUntil = 0; // the end of what a macro is given whose rules are not read
+			// The end of what a macro is given whose rules are not read.
+			let foreignUntil = isForeign ? tokens.list.length : 0;
 			for (let i = 0; i < tokens.list.length; i++) {
 				while (around.length > 0 && around.at(-1)!.end <= i) around.pop();
 				const homes = around.at(-1)?.homes ?? outer;
@@ -155,12 +162,18 @@ class Reader {
 					if (end !== undefined)
 						around.push({ end, homes: homesInside(homes, name, paths) });
 				}
+				if (tokens.opensAttribute(i))
+					for (const attribute of attributesAt(tokens, i))
+						if (runsMacro(attribute)) {
+							const given = Tokens.of(attribute.list);
+							texts.push({ tokens: given, homes, isForeign: true });
+						}
 				const name = tokens.name(i);
 				if (name === undefined) continue;
 				const given = tokens.givenBehind(i + 1);
 				if (!given) {
 					// A macro whose rules are not read may run one that it is given.
-					if (i < foreignUntil && mayBeRun(tokens, i) && this.brings(name))
+					if (i < foreignUntil && mayBeHanded(tokens, i) && this.brings(name))
 						return false;
 					continue;
 				}

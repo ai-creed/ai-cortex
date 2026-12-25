@@ -14,6 +14,7 @@ const plain = (name: string, more: Partial<Attribute> = {}): Attribute => ({
 	name,
 	when: [],
 	given: [],
+	list: "",
 	value: null,
 	text: name,
 	...more,
@@ -31,7 +32,7 @@ describe("an attribute", () => {
 		[
 			"a raw name",
 			"r#cfg(x)",
-			[plain("cfg", { given: ["x"], text: "cfg(x)" })],
+			[plain("cfg", { given: ["x"], list: "x", text: "cfg(x)" })],
 		],
 		[
 			"a list",
@@ -39,6 +40,7 @@ describe("an attribute", () => {
 			[
 				plain("derive", {
 					given: ["Clone", "dep::Ser", "Fine<(u8,u8)>"],
+					list: "Clone, /* a ) , */ dep::Ser, Fine<(u8, u8)>,",
 					text: "derive(Clone,dep::Ser,Fine<(u8,u8)>,)",
 				}),
 			],
@@ -64,6 +66,7 @@ describe("an attribute", () => {
 				}),
 				plain("cfg", {
 					given: ["d"],
+					list: "d",
 					text: "cfg(d)",
 					when: ["cfg(all(a,b))", "cfg(c)"],
 				}),

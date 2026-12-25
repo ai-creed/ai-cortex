@@ -137,10 +137,6 @@ function mayLead(tokens: Tokens, i: number): boolean {
 export const mayBeHanded = (tokens: Tokens, i: number): boolean =>
 	tokens.text(i - 1) !== "." && ![".", "::"].includes(tokens.text(i + 1));
 
-/** The same without the word in front of a `:`, `(`, `<` or `=`, which is a field, a function or a variable. */
-export const mayBeRun = (tokens: Tokens, i: number): boolean =>
-	mayBeHanded(tokens, i) && !/^[:(<=]$/u.test(tokens.text(i + 1));
-
 /** `read`: where the arguments of the calls start that are read as calls, so that their names are not handed over. */
 export function wordsAt(
 	tokens: Tokens,
