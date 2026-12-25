@@ -292,7 +292,12 @@ that an unproved call through an alias can have several, as described below:
   field of `struct D<#[cfg(x)] T = K> { v: T }` is a `K` or that `T`, and a call on it
   is linked only if both lead to one definition. Where the module has nothing of the
   name, that build does not compile, and the use is the parameter. The header of an
-  `impl` counts once for each meaning.
+  `impl` counts once for each meaning. The same holds for a const parameter and for
+  a name that is passed as a value, in code and in the arguments of a macro: beside
+  `fn N` and `<#[cfg(x)] const N: usize>`, `let f = N` is a `value` row without a
+  target, and under `#[cfg(not(x))]` it leads to `fn N`. A type parameter is no
+  value, so it does not hide a function. In the arguments of a macro `T::go` of a type
+  parameter `T` has no target.
 - An `impl` counts for each trait that its path may name, under the `cfg` of that
   meaning. So the methods of `impl Default for X` are known also where a feature
   picks between `std::default::Default` and `core::default::Default`. The paths of

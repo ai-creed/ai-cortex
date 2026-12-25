@@ -242,6 +242,29 @@ it.each<[string, string, string[], [string | undefined, string, string][]]>([
 	},
 );
 
+it.each([
+	["not there", "not(x)", 2, "partial"],
+	["there", "x", 0, "full"],
+])(
+	"lists what is passed by name where a const parameter of the name is %s",
+	async (_n, cfg, total, confidence) => {
+		const source = `pub fn N() {} macro_rules! keep { ($e:expr) => { $e }; } pub fn f<#[cfg(x)] const N: usize>() { #[cfg(${cfg})] let a: fn() = N; #[cfg(${cfg})] let b: fn() = keep!(N); }`;
+		const { blast, inMemory } = await indexed({ [LIB]: source });
+		for (const answer of [blast("N"), inMemory("N")]) {
+			const { entries } = answer.unprovedCallers!;
+			expect([answer.confidence, answer.unprovedCallers!.total]).toEqual([
+				confidence,
+				total,
+			]);
+			for (const entry of entries)
+				expect([entry.qualifiedName, entry.reason]).toEqual([
+					"f",
+					"passed by name",
+				]);
+		}
+	},
+);
+
 it("does not list a value under the function that has the name of the rename", async () => {
 	const source = `${TWO}pub mod c {\n\tpub fn p() {}\n}\n${UNIX}use crate::a::two as p;\npub fn f() {\n\tlet _ = p;\n}\n`;
 	const { blast, inMemory } = await indexed({ [LIB]: source });

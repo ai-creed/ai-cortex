@@ -227,7 +227,7 @@ function fn(
 		const type = written(walk, annotation, frame, inner);
 		const bind = (into: Frame) =>
 			bindPattern(walk, pattern, type, true, into, inner);
-		if (gated) bindGated(walk, frame, inner, bind);
+		if (gated) bindGated(walk, pattern, frame, inner, bind);
 		else bind(frame);
 	}
 	block(walk, body, frame, inner);
@@ -294,7 +294,7 @@ function members(
 		const path = node.childForFieldName("trait");
 		const segments = path && segmentsOf(walk, path);
 		const found =
-			segments && !lookupName(walk, around, segments[0], "type", context)
+			segments && !lookupName(walk, around, segments[0], "type", context, path)
 				? resolve(walk, segments, "type", around, context, path)
 				: null;
 		if (found?.kind === "decls") traits = [{ decl: found.decls[0] }];

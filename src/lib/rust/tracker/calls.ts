@@ -727,13 +727,12 @@ export function passedByName(
 	walk.visited.add(nameNode.startIndex);
 	if (isNoValue(node)) return;
 	// A const parameter is a variable, also where a function has its name.
+	const name = nameOf(walk, nameNode);
 	const isConst =
 		path.type === "identifier" &&
-		lookupName(walk, frame, nameOf(walk, nameNode), "value", context)?.k ===
-			"generic";
+		lookupName(walk, frame, name, "value", context, path)?.k === "generic";
 	if (isConst) return;
 	const { outcome } = pathCall(walk, path, [], frame, context);
-	const name = nameOf(walk, nameNode);
 	const from = context.from?.key;
 	const row: RefEdge = {
 		file: walk.file.file,

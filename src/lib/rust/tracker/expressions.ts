@@ -328,7 +328,7 @@ function leaf(walk: Walk, node: Node, frame: Frame, context: Context): Ty {
 			passedByName(walk, node, frame, context);
 			return pathValue(walk, node, frame, context);
 		case "self": {
-			const named = lookupName(walk, frame, "self", "value", context);
+			const named = lookupName(walk, frame, "self", "value", context, node);
 			return named?.k === "variable" ? named.type : UNKNOWN;
 		}
 		case "string_literal":
@@ -636,7 +636,7 @@ export function block(
 				continue;
 			case "let_declaration":
 				if (gated)
-					bindGated(walk, frame, context, (into) =>
+					bindGated(walk, statement, frame, context, (into) =>
 						letStatement(walk, statement, into, context),
 					);
 				else type = letStatement(walk, statement, frame, context);

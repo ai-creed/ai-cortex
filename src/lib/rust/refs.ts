@@ -82,6 +82,8 @@ function typeKey(
 					.split("::")
 					.map((part) => plain(part.trim()))
 			: [textOf(file, node)];
+	if (isGenericAt(graph, file, node.startIndex, path[0], "type") !== "no")
+		return undefined;
 	const found = resolveAt(graph, file, node.startIndex, path, "type");
 	if (found.kind !== "decls") return undefined;
 	const [first] = found.decls;
@@ -94,18 +96,20 @@ function typeRows(file: FileDecls, graph: ModuleGraph): Row[] {
 		const name = textOf(file, node);
 		const { parent } = node;
 		const isScoped = parent?.type === "scoped_type_identifier";
+		const isGeneric = (ns: "type" | "value"): boolean =>
+			!isScoped &&
+			isGenericAt(graph, file, node.startIndex, name, ns) === "yes";
 		if (
 			!name ||
 			name === "Self" ||
 			(parent && DECLARING.has(parent.type) && isField(parent, node, "name")) ||
-			(!isScoped && isGenericAt(file, node.startIndex, name))
+			isGeneric("type")
 		)
 			continue;
-		rows.push({
-			node,
-			kind: kindOf(file, node, parent),
-			to: typeKey(file, graph, node, parent),
-		});
+		const to = typeKey(file, graph, node, parent);
+		// An argument of the name is a const parameter only where no type has it.
+		if (to === undefined && isGeneric("value")) continue;
+		rows.push({ node, kind: kindOf(file, node, parent), to });
 	}
 	return rows;
 }

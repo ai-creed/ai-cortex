@@ -292,11 +292,21 @@ export function sweepValues(
 		used?: Brought,
 	): void => {
 		const name = segments[segments.length - 1];
-		if (segments.length === 1 && isGenericAt(file, start, name)) return;
+		const isAlone = segments.length === 1;
 		const brought = used?.paths;
 		const paths = brought ?? [segments];
+		const parameter = brought
+			? "no"
+			: isGenericAt(
+					graph,
+					file,
+					start,
+					segments[0],
+					isAlone ? "value" : "type",
+				);
+		if (isAlone && parameter === "yes" && !used?.globs) return;
 		// A `use` line cannot name a method.
-		const reachable = brought && segments.length === 1 ? free : any;
+		const reachable = brought && isAlone ? free : any;
 		const resolved = paths.map((p) =>
 			resolveAt(graph, file, start, p, "value"),
 		);
@@ -304,8 +314,9 @@ export function sweepValues(
 		const isGlobbed = used?.globs?.some((glob) =>
 			mayBeFunction(start, [...glob, ...segments]),
 		);
-		const isMeant = paths.some((path, i) => {
-			const found = resolved[i];
+		// What a type parameter has shows in its bounds alone.
+		const isOfParameter = !isAlone && parameter !== "no" && reachable.has(name);
+		const mayMean = (path: readonly string[], found: Resolution): boolean => {
 			if (found.kind === "decls") return found.decls.some(isFunction);
 			if (found.kind !== "unknown") return false;
 			if (path.length === 1) return mayBeFunction(start, path);
@@ -315,15 +326,19 @@ export function sweepValues(
 				resolveAt(graph, file, start, path, "type").kind !== "module" ||
 				mayBeFunction(start, path)
 			);
-		});
+		};
+		const isMeant =
+			parameter !== "yes" &&
+			paths.some((path, i) => mayMean(path, resolved[i]));
 		// The written name alone may as well be that of a variable.
 		const isRenamed =
 			!brought &&
 			behindMacros(graph, segments, "value").some(
 				(own) => own !== name && reachable.has(own),
 			);
-		if (!isMeant && !isGlobbed && !isRenamed) return;
-		const to = used?.isDoubtful ? undefined : keyOf(resolved);
+		if (!isMeant && !isOfParameter && !isGlobbed && !isRenamed) return;
+		const isDoubtful = used?.isDoubtful || parameter !== "no";
+		const to = isDoubtful ? undefined : keyOf(resolved);
 		const names =
 			to === undefined
 				? originals(start, segments, used).filter((own) => reachable.has(own))

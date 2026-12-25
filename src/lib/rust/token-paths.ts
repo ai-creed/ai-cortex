@@ -1,6 +1,7 @@
 // Paths in code that is read token by token, and what they name in the module around them.
 import type { Node } from "web-tree-sitter";
 import { blockAt } from "./blocks.js";
+import type { Verdict } from "./conditions.js";
 import type { Decl, FileDecls } from "./declarations.js";
 import { genericsIn } from "./lists.js";
 import { isIdentifier, matchingBrackets, plain, type Token } from "./lexer.js";
@@ -14,9 +15,13 @@ import {
 	resolvePath,
 	type Scope,
 } from "./modules.js";
+import { lookupName, newFrame, parameterOf } from "./names-around.js";
 import { around, nest, type Nested } from "./nested.js";
-import { nodesOf, type NodeType } from "./nodes.js";
+import { nameIn, nodesOf, type NodeType } from "./nodes.js";
 import { MAX_NESTING } from "./source.js";
+import type { Frame, Generics } from "./tracker/state.js";
+import { UNKNOWN } from "./tracker/types.js";
+import type { Ty } from "./types.js";
 import { isPathName, linePaths, NO_NAME } from "./use-lines.js";
 
 /** The `<` of the generic arguments or qualified type that the `>` at `close` ends, if they are not too deep. */
@@ -473,10 +478,8 @@ type Region = {
 	scope: Scope;
 	// The names of what `Self` stands for, and the blocks around the place that names it.
 	self: { path: string[]; locals: Scope["locals"] } | null;
-	generics: ReadonlySet<string>; // the generic parameters of the item that starts here
+	frame: Frame; // without variables, which are not known here
 };
-
-const NO_GENERICS: ReadonlySet<string> = new Set();
 
 // The items that can have generic parameters.
 const GENERIC_ITEMS: readonly NodeType[] = [
@@ -490,18 +493,21 @@ const GENERIC_ITEMS: readonly NodeType[] = [
 	"type_item",
 	"associated_type",
 ];
-const HAVE_GENERICS: ReadonlySet<string> = new Set(GENERIC_ITEMS);
 
-/** The names of the type and const parameters of an item. */
-function parametersOf(source: string, node: Node): ReadonlySet<string> {
+/** The type and const parameters of an item. */
+function parametersOf(source: string, node: Node): Generics {
+	const types = new Map<string, Ty>();
+	const consts = new Set<string>();
 	const list = node.childForFieldName("type_parameters");
-	if (!list) return NO_GENERICS;
-	return new Set(
-		genericsIn(list, source).map(({ node: parameter }) => {
-			const name = parameter.childForFieldName("name") ?? parameter;
-			return plain(source.slice(name.startIndex, name.endIndex));
-		}),
-	);
+	for (const { node: parameter } of genericsIn(list, source)) {
+		const name = nameIn(
+			source,
+			parameter.childForFieldName("name") ?? parameter,
+		);
+		if (parameter.type === "const_parameter") consts.add(name);
+		else types.set(name, UNKNOWN);
+	}
+	return { types, consts };
 }
 
 const regions = new WeakMap<FileDecls, Region[]>();
@@ -526,7 +532,7 @@ function regionsOf(file: FileDecls): Region[] {
 		parent: null,
 		scope: { file: file.file, modPath: [], locals: [] },
 		self: null,
-		generics: NO_GENERICS,
+		frame: newFrame(null),
 	};
 	found = [root];
 	let around = root;
@@ -538,32 +544,33 @@ function regionsOf(file: FileDecls): Region[] {
 	)) {
 		while (node.startIndex >= around.end) around = around.parent!;
 		let { modPath, locals } = around.scope;
-		let { self } = around;
+		let { self, frame } = around;
 		if (node.type === "mod_item") {
 			const name = node.childForFieldName("name");
 			if (!name) continue;
-			const text = file.source.slice(name.startIndex, name.endIndex);
-			modPath = [...modPath, plain(text)];
+			modPath = [...modPath, nameIn(file.source, name)];
 			locals = [];
 			self = null;
+			frame = newFrame(null);
 		} else if (node.type === "block") {
 			const block = blockAt(file, node);
 			if (!block) continue;
 			locals = [block, ...locals];
-		} else if (node.type === "impl_item" || node.type === "trait_item") {
-			const path = selfPath(file.source, node);
-			self = path && { path, locals };
+			frame = { ...newFrame(frame), block, locals };
+		} else {
+			if (node.type === "impl_item" || node.type === "trait_item") {
+				const path = selfPath(file.source, node);
+				self = path && { path, locals };
+			}
+			frame = newFrame(frame, parametersOf(file.source, node));
 		}
-		const generics = HAVE_GENERICS.has(node.type)
-			? parametersOf(file.source, node)
-			: NO_GENERICS;
 		around = {
 			start: node.startIndex,
 			end: node.endIndex,
 			parent: around,
 			scope: { file: file.file, modPath, locals },
 			self,
-			generics,
+			frame,
 		};
 		found.push(around);
 	}
@@ -597,15 +604,25 @@ function isInBlock(file: FileDecls, offset: number): boolean {
 	return node?.type === "block";
 }
 
-/** Whether `name` is a generic parameter of an item around an offset. */
+/**
+ * Whether `name` at an offset is a generic parameter of an item around it: "maybe" where a `cfg` may leave the parameter
+ * out, or where a block may have something else of the name.
+ */
 export function isGenericAt(
+	graph: ModuleGraph,
 	file: FileDecls,
 	offset: number,
 	name: string,
-): boolean {
-	for (let at: Region | null = regionAt(file, offset); at; at = at.parent)
-		if (at.generics.has(name)) return true;
-	return false;
+	ns: "type" | "value",
+): Verdict {
+	const { frame, scope } = regionAt(file, offset);
+	let around: Frame | null = frame;
+	while (around && !parameterOf(around, name, ns)) around = around.parent;
+	if (!around) return "no";
+	const node = file.tree.rootNode.descendantForIndex(offset);
+	const named = lookupName({ file, graph }, frame, name, ns, scope, node);
+	if (named?.k === "generic") return "yes";
+	return named?.k === "doubt" ? "maybe" : "no";
 }
 
 /** The repo declarations that a path at `offset` may mean, whatever doubt there is about which. */

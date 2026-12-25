@@ -3,34 +3,33 @@ import { rangeFromNode } from "../../adapters/_range.js";
 import type { CallEdge } from "../../models.js";
 import { blockAt } from "../blocks.js";
 import { type Decl, isFunction, type UseDecl } from "../declarations.js";
-import { parameterAt } from "../gated-parameters.js";
 import { genericsIn } from "../lists.js";
 import { boundIn, namesIn } from "../macro-bindings.js";
 import { macroEffect } from "../macro-calls.js";
 import type { Outcome } from "../methods.js";
-import {
-	KEYWORD_SEGMENTS,
-	mayGenerate,
-	namesNothing,
-	segmentsIn,
-} from "../module-graph.js";
+import { namesNothing, segmentsIn } from "../module-graph.js";
 import { typesBehind } from "../module-lookup.js";
 import {
-	type Brings,
-	innermostBrings,
-	innermostMakes,
 	mayCall,
 	mayStartInRepo,
 	type Resolution,
 	resolvePath,
-	type Scope,
 } from "../modules.js";
+import {
+	lookupName,
+	MAYBE_VARIABLE,
+	type Named,
+	newFrame,
+	scopeOf,
+} from "../names-around.js";
 import { nameIn, nodesOf } from "../nodes.js";
 import { behindMacros } from "../renames.js";
 import { type Names, type Ty, typeOf, unknownOf } from "../types.js";
 import { repoNamesOf } from "../values.js";
 import type { Context, Frame, Generics, Walk } from "./state.js";
 import { join, thaw, UNKNOWN } from "./types.js";
+
+export { lookupName, type Named, newFrame, scopeOf };
 
 export const childrenOf = (node: Node | null | undefined): Node[] =>
 	(node?.namedChildren ?? []).filter(
@@ -63,19 +62,6 @@ export const macroAt = (
 export const segmentsOf = (walk: Walk, node: Node): string[] | null =>
 	segmentsIn(node, walk.file.source);
 
-/** `at`: the code that is read, for the `cfg` attributes around it. Without it those of the innermost block count. */
-export const scopeOf = (
-	walk: Walk,
-	frame: Frame,
-	context: Context,
-	at?: Node,
-): Scope => ({
-	file: walk.file.file,
-	modPath: context.modPath,
-	locals: frame.locals,
-	at: at?.startIndex ?? frame.locals[0]?.start,
-});
-
 /**
  * The generic parameters and the types of the bodies around, which module paths do not see: an alias stands for its
  * target, any other type of a body is not known.
@@ -86,7 +72,7 @@ export const typeNames = (
 	context: Context,
 ): Names => ({
 	get(name) {
-		const named = lookupName(walk, frame, name, "type", context);
+		const named = lookupName(walk, frame, name, "type", context, null);
 		switch (named?.k) {
 			case "generic":
 				return named.type;
@@ -134,19 +120,6 @@ export const written = (
 		walk.graph,
 	);
 
-/** `generics`: the frame is that of an item with these parameters. */
-export const newFrame = (
-	parent: Frame | null,
-	generics: Generics | null = null,
-): Frame => ({
-	parent,
-	boundary: generics !== null,
-	vars: new Map(),
-	generics,
-	block: null,
-	locals: parent?.locals ?? [],
-});
-
 /** The frame of a block, or of the body of a module inside a function. */
 export function blockFrame(walk: Walk, node: Node, parent: Frame): Frame {
 	const frame = newFrame(parent);
@@ -178,26 +151,25 @@ export function writtenBy(
 	return written(walk, type, newFrame(frame, generics), inside);
 }
 
-// Stands for a variable that may or may not take the place of what is no variable.
-const MAYBE_VARIABLE: Ty = { k: "unknown" };
-
-/** What a value is called so before something may bind the name. */
+/** What a value is called so before something at `node` may bind the name. */
 function meaning(
 	walk: Walk,
 	name: string,
+	node: Node,
 	frame: Frame,
 	context: Context,
 ): { before: Named; isKnown: boolean } {
-	const before = lookupName(walk, frame, name, "value", context);
+	const before = lookupName(walk, frame, name, "value", context, node);
 	const isKnown =
 		before !== null ||
 		!namesNothing(resolve(walk, [name], "value", frame, context));
 	return { before, isKnown };
 }
 
-/** Binds through `bind` something that may or may not take the place of what the names were before. */
+/** Binds through `bind` something at `node` that may or may not take the place of what the names were before. */
 export function bindGated(
 	walk: Walk,
+	node: Node,
 	frame: Frame,
 	context: Context,
 	bind: (into: Frame) => void,
@@ -205,85 +177,11 @@ export function bindGated(
 	const into = newFrame(frame);
 	bind(into);
 	for (const [name, type] of into.vars) {
-		const { before, isKnown } = meaning(walk, name, frame, context);
+		const { before, isKnown } = meaning(walk, name, node, frame, context);
 		if (before?.k === "variable")
 			frame.vars.set(name, thaw(join([before.type, type])));
 		else frame.vars.set(name, isKnown ? MAYBE_VARIABLE : type);
 	}
-}
-
-export type Named =
-	| { k: "variable"; type: Ty }
-	| { k: "generic"; type: Ty }
-	| { k: "item"; nodes: Node[]; frame: Frame } // of the block that declares it
-	| { k: "doubt" }
-	| null; // module paths decide, which see the `use` lines of the blocks
-
-const DOUBT: Named = { k: "doubt" };
-
-/**
- * What a name means inside a function, as a value or as a type and the head of a path. This is the one walk over the
- * blocks for all that module paths do not see. As in rustc the innermost block wins, and in a block its variables come
- * first, then its items and named imports, then its globs, before anything of the block around it. `node`: where the name
- * stands, to tell whether a parameter under a `cfg` is there. Without a `node` it is.
- */
-export function lookupName(
-	walk: Walk,
-	frame: Frame,
-	name: string,
-	ns: "value" | "type",
-	context: Context,
-	node?: Node,
-): Named {
-	let outside = false;
-	// What the inner blocks have under `cfg`, and whether their `use` lines may bring the name. After either, what a
-	// block further out has is not certain.
-	let gated: Named = null;
-	let brings: Brings = "no";
-	for (let at: Frame | null = frame; at; at = at.parent) {
-		const unsure = gated !== null || brings === "maybe";
-		const type = ns === "value" && !outside && at.vars.get(name);
-		if (type)
-			return unsure || type === MAYBE_VARIABLE
-				? DOUBT
-				: { k: "variable", type };
-		const generic =
-			ns === "type"
-				? at.generics?.types.get(name)
-				: at.generics?.consts.has(name) && UNKNOWN;
-		if (generic) {
-			const scope = scopeOf(walk, at, context);
-			const builds = node && parameterAt(walk.graph, scope, node, name);
-			if (unsure || (builds?.present && builds.absent)) return DOUBT;
-			if (!builds || builds.present) return { k: "generic", type: generic };
-		}
-		outside ||= at.boundary;
-		if (!at.block || KEYWORD_SEGMENTS.has(name)) continue;
-		const entries = at.block.items.get(name)?.[ns] ?? [];
-		if (entries.length > 0) {
-			if (unsure || brings === "hardly") return DOUBT;
-			const nodes = entries.map((entry) => entry.node);
-			const item: Named = { k: "item", nodes, frame: at };
-			if (entries.some((entry) => !entry.gated)) return item;
-			gated = item;
-		}
-		const isMade = mayGenerate(at.block, name, ns);
-		if (at.block.uses.length === 0) {
-			if (isMade) return DOUBT;
-			continue;
-		}
-		const scope = scopeOf(walk, at, context);
-		if (isMade && innermostMakes(walk.graph, scope, name, ns)) return DOUBT;
-		const here = innermostBrings(walk.graph, scope, name, ns);
-		if (here === "yes") return gated && DOUBT;
-		if (here === "maybe" || brings === "no") brings = here;
-	}
-	if (!gated) return null;
-	const module = { ...scopeOf(walk, frame, context), locals: [] };
-	const isAlone =
-		brings !== "maybe" &&
-		namesNothing(resolvePath(walk.graph, module, [name], ns));
-	return isAlone ? gated : DOUBT;
 }
 
 /** `at`: the code that has the path. */
@@ -306,13 +204,14 @@ export function resolve(
 export function isConstant(
 	walk: Walk,
 	name: string,
+	node: Node,
 	frame: Frame,
 	context: Context,
 ): boolean {
 	if (!/^[A-Z]/u.test(name)) return false;
 	const isNoFunction = (item: Node): boolean =>
 		!["function_item", "function_signature_item"].includes(item.type);
-	const named = lookupName(walk, frame, name, "value", context);
+	const named = lookupName(walk, frame, name, "value", context, node);
 	if (named?.k === "variable") return false;
 	if (named?.k === "item") return named.nodes.every(isNoFunction);
 	const found = resolve(walk, [name], "value", frame, context);
@@ -495,16 +394,17 @@ export function namesOf(outcome: Outcome): readonly string[] | undefined {
 		: undefined;
 }
 
-/** What `names` were before may no longer hold from here on, since something that is not read may bind them. */
+/** What `names` were before may no longer hold from here on, since what is at `node` is not read and may bind them. */
 function hideNames(
 	walk: Walk,
+	node: Node,
 	names: Iterable<string>,
 	frame: Frame,
 	context: Context,
 ): void {
 	for (const name of names) {
-		if (isConstant(walk, name, frame, context)) continue;
-		const { before, isKnown } = meaning(walk, name, frame, context);
+		if (isConstant(walk, name, node, frame, context)) continue;
+		const { before, isKnown } = meaning(walk, name, node, frame, context);
 		if (before?.k === "variable") frame.vars.set(name, UNKNOWN);
 		else if (isKnown) frame.vars.set(name, MAYBE_VARIABLE);
 	}
@@ -516,7 +416,7 @@ export const hideByPattern = (
 	node: Node,
 	frame: Frame,
 	context: Context,
-): void => hideNames(walk, namesIn(textOf(walk, node)), frame, context);
+): void => hideNames(walk, node, namesIn(textOf(walk, node)), frame, context);
 
 /**
  * The type of a variable, given what each part of an `|` pattern binds under its name; undefined when it is none. rustc
@@ -554,5 +454,5 @@ export function hideByMacro(
 		return;
 	}
 	const names = effect === "any" ? namesIn(text) : boundIn(text);
-	hideNames(walk, names, frame, context);
+	hideNames(walk, node, names, frame, context);
 }

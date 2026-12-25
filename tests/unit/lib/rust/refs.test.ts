@@ -971,6 +971,155 @@ it.each<[string, string, Original[]]>([
 	);
 });
 
+describe("the name of a generic parameter", () => {
+	const KEEP = "macro_rules! keep { ($e:expr) => { $e }; }";
+	const FN = `${KEEP} pub fn N() {}`;
+	const INNER = `${KEEP} mod m { pub fn N() {} }`;
+	const BOTH = "let a: fn() = N; let b: fn() = keep!(N);";
+	const ASSOCIATED = `${KEEP} struct T; impl T { fn go() {} } trait Tr { fn go(); }`;
+	const PATHS = "let a: fn() = T::go; let b: fn() = keep!(T::go);";
+	const under = (cfg: string, lines: string): string =>
+		lines.replaceAll("let ", `#[cfg(${cfg})] let `);
+
+	it.each<[string, string, [string, string | undefined][]]>([
+		[
+			"a const that is not there",
+			`${FN} fn f<#[cfg(x)] const N: usize>() { ${under("not(x)", BOTH)} }`,
+			[
+				["N", "N"],
+				["N", "N"],
+			],
+		],
+		[
+			"a const that is there",
+			`${FN} fn f<#[cfg(x)] const N: usize>() { ${under("x", BOTH)} }`,
+			[],
+		],
+		[
+			"a const that may be there",
+			`${FN} fn f<#[cfg(x)] const N: usize>() { ${BOTH} }`,
+			[
+				["N", undefined],
+				["N", undefined],
+			],
+		],
+		[
+			"a const that may be there, beside an import for the other build",
+			`${INNER} #[cfg(not(x))] use m::N; fn f<#[cfg(x)] const N: usize>() { ${BOTH} }`,
+			[
+				["N", undefined],
+				["N", undefined],
+			],
+		],
+		[
+			"a const in each build",
+			`${FN} fn f<#[cfg(x)] const N: usize, #[cfg(not(x))] const N: u8>() { ${BOTH} }`,
+			[],
+		],
+		[
+			"a const that may be there, in the lines of a macro",
+			`${FN} fn f<#[cfg(x)] const N: usize>() { dep::code! { ${under("not(x)", "let a: fn() = N;")} } }`,
+			[["N", undefined]],
+		],
+		[
+			"a type, which is no value",
+			`${FN} fn f<N>() { ${BOTH} }`,
+			[
+				["N", "N"],
+				["N", "N"],
+			],
+		],
+		[
+			"a const behind an import of the body",
+			`${INNER} fn f<const N: usize>() { use m::N; ${BOTH} }`,
+			[
+				["N", "m.N"],
+				["N", "m.N"],
+			],
+		],
+		[
+			"a const behind an import in the macro",
+			`${INNER} fn f<const N: usize>() { let b: fn() = keep!({ use m::N; N }); }`,
+			[["N", "m.N"]],
+		],
+		[
+			"a const behind a glob in the macro",
+			`${INNER} fn f<const N: usize>() { let b: fn() = keep!({ use m::*; N }); }`,
+			[["N", undefined]],
+		],
+		[
+			"a const behind a glob in the macro that does not bring it",
+			`${FN} mod m {} fn f<const N: usize>() { let b = keep!({ use m::*; N }); }`,
+			[],
+		],
+		[
+			"a const beside a module",
+			`${KEEP} mod T { pub fn go() {} } fn f<const T: usize>() { ${PATHS} }`,
+			[
+				["go", "T.go"],
+				["go", "T.go"],
+			],
+		],
+		[
+			"a type at the head of a path",
+			`${ASSOCIATED} fn f<T: Tr>() { ${PATHS} }`,
+			[
+				["go", "Tr.go"],
+				["go", undefined],
+			],
+		],
+		[
+			"a type at the head of a path, beside one from outside",
+			`${KEEP} use std::vec::Vec as T; trait Tr { fn go(); } fn f<T: Tr>() { ${PATHS} }`,
+			[
+				["go", "Tr.go"],
+				["go", undefined],
+			],
+		],
+		[
+			"a type at the head of a path that is not there",
+			`${ASSOCIATED} fn f<#[cfg(x)] T: Tr>() { ${under("not(x)", PATHS)} }`,
+			[
+				["go", "T.go"],
+				["go", "T.go"],
+			],
+		],
+		[
+			"a type at the head of a path that may be there",
+			`${ASSOCIATED} fn f<#[cfg(x)] T: Tr>() { ${PATHS} }`,
+			[
+				["go", undefined],
+				["go", undefined],
+			],
+		],
+	])("as a value: %s", async (_n, source, want) => {
+		const found = await rows(source, "value");
+		expect(found.map(([name, to]) => [name, to])).toEqual(want);
+	});
+
+	it.each<[string, string, [string, string | undefined][]]>([
+		["that is there", "T", []],
+		["that may be there", "#[cfg(x)] T", [["T", undefined]]],
+		["that is a const", "const T: usize", [["T", "T"]]],
+	])("as a type: %s", async (_n, parameter, want) => {
+		const source = `struct T; fn f<${parameter}>() { let a: T; }`;
+		const found = await rows(source, "type");
+		expect(found.map(([name, to]) => [name, to])).toEqual(want);
+	});
+
+	it("as a type that is not there", async () => {
+		const source =
+			"struct T; fn f<#[cfg(x)] T>() { #[cfg(not(x))] let a: T; #[cfg(x)] let a: T; }";
+		expect(await rows(source, "type")).toEqual([["T", "T", "f"]]);
+	});
+
+	it("as an argument that may be a const or a type", async () => {
+		const source = (type: string): string =>
+			`struct S<const M: usize>; ${type} fn f<const N: usize>(s: S<N>) {}`;
+		expect(await rows(source(""), "type")).toEqual([["S", "S", "f"]]);
+	});
+});
+
 it("links a path from Self beside a glob in a macro", async () => {
 	const source = `
 mod m {}

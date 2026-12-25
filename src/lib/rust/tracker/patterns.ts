@@ -81,7 +81,7 @@ export function bindPattern(
 	switch (node.type) {
 		case "identifier":
 		case "shorthand_field_identifier":
-			if (!isConstant(walk, nameOf(walk, node), frame, context))
+			if (!isConstant(walk, nameOf(walk, node), node, frame, context))
 				bindName(node, whole ? value : behind(value));
 			return;
 		case "mut_pattern": {
