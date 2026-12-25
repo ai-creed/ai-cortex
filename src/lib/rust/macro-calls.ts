@@ -291,8 +291,8 @@ class HandedOn {
 }
 
 function withoutNames(from: Outcome): Outcome {
-	const { names, inPaths, mentioned, alone } = newOutcome();
-	return { ...from, names, inPaths, mentioned, alone };
+	const { names, inPaths, mentioned, alone, macros } = newOutcome();
+	return { ...from, names, inPaths, mentioned, alone, macros };
 }
 
 /** Adds to each macro what those do that it calls, until nothing changes. */
@@ -797,7 +797,7 @@ class CallReader {
 
 	/** Adds what the macro does with any of its rules. */
 	private addAny({ macro, tokens, from, to }: Arguments): void {
-		this.addRules(macro, wordsAt(tokens, from, to));
+		this.addRules(macro, wordsAt(tokens, from, to, this.known));
 		const part = { tokens, from, to, matched: NOT_MATCHED, isNested: false };
 		// It may write its arguments as they are.
 		const { calls, ...items } = readStatements(
@@ -821,6 +821,15 @@ class CallReader {
 		if (!add(macro).runsGiven) return;
 		for (const name of macrosIn(known, given)) add(name);
 		addGiven(into.outcome, known, given);
+	}
+
+	/** Adds what the macros do that one of another crate is given: it may run them with any of its other words. */
+	addHandedOver(): void {
+		const { all, outcome } = this.into;
+		const given = { ...NO_WORDS, names: outcome.mentioned };
+		// The set grows while it is read.
+		for (const macro of outcome.macros)
+			if (!all.has(macro)) this.addRules(macro, given);
 	}
 }
 
@@ -848,13 +857,15 @@ function addDefined(
 	const to = tokens.closers.get(0) ?? tokens.list.length;
 	const reader = new CallReader(all, known, into, handedOn, to);
 	for (const macro of own) reader.add({ macro, tokens, from: 1, to });
-	if (!isUnread && !isThreadLocal) return;
 	if (isUnread) {
-		addUnread(outcome, wordsAt(tokens, 1, to));
+		addUnread(outcome, wordsAt(tokens, 1, to, known));
 		outcome.unseen ||= !path || mayInclude(known, path);
 	}
-	const isOpen = isThreadLocal || tokens.text(0) === "{";
-	for (const call of reader.read(tokens, 1, to, isOpen)) reader.add(call);
+	if (isUnread || isThreadLocal) {
+		const isOpen = isThreadLocal || tokens.text(0) === "{";
+		for (const call of reader.read(tokens, 1, to, isOpen)) reader.add(call);
+	}
+	reader.addHandedOver();
 }
 
 /** The block, module or file in which a macro call is a statement or an item. */
@@ -958,7 +969,7 @@ export function macrosRun(
 	const { own, isUnread } = meaningsOf(known, path);
 	if (isUnread) return null;
 	const tokens = Tokens.of(textIn(file.source, tree));
-	const given = wordsAt(tokens, 1, tokens.list.length);
+	const given = wordsAt(tokens, 1, tokens.list.length, known);
 	const macros = [...own, ...macrosIn(known, given)];
 	if ([...given.names, ...given.inPaths].some(known.isMade)) return null;
 	if (macros.some((name) => all.opaque.has(name))) return null;
@@ -1034,7 +1045,7 @@ function mayRun(
 	const tokens = Tokens.of(textIn(file.source, tree));
 	return (
 		also(tokens) ||
-		macrosIn(known, wordsAt(tokens, 1, tokens.list.length)).some(isOne)
+		macrosIn(known, wordsAt(tokens, 1, tokens.list.length, known)).some(isOne)
 	);
 }
 

@@ -450,6 +450,8 @@ const STYLE2 = (items: string) => ({
 	[LIB]: `mod local { pub fn style2() {} }\nuse dep::style2;\n${items}\npub fn t() { style2(); }\n`,
 });
 
+const GLOB = "macro_rules! f { () => { use crate::local::*; } }";
+
 it.each<[string, Record<string, string>, string, (number | string)[], string?]>(
 	[
 		[
@@ -665,6 +667,62 @@ it.each<[string, Record<string, string>, string, (number | string)[], string?]>(
 		[
 			"a function beside an import from outside and a macro that is not given it",
 			STYLE2("dep::tts!(z);"),
+			"local.style2",
+			[0, 0, "full"],
+		],
+		[
+			"a function that a macro brings which another crate is given",
+			STYLE2(`${GLOB}\ndep::run!(f);`),
+			"local.style2",
+			UNPROVED,
+		],
+		[
+			"a function that a macro brings whose path another crate is given",
+			STYLE2(`mod g { ${GLOB} pub(crate) use f; }\ndep::run!(g::f);`),
+			"local.style2",
+			UNPROVED,
+		],
+		[
+			"a function that a macro brings which another crate is given by a macro",
+			STYLE2(`${GLOB}\nmacro_rules! two { () => { dep::run!(f); } }\ntwo!();`),
+			"local.style2",
+			UNPROVED,
+		],
+		[
+			"a function that a macro brings which goes through another one to a crate",
+			STYLE2(
+				`${GLOB}\nmacro_rules! two { ($m:ident) => { dep::run!($m); } }\ntwo!(f);`,
+			),
+			"local.style2",
+			UNPROVED,
+		],
+		[
+			"a function that a macro brings into a body where another crate is given it",
+			{
+				...STYLE2(GLOB),
+				[LIB]: `mod local { pub fn style2() {} }\nuse dep::style2;\n${GLOB}\npub fn t() { dep::run!(f); style2(); }\n`,
+			},
+			"local.style2",
+			UNPROVED,
+		],
+		[
+			"a function of a file that a macro includes which another crate is given",
+			STYLE2('macro_rules! f { () => { include!("gen.rs"); } }\ndep::run!(f);'),
+			"style2",
+			UNPROVED,
+			"src/gen.rs",
+		],
+		[
+			"a function beside a macro with a glob whose name is a field and a path",
+			STYLE2(`${GLOB}\nmod f {}\nfn u(w: W) { dep::run!(w.f, f::X); }`),
+			"local.style2",
+			[0, 0, "full"],
+		],
+		[
+			"a function beside a macro with a glob in a body which another crate is given",
+			STYLE2(
+				"macro_rules! f { () => { fn other() { use crate::local::*; } } }\ndep::run!(f);",
+			),
 			"local.style2",
 			[0, 0, "full"],
 		],

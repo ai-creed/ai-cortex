@@ -12,6 +12,7 @@ import {
 } from "./macro-expansion.js";
 import {
 	isReading,
+	mayBeHanded,
 	MOST_STEPS,
 	type Names,
 	namesBehind,
@@ -404,10 +405,6 @@ function makersIn(
 
 const isCalled = (tokens: Tokens, i: number): boolean =>
 	tokens.text(i + 1) === "!" && OPENERS.has(tokens.text(i + 2));
-
-/** Whether the word at `i` may be the name of a macro that is handed over, and is no field or start of a path. */
-const mayBeHanded = (tokens: Tokens, i: number): boolean =>
-	tokens.text(i - 1) !== "." && ![".", "::"].includes(tokens.text(i + 1));
 
 /** Where words stand that matter, in order. */
 type Places = {

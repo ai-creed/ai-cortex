@@ -30,6 +30,7 @@ export type Outcome = {
 	unread: boolean; // it may call a macro whose rules are not read
 	mentioned: Set<string>; // the names that such a macro is given
 	alone: Set<string>; // those of them that stand alone
+	macros: Set<string>; // the macros of the repo that it is given, and so may run
 	mentions: boolean; // and it may be given those of the arguments
 	unseen: boolean; // it may bring what no name shows that it is given: the items of a file, or those behind a glob
 };
@@ -46,18 +47,20 @@ export const newOutcome = (): Outcome => ({
 	unread: false,
 	mentioned: new Set(),
 	alone: new Set(),
+	macros: new Set(),
 	mentions: false,
 	unseen: false,
 });
 
 /**
  * The names in the arguments of a macro. `inPaths`: those that stand in a path, such as `a` and `b` in `a::b`. `alone`:
- * those of both that `isAlone` holds for. `leads`: see `mayLead`.
+ * those of both that `isAlone` holds for. `macros`: the macros of the repo that are handed over. `leads`: see `mayLead`.
  */
 export type Words = Readonly<{
 	names: ReadonlySet<string>;
 	inPaths: ReadonlySet<string>;
 	alone: ReadonlySet<string>;
+	macros: ReadonlySet<string>;
 	leads: boolean;
 }>;
 
@@ -65,6 +68,7 @@ export const NO_WORDS: Words = {
 	names: new Set(),
 	inPaths: new Set(),
 	alone: new Set(),
+	macros: new Set(),
 	leads: false,
 };
 
@@ -129,10 +133,20 @@ function mayLead(tokens: Tokens, i: number): boolean {
 	return TEXT.test(text);
 }
 
-export function wordsAt(tokens: Tokens, from: number, to: number): Words {
+/** Whether the word at `i` may be the name of a macro that is handed over, and is no field or start of a path. */
+export const mayBeHanded = (tokens: Tokens, i: number): boolean =>
+	tokens.text(i - 1) !== "." && ![".", "::"].includes(tokens.text(i + 1));
+
+export function wordsAt(
+	tokens: Tokens,
+	from: number,
+	to: number,
+	{ own, aliases, isMade }: Known,
+): Words {
 	const names = new Set<string>();
 	const inPaths = new Set<string>();
 	const alone = new Set<string>();
+	const macros = new Set<string>();
 	let leads = false;
 	for (let i = from; i < to; i++) {
 		leads ||= mayLead(tokens, i);
@@ -141,8 +155,13 @@ export function wordsAt(tokens: Tokens, from: number, to: number): Words {
 		const isInPath = tokens.text(i - 1) === "::" || tokens.text(i + 1) === "::";
 		(isInPath ? inPaths : names).add(name);
 		if (isAlone(tokens, i)) alone.add(name);
+		if (!mayBeHanded(tokens, i)) continue;
+		if (own.has(name) || aliases.has(name))
+			for (const behind of namesBehind(aliases, name))
+				if (own.has(behind)) macros.add(behind);
+		if (own.has(UNNAMED) && isMade(name)) macros.add(UNNAMED);
 	}
-	return { names, inPaths, alone, leads };
+	return { names, inPaths, alone, macros, leads };
 }
 
 const addAll = (to: Set<string>, from: Iterable<string>): void => {
@@ -161,13 +180,14 @@ function addNames(
 /** Counts the words that a macro of another crate is given. */
 export function addUnread(
 	into: Outcome,
-	{ names, inPaths, alone, leads }: Words,
+	{ names, inPaths, alone, macros, leads }: Words,
 ): void {
 	into.unread = true;
 	into.unseen ||= leads;
 	addAll(into.mentioned, names);
 	addAll(into.mentioned, inPaths);
 	addAll(into.alone, alone);
+	addAll(into.macros, macros);
 }
 
 /** The call of a macro of the repo. `words`: those in its arguments, or in those of a call around it. */
@@ -180,8 +200,10 @@ export type Call = {
 	to: number;
 };
 
-export const sizeOf = ({ names, inPaths, mentioned, alone }: Outcome): number =>
-	names.size + inPaths.size + mentioned.size + alone.size;
+export const sizeOf = (outcome: Outcome): number => {
+	const { names, inPaths, mentioned, alone, macros } = outcome;
+	return names.size + inPaths.size + mentioned.size + alone.size + macros.size;
+};
 
 /** Adds what a call of the macro that does `from` does. Tells whether that changed `into`. */
 export function addCall(
@@ -199,6 +221,7 @@ export function addCall(
 	addNames(into, from);
 	addAll(into.mentioned, from.mentioned);
 	addAll(into.alone, from.alone);
+	addAll(into.macros, from.macros);
 	if (from.given) addNames(into, call.words);
 	if (from.mentions) addUnread(into, call.words);
 	if (!call.isForeign && (call.holdsNames || from.effect === "every"))
@@ -582,7 +605,7 @@ class StatementReader {
 		found.unseen ||= mayInclude(known, path);
 		// Those of a call in the arguments of another one are known.
 		if (end > this.mentionedUntil) {
-			addUnread(found, wordsAt(tokens, at + 3, end));
+			addUnread(found, wordsAt(tokens, at + 3, end, known));
 			for (let i = at + 3; i < end; i++) found.unseen ||= tokens.isVariable(i);
 		}
 		this.mentionedUntil = Math.max(this.mentionedUntil, end);
@@ -619,7 +642,7 @@ class StatementReader {
 		// A call in the arguments of another one shares its words, or nested calls would take each word once for each.
 		if (from < this.wordsUntil) return;
 		this.wordsUntil = to;
-		this.words = wordsAt(this.part.tokens, from, to);
+		this.words = wordsAt(this.part.tokens, from, to, this.known);
 	}
 
 	/** Reads a metavariable that is no part of a `let` or an item of the macro itself. */
