@@ -296,13 +296,17 @@ function parametersOf(
 			if (!fallback || inferred) return HOLE;
 			return context.aliases.has(decl) ? UNKNOWN : read(inside, fallback);
 		};
-		const isOpen = first < last;
-		const arg = isOpen
-			? unknownOneOf(written.slice(first, last + 1))
-			: (written[first] ?? unwritten());
+		// The one that it has where all in front of it are there. Those may be fewer, and then it has one before that.
+		const own = written[last] ?? unwritten();
+		const others = written.slice(first, last);
+		const isOpen = others.length > 0;
 		// Among all arguments each written one counts once.
-		args.push(isOpen ? unknownOneOf(written.slice(last, last + 1)) : arg);
-		if (name) generics.set(textOf(inside, name), arg);
+		args.push(isOpen ? unknownOneOf([own]) : own);
+		if (name)
+			generics.set(
+				textOf(inside, name),
+				isOpen ? unknownOneOf([...others, own]) : own,
+			);
 	});
 	return { args, generics };
 }

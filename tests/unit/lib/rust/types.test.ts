@@ -226,6 +226,30 @@ it.each([
 	],
 	["generic defaults", "struct W<T, U = u8>(T, U);", "W<Store>", "W<Store,u8>"],
 	[
+		"a default behind a parameter under a cfg",
+		"struct W<#[cfg(x)] T = u16, U = u8>(#[cfg(x)] T, U);",
+		"W",
+		"W<u16,u8>",
+	],
+	[
+		"a default beside the argument of a parameter under a cfg",
+		"struct W<#[cfg(x)] T = u16, U = u8>(#[cfg(x)] T, U);",
+		"W<Store>",
+		"W<Store,?>",
+	],
+	[
+		"a default of an alias behind a parameter under a cfg",
+		"type D<#[cfg(x)] T = u16, U = u8> = Option<U>;",
+		"D",
+		"Option<u8>",
+	],
+	[
+		"a default of an alias beside the argument of a parameter under a cfg",
+		"type D<#[cfg(x)] T = u16, U = u8> = Option<U>;",
+		"D<Store>",
+		"Option<?>",
+	],
+	[
 		"missing generic arguments",
 		"struct W<'a, T>(&'a T);",
 		"W<'static>",

@@ -225,6 +225,31 @@ describe("a type that is not known, for what it is made of", () => {
 		["fn with a parameter under cfg", "fn(#[cfg(a)] #, u8)"],
 		["pointer to an unsafe fn", "*const unsafe fn(#)"],
 		["default", "D", "pub struct D<X = unsafe fn(#)>(X);"],
+		[
+			"default behind a parameter under cfg",
+			"D",
+			"pub struct D<#[cfg(a)] X = u8, Y = #>(#[cfg(a)] X, Y);",
+		],
+		[
+			"default behind a parameter under cfg that may have the argument",
+			"D<u32>",
+			"pub struct D<#[cfg(a)] X = u8, Y = #>(#[cfg(a)] X, Y);",
+		],
+		[
+			"default under a cfg behind another one",
+			"D",
+			"pub struct D<#[cfg(a)] X = u8, #[cfg(not(a))] Y = #>(#[cfg(a)] X, #[cfg(not(a))] Y);",
+		],
+		[
+			"default of an enum behind a parameter under cfg",
+			"D",
+			"pub enum D<#[cfg(not(a))] X = u8, Y = #> { #[cfg(not(a))] A(X), B(Y) }",
+		],
+		[
+			"default of an alias behind a parameter under cfg",
+			"Q",
+			"type Q<#[cfg(a)] X = u8, Y = #> = (Y, u8);",
+		],
 		["projection of a type", "<# as Sel>::Out", SEL],
 		["projection by an argument", "<u8 as Tr<#>>::O", TR],
 		["argument of an associated type", "<u8 as Sel>::G<#>", SEL],
@@ -283,6 +308,43 @@ describe("a type that is not known, for what it is made of", () => {
 			expect(
 				await answersFor(source(`F<${HALF}>`, `type F<X> = ${type};`, "")),
 			).toEqual(want);
+		},
+	);
+
+	it.each([
+		["the default once", "D", `X = u8, Y = ${HALF}`, PROVED],
+		["one that has it twice", "D", `X = u8, Y = ${HALF}, Z = (Y, Y)`, UNPROVED],
+		["the argument once", `D<${HALF}>`, "X = u8, Y = u8", PROVED],
+		["the argument beside it", `D<${HALF}>`, `X = u8, Y = ${HALF}`, UNPROVED],
+		[
+			"no default where all is given",
+			"D<u8, u8>",
+			`X = u8, Y = ${BIG}`,
+			PROVED,
+		],
+	])(
+		"counts, where the first of the parameters is under a cfg, %s",
+		async (_name, type, parameters, want) => {
+			const fields = parameters.includes("Z") ? "Y, Z" : "Y";
+			const items = `pub struct D<#[cfg(a)] ${parameters}>(#[cfg(a)] X, ${fields});`;
+			expect(await answersFor(source(type, items, ""))).toEqual(want);
+		},
+	);
+
+	it.each([
+		["always there", ""],
+		["under a cfg", "#[cfg(x)] "],
+	])(
+		"is not proved for an own method by a large default behind a parameter that is %s",
+		async (_name, cfg) => {
+			const sourceOf = (type: string): string =>
+				`struct W<${cfg}T=u8, U=${type}>(${cfg}T,U); impl W {fn go(&self){}} fn call(w:W){w.go()}`;
+			expect(await answersFor(sourceOf(BIG), "go")).toEqual(
+				unproved("go", "W.go"),
+			);
+			expect(await answersFor(sourceOf("(u8, u16)"), "go")).toEqual(
+				proved("W.go"),
+			);
 		},
 	);
 
