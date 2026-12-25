@@ -686,7 +686,8 @@ class CallReader {
 		const name = tokens.name(i);
 		if (name === undefined || !mayBeHanded(tokens, i)) return false;
 		if (!isCalled(tokens, i)) return true;
-		return !STD_ONLY_MACROS.has(name) && !this.before.callable.has(name);
+		const isOfStd = CORE_MACROS.has(name) || STD_ONLY_MACROS.has(name);
+		return !isOfStd && !this.before.callable.has(name);
 	}
 
 	/** Takes the words that the calls hand over which show nothing, and those in the rules of what they may run. */
@@ -695,7 +696,7 @@ class CallReader {
 			const name = tokens.name(i);
 			if (name === undefined) return;
 			this.addUnread(name);
-			if (isGiven && !CORE_MACROS.has(name)) this.unshown.add(name);
+			if (isGiven) this.unshown.add(name);
 		};
 		for (const marks of [this.marked, this.handed])
 			for (const [tokens, ends] of marks) {

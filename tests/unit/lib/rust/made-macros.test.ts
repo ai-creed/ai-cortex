@@ -107,10 +107,149 @@ describe("a macro that stands in the rules of another one", () => {
 		},
 	);
 
-	it("counts beside one of the source", async () => {
+	it("leaves the one of the source as it is", async () => {
 		const source = `mod a { macro_rules! bail { ($($e:tt)*) => {} } pub(crate) use bail; } use a::bail;
 macro_rules! mk { () => { macro_rules! bail { ($e:expr) => { $e } } } }
 fn helper() {} fn run() { bail!(helper()); }`;
 		expect(await helpers(source)).toEqual(UNPROVED);
+	});
+});
+
+const MANIFEST = (name: string, dependency = ""): string =>
+	`[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\n${dependency}`;
+
+/** `helpers` for a crate `app` that uses the crate `made` beside it. */
+const helpersOfTwo = (app: string, made: string): Promise<string[]> =>
+	callsOf(
+		{
+			"Cargo.toml": '[workspace]\nmembers = ["app", "made"]\n',
+			"app/Cargo.toml": MANIFEST("app", 'made = { path = "../made" }\n'),
+			"app/src/lib.rs": app,
+			"made/Cargo.toml": MANIFEST("made"),
+			"made/src/lib.rs": made,
+		},
+		"app/src/lib.rs::run",
+		"helper",
+	);
+
+describe("a macro that gets a name of core from another one", () => {
+	const DEF =
+		"macro_rules! def { ($n:ident) => { macro_rules! $n { ($a:expr, $e:expr) => {} } } }";
+	const CALL = "assert_eq!(1, helper());";
+	const HELPER = "fn helper() -> u8 { 1 }";
+	const RENAMES = `mod r { macro_rules! drop_it { ($a:expr, $e:expr) => {} } pub(crate) use drop_it; }
+mod q { macro_rules! ren { ($n:ident) => { pub(crate) use crate::r::drop_it as $n; } } dep::run!(ren, assert_eq); }`;
+	const NOT_READ = [
+		[
+			"a definition",
+			`mod q { ${DEF} dep::run!(def, assert_eq); pub(crate) use assert_eq; }`,
+		],
+		["a use line", RENAMES],
+	];
+	const READ = `mod q { ${DEF} def!(assert_eq); pub(crate) use assert_eq; }`;
+
+	// rustc: E0659, the name is ambiguous.
+	it("is not the one that a call by the name alone runs", async () => {
+		const source =
+			"macro_rules! def { ($n:ident) => { macro_rules! $n { ($e:expr) => {} } } } fn helper()->bool{true} dep::run!(def, assert); fn run(){ assert!(helper()); }";
+		expect(await helpers(source)).toEqual(LINKED);
+	});
+
+	describe.each([...NOT_READ, ["a definition that a call shows", READ]])(
+		"by %s",
+		(_n, macros) => {
+			it.each([
+				["an import", `use q::assert_eq; fn run() { ${CALL} }`],
+				["an import of more", `use q::{x::y, assert_eq}; fn run() { ${CALL} }`],
+				["an import behind it", `fn run() { ${CALL} } use q::assert_eq;`],
+				["an import in the body", `fn run() { use q::assert_eq; ${CALL} }`],
+				["an import around it", `fn run() { use q::assert_eq; { ${CALL} } }`],
+				[
+					"an import under a cfg",
+					`#[cfg(x)] use q::assert_eq; fn run() { ${CALL} }`,
+				],
+				["a path", `fn run() { q::${CALL} }`],
+				["a path from the crate", `fn run() { crate::q::${CALL} }`],
+				[
+					"another name",
+					"use q::assert_eq as same; fn run() { same!(1, helper()); }",
+				],
+				[
+					"another name of core",
+					"use q::assert_eq as assert_ne; fn run() { assert_ne!(1, helper()); }",
+				],
+			])(
+				"may drop its arguments where it is reached by %s",
+				async (_m, code) => {
+					expect(await helpers(`${macros} ${HELPER} ${code}`)).toEqual(
+						UNPROVED,
+					);
+				},
+			);
+		},
+	);
+
+	describe.each(NOT_READ)("by %s of another crate", (_n, macros) => {
+		it.each([
+			["no import", `fn run() { ${CALL} }`],
+			[
+				"an import in another function",
+				`fn other() { use q::assert_eq; } fn run() { ${CALL} }`,
+			],
+			[
+				"an import in another block",
+				`fn run() { { use q::assert_eq; } ${CALL} }`,
+			],
+			[
+				"an import in another module",
+				`mod o { use super::q::assert_eq; } fn run() { ${CALL} }`,
+			],
+			[
+				"an import of the one of std",
+				`use std::assert_eq; fn run() { ${CALL} }`,
+			],
+			["a path to std", `fn run() { std::${CALL} }`],
+			["a path to core", `fn run() { ::core::${CALL} }`],
+			[
+				"an import, for another name",
+				"use q::assert_eq; fn run() { assert_ne!(2, helper()); }",
+			],
+			[
+				"no import, inside of another one",
+				"fn run() { assert_eq!(1, { assert!(helper() == 1); 1 }); }",
+			],
+			["no import, behind it", "fn run() { assert_eq!(1, 1); helper(); }"],
+		])("is not the one of a call with %s", async (_m, code) => {
+			expect(await helpers(`${macros} ${HELPER} ${code}`)).toEqual(LINKED);
+		});
+	});
+
+	it("is not there in a module inside of the one that imports it", async () => {
+		const source = `${RENAMES} ${HELPER} use q::assert_eq; mod o { use super::helper; fn run() { ${CALL} } }`;
+		expect(await helpers(source, "o.run")).toEqual(LINKED);
+	});
+
+	const MADE = `${DEF.replace("macro_rules! $n", "#[macro_export] macro_rules! $n")} dep::run!(def, assert_eq);`;
+	it.each([
+		["an import", `use made::assert_eq; fn run() { ${CALL} }`],
+		["a path", `fn run() { made::${CALL} }`],
+		["macro_use", `#[macro_use] extern crate made; fn run() { ${CALL} }`],
+		[
+			"macro_use with its name",
+			`#[macro_use(assert_eq)] #[allow(unused)] pub extern crate made as m; fn run() { ${CALL} }`,
+		],
+	])("reaches another crate of the repo by %s", async (_n, code) => {
+		expect(await helpersOfTwo(`${HELPER} ${code}`, MADE)).toEqual(UNPROVED);
+	});
+
+	it.each([
+		["nothing", `fn run() { ${CALL} }`],
+		[
+			"extern crate alone",
+			`extern crate made; #[macro_use] mod o {} fn run() { ${CALL} }`,
+		],
+	])("does not reach another crate of the repo by %s", async (_n, code) => {
+		const rows = await helpersOfTwo(`${HELPER} ${code}`, MADE);
+		expect(rows).toEqual(["app/src/lib.rs::helper"]);
 	});
 });

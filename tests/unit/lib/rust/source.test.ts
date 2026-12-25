@@ -25,10 +25,10 @@ beforeAll(async () => {
 
 function masked(source: string) {
 	const tokens = lexRust(source);
-	return maskRust(source, tokens, new Set(macrosOf(source, tokens)));
+	return maskRust(source, tokens, macrosOf(source, tokens));
 }
 
-const macrosOf = (source: string, tokens = lexRust(source)): string[] =>
+const macrosOf = (source: string, tokens = lexRust(source)) =>
 	listedMacrosMade([{ file: "src/lib.rs", source, tokens }]);
 
 const mask = (source: string): string => masked(source).text;
@@ -661,7 +661,7 @@ describe("listedMacrosMade", () => {
 	it("lists the names of std that are defined with macro_rules", () => {
 		const source =
 			"#[macro_export]\nmacro_rules! dbg { () => {} }\nmacro_rules!vec(() => {});\nmacro_rules! other { () => {} }\n// macro_rules! bail\ndbg!();";
-		expect(macrosOf(source)).toEqual(["dbg", "vec"]);
+		expect([...macrosOf(source).everywhere]).toEqual(["dbg", "vec"]);
 	});
 });
 

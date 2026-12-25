@@ -197,7 +197,7 @@ export function isIdentifier(token: Token): boolean {
 	);
 }
 
-function plainName(text: string): string {
+export function plainName(text: string): string {
 	return text.startsWith("r#") ? text.slice(2) : text;
 }
 

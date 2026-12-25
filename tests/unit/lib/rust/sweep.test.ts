@@ -8,7 +8,11 @@ import type { RepoAnalysis } from "../../../../src/lib/lang-adapter.js";
 import type { Range } from "../../../../src/lib/models.js";
 import { callTokens, lexRust } from "../../../../src/lib/rust/lexer.js";
 import { listedMacrosMade } from "../../../../src/lib/rust/macro-calls.js";
-import { maskRust, parseRust } from "../../../../src/lib/rust/source.js";
+import {
+	maskRust,
+	parseRust,
+	type RepoMacros,
+} from "../../../../src/lib/rust/source.js";
 import { cpuTimer } from "../../../helpers/cpu-time.js";
 import { analyze, targets } from "../../../helpers/rust-analyze.js";
 
@@ -356,7 +360,7 @@ it("ends the range of a call that is never closed at its last token", async () =
 });
 
 /** The name offsets and the offsets after `)` of the calls that the grammar reads in a file, listed macros apart. */
-function parsedCalls(source: string, repoMacros: ReadonlySet<string>) {
+function parsedCalls(source: string, repoMacros: RepoMacros) {
 	const tree = parseRust(
 		parser,
 		maskRust(source, lexRust(source), repoMacros).text,
@@ -394,14 +398,12 @@ const positionOf = (source: string, offset: number): string => {
 describe("over all fixture files", () => {
 	it("gives every call exactly one outcome", () => {
 		const sources = Object.entries(files).filter(([f]) => f.endsWith(".rs"));
-		const repoMacros = new Set(
-			listedMacrosMade(
-				sources.map(([file, source]) => ({
-					file,
-					source,
-					tokens: lexRust(source),
-				})),
-			),
+		const repoMacros = listedMacrosMade(
+			sources.map(([file, source]) => ({
+				file,
+				source,
+				tokens: lexRust(source),
+			})),
 		);
 		const repoNames = new Set(
 			a.symbols

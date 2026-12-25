@@ -53,8 +53,8 @@ import {
 	textIn,
 } from "./module-graph.js";
 import { nodesOf } from "./nodes.js";
-import { STD_CRATES } from "./prelude.js";
-import { heldBy, isTooDeep, LISTED_MACROS } from "./source.js";
+import { CORE_MACROS, STD_CRATES } from "./prelude.js";
+import { heldBy, isTooDeep, LISTED_MACROS, type RepoMacros } from "./source.js";
 import { words } from "./std-table.js";
 import { hasLoneDyn, makesObject } from "./trait-objects.js";
 
@@ -214,13 +214,25 @@ const modulesIn = (tokens: readonly Token[]): string[] =>
 		text === "mod" ? [plain(tokens[i + 1]?.text ?? "")] : [],
 	);
 
+/** Whether an `extern crate` brings the macros of that crate to every place in this one. */
+const bringsMacros = (tokens: readonly Token[]): boolean =>
+	tokens.some(({ text }, i) => {
+		if (text !== "extern" || tokens[i + 1]?.text !== "crate") return false;
+		// Only attributes and a visibility can stand between this and what comes before it.
+		for (let at = i - 1; at >= 0 && !/^[;{}]$/u.test(tokens[at].text); at--)
+			if (tokens[at].text === "macro_use") return true;
+		return false;
+	});
+
+const NO_MACROS: RepoMacros = { everywhere: new Set(), imported: new Set() };
+
 /**
  * The macros of std whose arguments are read as code, but under whose name the repo has or may have another: by a
  * `macro_rules!`, by one of its macros, or by a `use` line.
  */
 export function listedMacrosMade(
 	files: readonly (Source & { tokens: Token[] })[],
-): string[] {
+): RepoMacros {
 	const aliases = new Map<string, Set<string>>();
 	for (const { tokens } of files)
 		for (const [name, original] of renamedIn(tokens))
@@ -243,7 +255,7 @@ export function listedMacrosMade(
 	const listed = [...LISTED_MACROS].filter(
 		(name) => isMaking || named.has(name),
 	);
-	if (listed.length === 0) return [];
+	if (listed.length === 0) return NO_MACROS;
 	const modules = new Set(files.flatMap(({ tokens }) => modulesIn(tokens)));
 	const made = madeBy(
 		definitions,
@@ -255,11 +267,18 @@ export function listedMacrosMade(
 		aliases,
 		(root) => STD_CRATES.has(root) && !modules.has(root) && !aliases.has(root),
 	);
-	return listed.filter((name) =>
-		[...namesBehind(made.aliases, name)].some(
-			(behind) => made.definitions.has(behind) || made.mayBe(behind),
-		),
-	);
+	const hasMacroUse = files.some(({ tokens }) => bringsMacros(tokens));
+	const everywhere = new Set<string>();
+	const imported = new Set<string>();
+	for (const name of listed) {
+		const behind = [...namesBehind(made.aliases, name)];
+		if (behind.some((n) => made.definitions.has(n))) everywhere.add(name);
+		else if (behind.some(made.mayBe)) {
+			const isAlone = behind.length === 1 && !hasMacroUse;
+			(isAlone && CORE_MACROS.has(name) ? imported : everywhere).add(name);
+		}
+	}
+	return { everywhere, imported };
 }
 
 /** The macros of the repo that arguments name. */

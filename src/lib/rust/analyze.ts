@@ -79,7 +79,7 @@ export function analyzeRust(
 	const lexed = lexFiles(contents);
 	if (lexed.length === 0) return emptyAnalysis();
 	// A repo macro with a listed name switches masking off everywhere, so all names come before the first mask.
-	const repoMacros = new Set(listedMacrosMade(lexed));
+	const repoMacros = listedMacrosMade(lexed);
 
 	const trees: Tree[] = [];
 	const files: FileDecls[] = [];
