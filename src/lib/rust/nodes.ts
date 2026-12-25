@@ -8,6 +8,7 @@ export const NODE_TYPES = [
 	"block",
 	"declaration_list",
 	"enum_item",
+	"extern_crate_declaration",
 	"function_item",
 	"function_signature_item",
 	"impl_item",

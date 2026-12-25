@@ -2243,6 +2243,73 @@ it.each([
 	},
 );
 
+/** What `run` calls by the name `go` in a crate that depends on `dep`, another crate of the repo with a function `go`. */
+const callsBesideDep = async (source: string): Promise<string[]> =>
+	targets(
+		await analyze({
+			"Cargo.toml": pkg("app", '[dependencies]\ndep = { path = "dep" }\n'),
+			"dep/Cargo.toml": pkg("dep"),
+			"dep/src/lib.rs": "pub fn go() {}",
+			"src/lib.rs": source,
+		}),
+		"src/lib.rs::run",
+		"go",
+	);
+
+it.each([
+	["another name", "extern crate dep as d; d::go();", ["dep/src/lib.rs::go"]],
+	["its own name", "extern crate dep; dep::go();", ["dep/src/lib.rs::go"]],
+	[
+		"a name for an inner block",
+		"extern crate dep as d; { d::go(); }",
+		["dep/src/lib.rs::go"],
+	],
+	[
+		"a name below the call",
+		"d::go(); extern crate dep as d;",
+		["dep/src/lib.rs::go"],
+	],
+	[
+		"a name for a use line",
+		"extern crate dep as d; use d::go; go();",
+		["dep/src/lib.rs::go"],
+	],
+	[
+		"the name of a module",
+		"extern crate dep as m; m::go();",
+		["dep/src/lib.rs::go"],
+	],
+	[
+		"the name of a module, for std",
+		"extern crate std as m; m::go();",
+		["none"],
+	],
+	[
+		"the name of a module, under a cfg",
+		"#[cfg(x)] extern crate dep as m; m::go();",
+		["::go"],
+	],
+	[
+		"a name for the crate itself",
+		"extern crate self as me; me::go();",
+		["src/lib.rs::go"],
+	],
+	["no name", "extern crate dep as _; m::go();", ["src/lib.rs::m.go"]],
+])("reads extern crate in a body: %s", async (_n, body, want) => {
+	const source = `pub fn go() {} pub mod m { pub fn go() {} } pub fn run() { ${body} }`;
+	expect(await callsBesideDep(source)).toEqual(want);
+});
+
+it.each([
+	["a module", "extern crate dep as go; pub fn go() {} fn run() { go(); }"],
+	["a body", "pub fn go() {} fn run() { extern crate dep as go; go(); }"],
+])(
+	"leaves the name of a crate to a function: extern crate in %s",
+	async (_n, source) => {
+		expect(await callsBesideDep(source)).toEqual(["src/lib.rs::go"]);
+	},
+);
+
 const MK = "pub trait Mk { fn mk() {} }";
 
 it.each([

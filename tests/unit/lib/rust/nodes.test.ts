@@ -35,7 +35,7 @@ const placesOf = (nodes: readonly (Node | null)[]): string[] =>
 	nodes.map((n) => `${n!.type} ${n!.startIndex}-${n!.endIndex}`);
 
 const SOURCE = `#![allow(unused)]
-use std::fmt;
+extern crate alloc; use std::fmt;
 #[cfg(a)] mod m { pub trait T { type O; fn f(&self); fn g() {} } }
 struct S<X>(Vec<Option<X>>, [u8; { 1 }]);
 enum E { A } union U { a: u8 } type Q = m::S<S<u8>>;

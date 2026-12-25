@@ -26,7 +26,7 @@ export type FileDecls = {
 	decls: Decl[];
 	mods: ModDecl[]; // `mod name;` only; an inline module is a namespace in `decls`
 	uses: UseDecl[]; // module-level `use` lines and `extern crate`
-	localUses: UseDecl[]; // `use` lines inside blocks, such as function bodies
+	localUses: UseDecl[]; // those inside blocks, such as function bodies
 	impls: ImplDecl[];
 	hidden: readonly { from: number; to: number }[]; // what the grammar did not get to see, as a pattern of `matches!`
 };
@@ -42,7 +42,7 @@ export type UseDecl = {
 	path: readonly string[]; // a first segment "" stands for a leading `::` or `extern crate`, which only names a crate
 	alias: string | null;
 	glob: boolean;
-	onlyType: boolean; // `self` in a list brings a module or a type, and no function or macro of the same name
+	onlyType: boolean; // `self` in a list and `extern crate` bring a module or a type, and no function or macro of the name
 	exported: boolean;
 	visibility: Decl["visibility"];
 	node: Node;
@@ -565,25 +565,29 @@ export function collectDeclarations(
 		tree(argument, [], null);
 	}
 
-	function externCrate(node: Node, context: Context): void {
+	function externCrate(node: Node, context: Context, into = out.uses): void {
 		const name = node.childForFieldName("name");
 		if (!name) return;
 		const alias = node.childForFieldName("alias");
-		out.uses.push({
+		into.push({
 			modPath: context.modPath,
 			path: textOf(name) === "self" ? ["crate"] : ["", nameOf(name)],
 			alias: alias ? nameOf(alias) : null,
 			glob: false,
-			onlyType: false,
+			onlyType: true,
 			...visibilityOf(node),
 			node,
 			nameNode: name,
 		});
 	}
 
-	/** The `use` lines that no item walk reaches, because they stand in a block. */
+	/** The `use` and `extern crate` lines that no item walk reaches, because they stand in a block. */
 	function blockUses(): void {
-		for (const node of nodesOf(tree, "use_declaration")) {
+		for (const node of nodesOf(
+			tree,
+			"use_declaration",
+			"extern_crate_declaration",
+		)) {
 			const modPath: string[] = [];
 			let inBlock = false;
 			for (let up = node.parent; up; up = up.parent) {
@@ -591,7 +595,8 @@ export function collectDeclarations(
 				const name = up.type === "mod_item" && up.childForFieldName("name");
 				if (name) modPath.unshift(nameOf(name));
 			}
-			if (inBlock) use(node, { modPath }, out.localUses);
+			const read = node.type === "use_declaration" ? use : externCrate;
+			if (inBlock) read(node, { modPath }, out.localUses);
 		}
 	}
 

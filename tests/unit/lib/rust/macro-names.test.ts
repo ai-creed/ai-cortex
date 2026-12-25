@@ -362,6 +362,7 @@ pub fn run() { info!(def, helper); helper(); }`,
 		a use line behind another | use log as l; use l as journal; | journal::info!(bind, x);
 		extern crate | extern crate log as journal; | journal::info!(bind, x);
 		extern crate, from its root | extern crate log as journal; | ::journal::info!(bind, x);
+		extern crate in the body | - | extern crate log as journal; journal::info!(bind, x);
 		a re-export | mod a { pub use log; } | a::log::info!(bind, x);
 		a re-export with another name | mod a { pub use log as journal; } | crate::a::journal::info!(bind, x);
 		a re-export of a re-export | mod a { pub use log; } mod b { pub use crate::a::log as journal; } | self::b::journal::info!(bind, x);
@@ -390,6 +391,8 @@ pub fn run() { info!(def, helper); helper(); }`,
 		a module with the name of the crate | mod log { pub use dep::info; } | log::info!(bind, x);
 		a re-export with the name of the crate | mod a { pub use dep as log; } | a::log::info!(bind, x);
 		a line in the body | use log as journal; | use dep as journal; journal::info!(bind, x);
+		extern crate in the body | use log as journal; | extern crate dep as journal; journal::info!(bind, x);
+		extern crate with the name of the crate | mod a {} | extern crate dep as log; log::info!(bind, x);
 		a line of another build | #[cfg(y)] use log as journal; #[cfg(not(y))] use dep as journal; | journal::info!(bind, x);
 		a re-export of another build | mod a { #[cfg(y)] pub use log; #[cfg(not(y))] pub use dep as log; } | a::log::info!(bind, x);
 		an import behind another name | use dep as journal; use journal::info; | info!(bind, x);

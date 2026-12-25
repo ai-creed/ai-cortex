@@ -211,6 +211,20 @@ function broughtBy(
 	return types;
 }
 
+/** The other crate that an `extern crate` line brings; null for a `use` line and for the crate itself. */
+function crateOf(
+	graph: ModuleGraph,
+	{ crate }: Module,
+	{ externCrate, use }: Import,
+): Target | null {
+	const [head, name] = use.path;
+	if (!externCrate || head !== "") return null;
+	return (
+		crateNamed(graph, crate, name) ??
+		(crate.crate ? { kind: "outside", path: [name] } : UNKNOWN)
+	);
+}
+
 function resolveUse(
 	graph: ModuleGraph,
 	module: Module,
@@ -218,15 +232,8 @@ function resolveUse(
 	ns: Namespace,
 ): Target[] {
 	const { path: segments } = imp.use;
-	if (imp.externCrate && segments[0] === "") {
-		const found = crateNamed(graph, module.crate, segments[1]);
-		return [
-			found ??
-				(module.crate.crate
-					? { kind: "outside", path: [segments[1]] }
-					: UNKNOWN),
-		];
-	}
+	const crate = crateOf(graph, module, imp);
+	if (crate) return [crate];
 	const targets = resolveSegments(
 		graph,
 		useBase(module, segments),
@@ -287,6 +294,8 @@ export function localBlocks(
 		...localBlocks(graph, module, outer),
 	];
 	const resolve = (imp: Import, ns: Namespace): Target[] => {
+		const crate = crateOf(graph, module, imp);
+		if (crate) return [crate];
 		const targets = resolveSegments(
 			graph,
 			useBase(module, imp.use.path),

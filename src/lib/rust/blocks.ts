@@ -15,7 +15,7 @@ const nameOf = (source: string, node: Node): string =>
 
 const usesByStart = new WeakMap<FileDecls, Map<number, UseDecl[]>>();
 
-/** What a `use` line of a body names, one entry for each name in its braces. */
+/** What a `use` or `extern crate` line of a body names, one entry for each name in its braces. */
 function usesOf(file: FileDecls, line: Node): UseDecl[] {
 	let uses = usesByStart.get(file);
 	if (!uses) {
@@ -31,7 +31,10 @@ function read(file: FileDecls, block: Node): BodyBlock | null {
 	const uses: { use: UseDecl; gated: boolean }[] = [];
 	const items = new Map<string, BodyItem>();
 	const declare = ({ node, gated, modifier }: Entry): void => {
-		if (node.type === "use_declaration") {
+		if (
+			node.type === "use_declaration" ||
+			node.type === "extern_crate_declaration"
+		) {
 			for (const use of usesOf(file, node)) uses.push({ use, gated });
 			return;
 		}
