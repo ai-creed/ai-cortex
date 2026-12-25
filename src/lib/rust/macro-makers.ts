@@ -649,7 +649,7 @@ class CallReader {
 		let isTaken = false;
 		for (const macro of macros) {
 			const rules = rulesOf(macro);
-			const text = rules && expand(rules, tokens, from, to, budget);
+			const text = rules && expand(rules, tokens, from, to, budget, "macros");
 			if (!text) return false;
 			// rustc rejects such a call, so it is another one of the name that is called.
 			if (text === "no") continue;

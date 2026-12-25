@@ -786,7 +786,8 @@ class CallReader {
 		for (const definition of this.all.definitions.get(call.macro) ?? []) {
 			const rules = rulesOf(definition);
 			const { tokens, from, to } = call;
-			const text = rules && expand(rules, tokens, from, to, this.budget);
+			const text =
+				rules && expand(rules, tokens, from, to, this.budget, "items");
 			if (!text) return null;
 			// rustc rejects such a call, so it is another one of the name that is called.
 			if (text !== "no") found.push(text);

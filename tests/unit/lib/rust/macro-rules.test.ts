@@ -1023,6 +1023,14 @@ describe("what stands in braces in the rules of a macro", () => {
 		const body = "run!(g { fn helper() {} }); helper();";
 		expect(await probe(macros, body, "helper")).toEqual([at("helper")]);
 	});
+
+	it("is not counted among what a call may write at most", async () => {
+		const long = "note!(1, 2, 3, 4, 5, 6, 7, 8); ".repeat(20);
+		const names = Array.from({ length: 40 }, (_, i) => `f${i}`).join(" ");
+		const macros = `macro_rules! note { ($($t:tt)*) => {} } macro_rules! run { (@) => { fn helper() {} }; ($($n:ident)*) => { $(fn $n() { ${long} })* } }`;
+		const rows = await probe(macros, `run!(${names}); helper();`, "helper");
+		expect(rows).toEqual([at("helper")]);
+	});
 });
 
 describe("an impl that a macro of a body writes", () => {

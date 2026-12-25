@@ -373,9 +373,12 @@ class Matcher {
 
 const NOTHING: Token = { start: 0, end: 0, text: "" };
 
+/** What a call is written out for: the items beside it, or also each macro that it leads to. */
+export type Wanted = "items" | "macros";
+
 /**
- * Writes the body of a rule with what its metavariables stand for. Braces come out empty if nothing in them matters to the
- * code outside.
+ * Writes the body of a rule with what its metavariables stand for. Braces come out empty if nothing in them matters to what
+ * is wanted. A macro may leave the body in which it is defined, and an item does not.
  */
 class Transcriber {
 	readonly list: Token[] = [];
@@ -389,6 +392,7 @@ class Transcriber {
 		private readonly rule: Rule,
 		private readonly args: Tokens,
 		private readonly budget: Budget,
+		private readonly wanted: Wanted,
 	) {
 		this.body = rule.body;
 	}
@@ -447,8 +451,9 @@ class Transcriber {
 	private enter(i: number, close: number, bound: Bindings): number {
 		if (this.opensMacro()) this.wholeUntil = Math.max(this.wholeUntil, close);
 		const block = this.rule.blocks.get(i);
-		if (!block || block.isNeeded || i < this.wholeUntil || this.isOpen())
-			return i;
+		if (!block || i < this.wholeUntil || this.isOpen()) return i;
+		if (this.wanted === "items") return close - 1;
+		if (block.isNeeded) return i;
 		for (const name of block.names) {
 			const value = bound.get(name);
 			if (value && this.makesMacros(value)) return i;
@@ -542,10 +547,11 @@ export function expand(
 	from: number,
 	to: number,
 	budget: Budget,
+	wanted: Wanted,
 ): Tokens | "no" | null {
 	const taken = ruleTaken(rules, args, from, to, budget);
 	if (!taken || taken === "no") return taken;
-	const text = new Transcriber(taken.rule, args, budget);
+	const text = new Transcriber(taken.rule, args, budget, wanted);
 	return text.write(0, taken.rule.body.list.length, taken.bound)
 		? new Tokens(text.list, text.opaque)
 		: null;
