@@ -606,6 +606,121 @@ describe("a macro that gets its name or its text from a call", () => {
 		expect(rows).toEqual([at("helper")]);
 	});
 
+	it.each([
+		["a name of std", "($x:ident) => { use core::fmt::$x; }", "Debug"],
+		[
+			"two names of std",
+			"($x:ident) => { use ::std::fmt::{self, $x}; }",
+			"Debug",
+		],
+		[
+			"another name for one of std",
+			"($x:ident $y:ident) => { use std::fmt::$x as $y; }",
+			"Debug D",
+		],
+		[
+			"a list of names",
+			"($($x:ident),*) => { use crate::pac::{$($x),*}; }",
+			"Gpio, Rcc",
+		],
+		[
+			"names with commas",
+			"($($x:ident)*) => { use crate::pac::{$($x,)* Dma}; }",
+			"Gpio Rcc",
+		],
+		["what a module has", "($x:ident) => { use $x::Gpio; }", "pac"],
+		["a path", "($x:path) => { use $x; }", "pac::Gpio"],
+		[
+			"the parts of a path",
+			"($($x:ident)::+) => { use crate::$($x)::+; }",
+			"pac::Gpio",
+		],
+		[
+			"another name that is written",
+			"($x:ident) => { use $x::Gpio as G; }",
+			"pac",
+		],
+		["a trait without a name", "($x:ident) => { use pac::$x as _; }", "Tr"],
+	])(
+		"leaves the macros of std beside the name of a macro that imports %s",
+		async (_n, rule, given) => {
+			const pac =
+				"mod pac { pub struct Gpio; pub struct Rcc; pub struct Dma; pub trait Tr {} }";
+			const macros = `${pac} macro_rules! imp { ${rule} } mod a { use super::*; imp!(${given}); }`;
+			const body =
+				'dep::m!(let a = imp; println!("x")); println!("{}", helper());';
+			expect(await probe(macros, body, "helper")).toEqual([at("helper")]);
+		},
+	);
+
+	it.each([
+		["a variable", "let a = def; println!()"],
+		["a call", "if def(1) { println!() }"],
+		["a field", "if x.def { println!() }"],
+		["a method of a variable", "if def.is_some() { println!() }"],
+		["a path", "if def::A { println!() }"],
+		["a macro", "def other println!()"],
+	])(
+		"leaves the macros of std that another crate is given beside %s of the name of a maker",
+		async (_n, given) => {
+			const body = `dep::m!(${given}); println!("{}", helper());`;
+			expect(await probe(DEF, body, "helper")).toEqual([at("helper")]);
+		},
+	);
+
+	it.each([
+		["a tree", "($t:tt) => { use q::$t; }", "{drop_it as bail}"],
+		["words", "($($t:ident)*) => { use q::$($t)*; }", "drop_it as bail"],
+		[
+			"three words",
+			"($a:ident $b:ident $c:ident) => { use q::$a $b $c; }",
+			"drop_it as bail",
+		],
+		[
+			"a name that may be left out",
+			"($a:ident $($n:ident)?) => { use q::$a $(as $n)?; }",
+			"drop_it bail",
+		],
+		[
+			"the word between two names",
+			"($($t:ident)*) => { use q::$($t)as*; }",
+			"drop_it bail",
+		],
+		["a path", "($p:path) => { use $p as bail; }", "q::drop_it"],
+		[
+			"the parts of a path",
+			"($($p:ident)::+) => { use $($p)::+ as bail; }",
+			"q::drop_it",
+		],
+		[
+			"a list",
+			"($a:ident $($r:tt)*) => { use q::{$a $($r)*}; }",
+			"drop_it as bail",
+		],
+	])(
+		"may drop its arguments under a name that a use line takes from %s",
+		async (_n, rule, given) => {
+			const macros = `${DROP} macro_rules! ren { ${rule} } ren!(${given});`;
+			expect(await probe(macros, "bail!(helper());", "helper")).toEqual([
+				"::helper",
+			]);
+		},
+	);
+
+	it.each([
+		["a macro", "def bail"],
+		["a macro and its arguments", "def (bail)"],
+		["the path of a macro", "crate::def, bail"],
+	])(
+		"may drop its arguments where another crate is given %s",
+		async (_n, given) => {
+			const macros = `${DEF} pub(crate) use def; dep::run!(${given});`;
+			expect(await probe(macros, "bail!(helper());", "helper")).toEqual([
+				"::helper",
+			]);
+		},
+	);
+
 	const ITEM = "fn helper() {}";
 	it.each([
 		[

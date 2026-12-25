@@ -209,6 +209,11 @@ function definitionsOf(files: readonly Source[]): Map<string, Definition[]> {
 	return found;
 }
 
+const modulesIn = (tokens: readonly Token[]): string[] =>
+	tokens.flatMap(({ text }, i) =>
+		text === "mod" ? [plain(tokens[i + 1]?.text ?? "")] : [],
+	);
+
 /**
  * The macros of std whose arguments are read as code, but under whose name the repo may have another, by one of its macros
  * or by a `use` line.
@@ -225,7 +230,13 @@ export function listedMacrosMade(
 		(name) => isMaking || aliases.has(name),
 	);
 	if (listed.length === 0) return [];
-	const made = madeBy(definitionsOf(files), files, aliases);
+	const modules = new Set(files.flatMap(({ tokens }) => modulesIn(tokens)));
+	const made = madeBy(
+		definitionsOf(files),
+		files,
+		aliases,
+		(root) => STD_CRATES.has(root) && !modules.has(root) && !aliases.has(root),
+	);
 	return listed.filter((name) =>
 		[...namesBehind(made.aliases, name)].some(
 			(behind) => made.definitions.has(behind) || made.mayBe(behind),
@@ -595,9 +606,14 @@ function macrosOf(graph: ModuleGraph): Macros {
 	if (done) return done;
 	const files = [...graph.files.values()];
 	const source = definitionsOf(files);
-	const made = madeBy(source, files, aliasesIn(files, source));
-	const { definitions, aliases, mayBe: isMade } = made;
 	const roots = rootsOf(graph);
+	const renamed = aliasesIn(files, source);
+	const isOutside = (root: string): boolean =>
+		(STD_CRATES.has(root) || roots.outside.has(root)) &&
+		!roots.inside.has(root) &&
+		!renamed.has(root);
+	const made = madeBy(source, files, renamed, isOutside);
+	const { definitions, aliases, mayBe: isMade } = made;
 	const taken = new Set(files.flatMap((file) => [...takenIn(file, roots)]));
 	const own = new Set(definitions.keys());
 	const mayBeTaken = (name: string): boolean => taken.has(name);

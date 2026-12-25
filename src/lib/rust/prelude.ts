@@ -61,6 +61,18 @@ export const PRIMITIVES = new Set(
 	),
 );
 
+// The macros that every crate can call by their names alone. rustc rejects a call by one of these names as ambiguous where
+// a macro has given it to another macro.
+export const CORE_MACROS = new Set(
+	"assert assert_eq assert_ne cfg column compile_error concat debug_assert debug_assert_eq debug_assert_ne env file format_args include include_bytes include_str line matches module_path option_env panic stringify todo try unimplemented unreachable write writeln".split(
+		" ",
+	),
+);
+// Those that a crate with `#![no_std]` lacks.
+export const STD_ONLY_MACROS = new Set(
+	"dbg eprint eprintln format print println thread_local vec".split(" "),
+);
+
 export const STD_CRATES = new Set(["std", "core", "alloc"]);
 // The public modules of std 1.100, at any depth: what a glob from std can bring under the name of a crate.
 export const STD_MODULES = new Set(

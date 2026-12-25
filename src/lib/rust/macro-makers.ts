@@ -16,9 +16,12 @@ import {
 	type Names,
 	namesBehind,
 	OPENERS,
+	REPEATS,
 	UNNAMED,
 } from "./macro-statements.js";
 import { Tokens } from "./macro-tokens.js";
+import { CORE_MACROS, STD_ONLY_MACROS } from "./prelude.js";
+import { words } from "./std-table.js";
 
 /** One `macro_rules!`. */
 export type Definition = {
@@ -64,30 +67,106 @@ const isWhole = (tokens: readonly Token[], i: number): boolean =>
 	isIdentifier(tokens[i + 2]) &&
 	OPENERS.has(textAt(tokens, i + 3));
 
-/** What the `use` at `i` starts: a line up to its `;`, one with metavariables, only a part of one, or no import. */
-function useAt(
-	tokens: readonly Token[],
-	i: number,
-): "whole" | "given" | "part" | "none" {
-	if (textAt(tokens, i + 1) === "<") return "none";
+/** A line up to its `;`, one with metavariables, only a part of one, or no import. `end`: the place behind its last word. */
+type UseLine = { kind: "whole" | "given" | "part" | "none"; end: number };
+
+/** What the `use` at `i` starts. */
+function useAt(tokens: readonly Token[], i: number): UseLine {
+	if (textAt(tokens, i + 1) === "<") return { kind: "none", end: i };
 	let isGiven = false;
 	let depth = 0;
-	for (let at = i + 1; at < tokens.length; at++) {
-		const text = textAt(tokens, at);
-		if (text === ";" && depth === 0) return isGiven ? "given" : "whole";
+	let end = i + 1;
+	for (; end < tokens.length; end++) {
+		const text = textAt(tokens, end);
+		if (text === ";" && depth === 0)
+			return { kind: isGiven ? "given" : "whole", end };
 		if (OPENERS.has(text)) depth++;
 		else if (/^[)\]}]$/u.test(text) && --depth < 0) break;
-		else if (text === "$" && textAt(tokens, at + 1) !== "crate") isGiven = true;
+		else if (text === "$" && textAt(tokens, end + 1) !== "crate")
+			isGiven = true;
 	}
-	return isGiven ? "given" : "part";
+	return { kind: isGiven ? "given" : "part", end };
 }
 
 /** Whether a macro may get its name from another one in these tokens. */
 export const mayNameMacros = (tokens: readonly Token[]): boolean =>
 	tokens.some(({ text }, i) => {
 		if (text === "macro_rules") return !isWhole(tokens, i);
-		return text === "use" && ["given", "part"].includes(useAt(tokens, i));
+		return text === "use" && ["given", "part"].includes(useAt(tokens, i).kind);
 	});
+
+/** Whether a word or metavariable may come at `at`, once the repetitions there are written. */
+function mayMeetName(tokens: Tokens, at: number, end: number): boolean {
+	const places = new Set([at]);
+	// The set grows while it is read.
+	for (const place of places) {
+		if (places.size > MOST_STEPS) return true;
+		if (place >= end) continue;
+		const open = tokens.repetitionTo(place);
+		if (open !== undefined) {
+			const operator = tokens.text(place + 1);
+			const hasSeparator = !REPEATS.has(operator);
+			if (hasSeparator) places.add(place + 1);
+			else if (operator !== "?") places.add(open + 1);
+			places.add(place + (hasSeparator ? 3 : 2));
+		} else if (tokens.text(place) === "$" && tokens.text(place + 1) === "(") {
+			const close = tokens.closers.get(place + 1) ?? end;
+			places.add(place + 2);
+			places.add(close + (REPEATS.has(tokens.text(close + 1)) ? 2 : 3));
+		} else if (tokens.isVariable(place)) {
+			return true;
+		} else if (tokens.isWord(place) && tokens.text(place) !== "as") {
+			return true;
+		}
+	}
+	return false;
+}
+
+const FRAGMENTS = words(
+	"block expr expr_2021 ident item lifetime literal meta pat pat_param path stmt tt ty vis",
+);
+// What one of these stands for holds no `as` beside other words.
+const NAME_FRAGMENTS = words("ident path");
+
+/** The kinds of each metavariable that is matched between `from` and `to`. */
+function kindsIn(
+	tokens: Tokens,
+	from: number,
+	to: number,
+): Map<string, Set<string>> {
+	const found = new Map<string, Set<string>>();
+	for (let i = from; i < to; i++)
+		if (tokens.isVariable(i) && tokens.text(i + 2) === ":")
+			if (FRAGMENTS.has(tokens.text(i + 3)))
+				addName(found, plain(tokens.text(i + 1)), tokens.text(i + 3));
+	return found;
+}
+
+/** Whether the `use` line from `at` to `end` may bring something under another name, and does not show which. */
+function mayRename(
+	tokens: Tokens,
+	at: number,
+	end: number,
+	kinds: Names,
+): boolean {
+	for (let i = at + 1; i < end; i++) {
+		if (tokens.text(i) === "as") {
+			if (tokens.text(i + 1) === "_") continue;
+			if (tokens.name(i - 1) === undefined || !tokens.isWord(i + 1))
+				return true;
+		} else if (tokens.isVariable(i)) {
+			const own = kinds.get(plain(tokens.text(i + 1)));
+			if (!own || [...own].some((kind) => !NAME_FRAGMENTS.has(kind)))
+				return true;
+			if (mayMeetName(tokens, i + 2, end)) return true;
+		}
+	}
+	return false;
+}
+
+/** The first name of the path of the `use` line at `at`; undefined where it is given. */
+const rootAt = (tokens: Tokens, at: number): string | undefined =>
+	tokens.name(tokens.text(at + 1) === "::" ? at + 2 : at + 1);
 
 function addName(
 	to: Map<string, Set<string>>,
@@ -115,7 +194,12 @@ const mayJoin = (tokens: Tokens, start: number): boolean =>
 	tokens.text(start + 2) !== "as" &&
 	(tokens.isWord(start + 2) || ["::", "$"].includes(tokens.text(start + 2)));
 
-function makersIn(definitions: Definitions, aliases: Names): Makers {
+/** `isOutside`: whether a path that starts with this name leads to another crate. */
+function makersIn(
+	definitions: Definitions,
+	aliases: Names,
+	isOutside: (root: string) => boolean,
+): Makers {
 	const all = new Set<string>();
 	const naming = new Set<string>();
 	const joining = new Set<string>();
@@ -124,26 +208,34 @@ function makersIn(definitions: Definitions, aliases: Names): Makers {
 	for (const { name, tokens, open } of [...definitions.values()].flat())
 		byText.set(tokens, (byText.get(tokens) ?? new Map()).set(open, name));
 	for (const [tokens, names] of byText) {
-		const around: { name: string; end: number }[] = []; // the macros around `i`
+		const around: { name: string; open: number; end: number }[] = []; // the macros around `i`
 		let start = 0;
+		let kinds: Names | undefined; // those in the outermost macro around `i`
 		for (let i = 0; i < tokens.list.length; i++) {
 			while (around.length > 0 && around.at(-1)!.end <= i) around.pop();
 			const by = around.at(-1)?.name;
 			const name = names.get(i);
 			if (name !== undefined) {
 				const end = tokens.closers.get(i) ?? tokens.list.length;
-				around.push({ name, end });
+				if (around.length === 0) kinds = undefined;
+				around.push({ name, open: i, end });
 				if (by !== undefined) addName(callers, name, by);
 			}
 			const text = tokens.text(i);
 			if (BEFORE_STATEMENT.has(text)) start = i + 1;
 			if (by === undefined || !tokens.isWord(i)) continue;
-			const isGiven =
-				text === "macro_rules"
-					? !isWhole(tokens.list, i)
-					: text === "use" && useAt(tokens.list, i) === "given";
-			if (isGiven) naming.add(by);
-			if (isGiven || text === "macro_rules") all.add(by);
+			if (text === "macro_rules") {
+				all.add(by);
+				if (!isWhole(tokens.list, i)) naming.add(by);
+			}
+			const line = text === "use" ? useAt(tokens.list, i) : undefined;
+			if (line?.kind === "given") {
+				kinds ??= kindsIn(tokens, around[0].open, around[0].end);
+				if (mayRename(tokens, i, line.end, kinds)) {
+					all.add(by);
+					if (!isOutside(rootAt(tokens, i) ?? "")) naming.add(by);
+				}
+			}
 			if (text === "as" && mayJoin(tokens, start)) joining.add(by);
 			const word = tokens.name(i);
 			if (word === undefined) continue;
@@ -158,10 +250,17 @@ function makersIn(definitions: Definitions, aliases: Names): Makers {
 	return { all, naming, joining };
 }
 
+const isCalled = (tokens: Tokens, i: number): boolean =>
+	tokens.text(i + 1) === "!" && OPENERS.has(tokens.text(i + 2));
+
+/** Whether the word at `i` may be the name of a macro that is handed over, and is no field or start of a path. */
+const mayBeHanded = (tokens: Tokens, i: number): boolean =>
+	tokens.text(i - 1) !== "." && ![".", "::"].includes(tokens.text(i + 1));
+
 /** Where words stand that matter, in order. */
 type Places = {
 	makers: number[];
-	loose: number[]; // makers that are not called there
+	loose: number[]; // makers that may be handed over
 	naming: number[]; // macros that may give another one its name, and parts of what does
 	parts: number[]; // a `macro_rules!` or `use` that is not whole, which a macro may put together
 };
@@ -179,6 +278,9 @@ function hasOne(places: readonly number[], from: number, to: number): boolean {
 }
 
 type Text = { tokens: Tokens; budget: Budget };
+
+/** Some calls: where the name of each stands, and where its arguments end. */
+type Marks = Map<Tokens, Map<number, number>>;
 
 /** What is known of a repo before its calls are read. */
 type Before = {
@@ -200,7 +302,8 @@ class CallReader {
 	private readonly naming: ReadonlySet<string>;
 	private readonly texts: Text[] = [];
 	private readonly seen = new Set<string>(); // the macros in `made`, as text
-	private readonly marked = new Map<Tokens, Map<number, number>>(); // the arguments of calls that show nothing
+	private readonly marked: Marks = new Map(); // the calls that show nothing
+	private readonly handed: Marks = new Map(); // those of macros of another crate
 	private readonly unread = new Set<string>(); // the macros that such calls may run
 
 	constructor(private readonly before: Before) {
@@ -249,7 +352,7 @@ class CallReader {
 			const isPart =
 				text === "macro_rules"
 					? !isWhole(tokens.list, i)
-					: text === "use" && useAt(tokens.list, i) === "part";
+					: text === "use" && useAt(tokens.list, i).kind === "part";
 			if (isPart) {
 				places.parts.push(i);
 				places.naming.push(i);
@@ -261,9 +364,7 @@ class CallReader {
 			if (name === undefined || !this.makers.has(name)) continue;
 			places.makers.push(i);
 			if (this.naming.has(name)) places.naming.push(i);
-			const isCalled =
-				tokens.text(i + 1) === "!" && OPENERS.has(tokens.text(i + 2));
-			if (!isCalled) places.loose.push(i);
+			if (!isCalled(tokens, i) && mayBeHanded(tokens, i)) places.loose.push(i);
 		}
 		return places;
 	}
@@ -274,10 +375,7 @@ class CallReader {
 			if (tokens.text(i) === "macro_rules" && isWhole(tokens.list, i)) {
 				if (isWritten) this.addMade(tokens, i + 2);
 				i = tokens.closers.get(i + 3) ?? tokens.list.length;
-			} else if (
-				tokens.text(i + 1) === "!" &&
-				OPENERS.has(tokens.text(i + 2))
-			) {
+			} else if (isCalled(tokens, i)) {
 				this.readCall(tokens, i, places, budget);
 			}
 		}
@@ -324,7 +422,7 @@ class CallReader {
 		if (own.length === 0 && !isMaker) {
 			// One of another crate is taken to write the calls that it is given as they are.
 			if (holds("loose") && !isReading(name))
-				this.giveUp(tokens, at, to, isNaming);
+				this.giveUp(tokens, at, to, isNaming ? this.handed : null);
 			return;
 		}
 		const isOther = (n: string): boolean =>
@@ -332,7 +430,7 @@ class CallReader {
 			written.get(n)?.some((d) => d.writtenBy === "macro") === true;
 		const isRead = this.writeOut(own, { tokens, budget }, from, to);
 		if (!isRead || (open && behind.some(isOther)))
-			this.giveUp(tokens, at, to, isNaming);
+			this.giveUp(tokens, at, to, isNaming ? this.marked : null);
 	}
 
 	/** Adds what the call becomes with each of `macros`. Tells whether the tokens show it. */
@@ -355,21 +453,29 @@ class CallReader {
 		return isTaken;
 	}
 
+	/** `marks`: where to keep the arguments of a call that may give a macro one of the names in them. */
 	private giveUp(
 		tokens: Tokens,
 		at: number,
 		to: number,
-		isNaming: boolean,
+		marks: Marks | null,
 	): void {
 		this.isShown = false;
-		if (!isNaming) return;
-		const ends = this.marked.get(tokens) ?? new Map<number, number>();
-		this.marked.set(tokens, ends.set(at, to));
+		const ends = marks?.get(tokens) ?? new Map<number, number>();
+		marks?.set(tokens, ends.set(at, to));
 	}
 
 	private addUnread(name: string): void {
 		for (const at of namesBehind(this.before.aliases, name))
 			if (this.before.makers.naming.has(at)) this.unread.add(at);
+	}
+
+	/** Whether another crate may give a macro the name at `i`. A call of a macro that is there without it stays a call. */
+	private mayBeNew(tokens: Tokens, i: number): boolean {
+		const name = tokens.name(i);
+		if (name === undefined || !mayBeHanded(tokens, i)) return false;
+		if (!isCalled(tokens, i)) return true;
+		return !STD_ONLY_MACROS.has(name) && !this.before.callable.has(name);
 	}
 
 	/** Takes the words that the calls hand over which show nothing, and those in the rules of what they may run. */
@@ -378,16 +484,19 @@ class CallReader {
 			const name = tokens.name(i);
 			if (name === undefined) return;
 			this.addUnread(name);
-			if (isGiven) this.unshown.add(name);
+			if (isGiven && !CORE_MACROS.has(name)) this.unshown.add(name);
 		};
-		for (const [tokens, ends] of this.marked) {
-			let done = 0;
-			for (const [at, to] of [...ends].sort(([a], [b]) => a - b)) {
-				add(tokens, at, false);
-				for (let i = Math.max(at + 3, done); i < to; i++) add(tokens, i, true);
-				done = Math.max(done, to);
+		for (const marks of [this.marked, this.handed])
+			for (const [tokens, ends] of marks) {
+				let done = 0;
+				for (const [at, to] of [...ends].sort(([a], [b]) => a - b)) {
+					add(tokens, at, false);
+					for (let i = Math.max(at + 3, done); i < to; i++)
+						if (marks === this.marked || this.mayBeNew(tokens, i))
+							add(tokens, i, true);
+					done = Math.max(done, to);
+				}
 			}
-		}
 		// The set grows while it is read.
 		for (const macro of this.unread)
 			for (const { tokens, open } of this.before.written.get(macro) ?? []) {
@@ -424,11 +533,15 @@ function fromSource(definitions: Definitions): Definitions {
 	return found;
 }
 
-/** Finds the macros that those in `written`, which stand in the source, define and rename. */
+/**
+ * Finds the macros that those in `written`, which stand in the source, define and rename. `isOutside`: whether a path that
+ * starts with this name leads to another crate.
+ */
 export function madeBy(
 	written: Definitions,
 	files: Iterable<{ file: string; source: string }>,
 	aliases: Names,
+	isOutside: (root: string) => boolean,
 ): Made {
 	const read = new Map<string, Tokens>();
 	for (const { file, tokens } of [...written.values()].flat())
@@ -442,7 +555,7 @@ export function madeBy(
 	let before: Before = {
 		callable: source,
 		written,
-		makers: makersIn(written, aliases),
+		makers: makersIn(written, aliases, isOutside),
 		aliases,
 		open: null,
 	};
@@ -463,7 +576,7 @@ export function madeBy(
 		reader.finish();
 		const { isShown, unshown } = reader;
 		const together = joined(written, reader.made);
-		const makers = makersIn(together, reader.aliases);
+		const makers = makersIn(together, reader.aliases, isOutside);
 		// Another round finds more only if there are more names, or more macros that can be called.
 		const isKnown =
 			countOf(reader.aliases) === countOf(before.aliases) &&
