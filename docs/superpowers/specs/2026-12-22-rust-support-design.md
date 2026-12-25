@@ -312,9 +312,10 @@ that an unproved call through an alias can have several, as described below:
   alias, also by one with parameters (`type Id<X> = X;`) or one that a macro writes.
   For a macro of the repo the rules and the arguments tell whether it may write an
   `impl` and which methods it may write, those of a trait that it may implement
-  included. Only a call of such a method is unproved. A macro of another crate may
-  add any method to what it is given and to an `impl` without a trait that it stands
-  in.
+  included. The rules are those of all macros of the repo with its name, also of one
+  that the call cannot name. Only a call of such a method is unproved. A macro of
+  another crate may add any method to what it is given and to an `impl` without a trait
+  that it stands in.
 - A trait object is a type of its own there, under each name of its trait and each
   alias. A call that matches a rule of a macro of the repo is written out, with the
   calls that it makes, and an `impl` in the result is read like one in the source. So
@@ -411,8 +412,16 @@ as the tokens that rustc gives to it, so a doc comment in the arguments is the
 attribute `#[doc = "..."]`. Its rules are tried against the arguments in their
 order, and the first one that certainly fits tells which names the call may define
 or bind. Where an earlier rule may fit and that cannot be told, each name in the
-arguments counts, and so does each name that one of the rules may write. When
-several macros of the repo have the name, each of them that takes the call counts.
+arguments counts, and so does each name that one of the rules may write.
+
+When several macros of the repo have the name, each counts that takes the call and that
+the call can name. A call can name the macros of its own crate, and of each crate that
+its own depends on, itself or through another one, those with `#[macro_export]` and
+those that such a macro or a proc macro may write. A file of two crates belongs to both.
+What the rules of a macro call is looked up in each crate that they may be written into.
+A macro counts everywhere where its crates do not show: when a call writes it, or when
+no crate reaches its file. The order of the definitions, `mod` blocks without
+`#[macro_use]` and paths to one of the macros are not weighed.
 
 A macro may define another one or give it another name with a `use` line, and may take
 the name or a part of the text from its call. A call that is matched to a rule, all

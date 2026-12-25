@@ -368,7 +368,7 @@ export type Meanings = {
 
 /** Whether the macro at `path` may be `include!`. Its file may be named by another macro, such as `env!`. */
 export const mayInclude = (
-	{ aliases }: Known,
+	{ aliases }: Pick<Known, "aliases">,
 	path: readonly string[],
 ): boolean => namesBehind(aliases, path.at(-1)!).has("include");
 

@@ -1122,6 +1122,202 @@ pub fn run() { info!(def, helper); helper(); }`,
 		},
 	);
 
+	const SAY_BIND = "macro_rules! say { ($m:ident, $n:ident) => { $m!($n); } }";
+	const SHOWS_Z = `${SAY} #[derive(Debug)] struct Z; impl Z { fn go(&self) {} } fn run() { let x = Z; say!("{:?}", x); x.go(); }`;
+	const RUN_SAY = `${YZ} fn run() { let x = Z; say!(bind, x); x.go(); }`;
+	const RUN_BARE = `use log::info; ${YZ} fn run() { let x = Z; info!(bind, x); x.go(); }`;
+	const CALLS_INNER = `macro_rules! say { ($m:ident, $n:ident) => { inner!($m, $n); } } macro_rules! inner { ($m:ident, $n:ident) => {} } ${RUN_SAY}`;
+
+	it.each([
+		[
+			"leads to log in doubt",
+			SHOWS_Z,
+			`${SAY} pub enum E { A } #[cfg(test)] mod tests { use super::*; fn f() { use self::E::*; } dep::none!{} }`,
+		],
+		["leads to another log", SHOWS_Z, `${SAY} use dep::log;`],
+		[
+			"leads to a module log",
+			SHOWS_Z,
+			`${SAY} mod log { pub use dep::g::info; }`,
+		],
+		["binds what it is given", `${SAY_NOTHING} ${RUN_SAY}`, SAY_BIND],
+		[
+			"has the name of one that the other calls",
+			CALLS_INNER,
+			SAY_BIND.replace("say", "inner"),
+		],
+		["has the name of one of log", RUN_BARE, SAY_BIND.replace("say", "info")],
+		["is exported", `${SAY_NOTHING} ${RUN_SAY}`, `#[macro_export] ${SAY_BIND}`],
+	])(
+		"follows a call past a macro of its name in a crate that it cannot reach, which %s",
+		async (_n, source, other) => {
+			const app = member("app", `dep = "1"\n${LOG}`, source);
+			const lib2 = member("lib2", `dep = "1"\n${LOG}`, other);
+			expect(await goBesideMacros(app, lib2)).toEqual(["app/src/lib.rs::Z.go"]);
+		},
+	);
+
+	it("follows a call past what a macro of its name defines in a crate that it cannot reach", async () => {
+		const files = workspace(
+			member(
+				"app",
+				"",
+				"macro_rules! decl { () => {} } fn go() {} fn run() { decl!(); go(); }",
+			),
+			member("lib2", "", "macro_rules! decl { () => { fn go() {} } }"),
+		);
+		expect(await callsOf(files, "app/src/lib.rs::run", "go")).toEqual([
+			"app/src/lib.rs::go",
+		]);
+	});
+
+	it("takes a macro of another crate for no private one of its name next door", async () => {
+		const files = workspace(
+			member(
+				"app",
+				'dep = "1"',
+				"#[macro_use] extern crate dep; use k::*; mod k { pub fn go() {} } code! { fn go() {} } fn run() { go(); }",
+			),
+			member("lib2", "", "macro_rules! code { ($($t:tt)*) => {} }"),
+		);
+		expect(await callsOf(files, "app/src/lib.rs::run", "go")).toEqual(["::go"]);
+	});
+
+	const BESIDE_OWN = `mod k { ${SAY_NOTHING} } ${RUN_SAY}`;
+	const EXPORTS = `#[macro_export] ${SAY_BIND}`;
+	const HAS_FILE = { "lib2/src/m.rs": SAY_BIND };
+	it.each<[string, string, Record<string, string>]>([
+		[
+			"is exported and brought by #[macro_use]",
+			`#[macro_use] extern crate lib2; ${BESIDE_OWN}`,
+			member("lib2", "", EXPORTS),
+		],
+		[
+			"is exported behind a cfg",
+			`use lib2::say; ${BESIDE_OWN}`,
+			member("lib2", "", `#[cfg_attr(x, macro_export)] ${SAY_BIND}`),
+		],
+		[
+			"is exported by a crate behind that one",
+			`use lib2::say; ${BESIDE_OWN}`,
+			{
+				...member("lib2", 'lib3 = { path = "../lib3" }', "pub use lib3::say;"),
+				...member("lib3", "", EXPORTS),
+			},
+		],
+		[
+			"is written by an exported one",
+			`lib2::mk!(); ${BESIDE_OWN}`,
+			member(
+				"lib2",
+				"",
+				`#[macro_export] macro_rules! mk { () => { ${SAY_BIND} } }`,
+			),
+		],
+		[
+			"has its name from a call",
+			`use lib2::say; ${BESIDE_OWN}`,
+			member(
+				"lib2",
+				"",
+				"macro_rules! mk { ($s:ident) => { #[macro_export] macro_rules! $s { ($m:ident, $n:ident) => { $m!($n); } } } } mk!(say);",
+			),
+		],
+		[
+			"has another one of its name around the exported call",
+			`macro_rules! inner { ($m:ident, $n:ident) => { $m!($n); } } ${YZ} fn run() { let x = Z; lib2::say!(bind, x); x.go(); }`,
+			member(
+				"lib2",
+				"",
+				"#[macro_export] macro_rules! say { ($($t:tt)*) => { inner!($($t)*); } } macro_rules! inner { ($($t:tt)*) => {} }",
+			),
+		],
+		[
+			"stands in a file of both crates",
+			`#[path = "../../lib2/src/m.rs"] #[macro_use] mod m; ${BESIDE_OWN}`,
+			{ ...member("lib2", "", "mod m;"), ...HAS_FILE },
+		],
+		[
+			"stands in a file that include! reads",
+			`#[macro_use] mod inc { include!("../../lib2/src/m.rs"); } ${BESIDE_OWN}`,
+			{ ...member("lib2", "", "mod m;"), ...HAS_FILE },
+		],
+		[
+			"stands in a file whose path is put together",
+			`#[macro_use] mod inc { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../lib2/src/m.rs")); } ${BESIDE_OWN}`,
+			{ ...member("lib2", "", "mod m;"), ...HAS_FILE },
+		],
+		[
+			"stands in a file that another one includes",
+			`#[macro_use] mod inc { include!("../../lib2/src/a.rs"); } ${BESIDE_OWN}`,
+			{
+				...member("lib2", "", "mod a; mod m;"),
+				"lib2/src/a.rs": 'include!("m.rs");',
+				...HAS_FILE,
+			},
+		],
+		[
+			"stands in a file of a line in a macro",
+			`dep::code! { #[path = "../../lib2/src/m.rs"] #[macro_use] mod m; } ${BESIDE_OWN}`,
+			{ ...member("lib2", "", "mod m;"), ...HAS_FILE },
+		],
+		[
+			"stands in a file of no crate",
+			BESIDE_OWN,
+			{ ...member("lib2", "", ""), "lib2/lost/m.rs": SAY_BIND },
+		],
+	])(
+		"follows a call to a macro of its name in another crate that %s",
+		async (_n, source, others) => {
+			const uses = `dep = "1"\n${USES_LIB2}`;
+			const app = member("app", uses, source);
+			expect(await goBesideMacros(app, others)).toEqual(["::go"]);
+		},
+	);
+
+	it.each([
+		["", "::go"],
+		[SAY_NOTHING, "app/tests/t.rs::Z.go"],
+	])(
+		"follows a call in a test to the macros of its target alone: '%s'",
+		async (own, want) => {
+			const files = {
+				...workspace(member("app", "", "mod m;")),
+				"app/src/m.rs": SAY_BIND,
+				"app/tests/t.rs": own
+					? `${own} ${RUN_SAY}`
+					: `#[path = "../src/m.rs"] #[macro_use] mod m; ${BESIDE_OWN}`,
+			};
+			expect(await callsOf(files, "app/tests/t.rs::run", "go")).toEqual([want]);
+		},
+	);
+
+	it.each([
+		["in a line of its own", "mod shared;", "::go"],
+		["in a macro of another crate", "cfg! { mod shared; }", "::go"],
+		[
+			"in a macro that is given its name",
+			"macro_rules! mods { ($($n:ident),*) => { $(mod $n;)* } } mods!(a, shared);",
+			"::go",
+		],
+		[
+			"nowhere",
+			'cfg! { shared::run("shared.rs"); }',
+			"app/src/shared.rs::Z.go",
+		],
+	])(
+		"follows a call in a file of two targets, which the library names %s, to the macros of both",
+		async (_n, line, want) => {
+			const files = {
+				...workspace(member("app", "", `${SAY_BIND} ${line}`)),
+				"app/src/main.rs": `${SAY_NOTHING} mod shared; fn main() {}`,
+				"app/src/shared.rs": RUN_SAY.replace("fn run", "pub fn run"),
+			};
+			const caller = "app/src/shared.rs::run";
+			expect(await callsOf(files, caller, "go")).toEqual([want]);
+		},
+	);
+
 	it("reads the rules of a crate of the repo that is named log", async () => {
 		const info = "macro_rules! info { ($m:ident, $x:ident) => { $m!($x); } }";
 		const files = {

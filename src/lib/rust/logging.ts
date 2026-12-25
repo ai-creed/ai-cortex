@@ -15,7 +15,7 @@ import {
 	type UseDecl,
 } from "./declarations.js";
 import { lexRust, plain, stringValue, type Token } from "./lexer.js";
-import { type Area, Areas, isShared } from "./macro-areas.js";
+import { type Area, type Areas, isShared } from "./macro-areas.js";
 import { useTreeEnd } from "./macro-fragments.js";
 import { type Known, mayLeave, rootOf } from "./macro-statements.js";
 import {
@@ -185,14 +185,30 @@ function targetsOf(
 	});
 }
 
-/** Tells the macros of `log` and `tracing` by the crate that their path, a `use` line or `Cargo.toml` leads to. */
+/**
+ * Tells the macros of `log` and `tracing` by the crate that their path, a `use` line or `Cargo.toml` leads to. `own`: the
+ * macros of the repo that can be called there.
+ */
 export type Logging = {
 	/** For a macro that the source calls by `path` at an offset of a file. */
-	isCalled: (file: FileDecls, at: number, path: readonly string[]) => boolean;
+	isCalled: (
+		file: FileDecls,
+		at: number,
+		path: readonly string[],
+		own: Known["own"],
+	) => boolean;
 	/** For what stands in the arguments of a macro that is called at an offset of a file. */
-	inArguments: (file: FileDecls, at: number) => Known["isLogging"];
+	inArguments: (
+		file: FileDecls,
+		at: number,
+		own: Known["own"],
+	) => Known["isLogging"];
 	/** For what stands in the rules of a macro at an offset of a file. No file: a call has written the macro. */
-	inRules: (file: FileDecls | undefined, at: number) => Known["isLogging"];
+	inRules: (
+		file: FileDecls | undefined,
+		at: number,
+		own: Known["own"],
+	) => Known["isLogging"];
 };
 
 /** As long as the imports are not resolved. */
@@ -206,6 +222,7 @@ export const NOT_LOGGING: Logging = {
 export function loggingIn(
 	graph: ModuleGraph,
 	known: Omit<Known, "isLogging">,
+	areas: Areas,
 ): Logging {
 	const files = [...graph.files.values()];
 	const { inside, outside } = known.roots;
@@ -229,7 +246,6 @@ export function loggingIn(
 			if (brought.name !== "*") addTo(byName, brought.name, brought);
 		}
 	}
-	const areas = new Areas(graph);
 	const inMacros = files.map((file) =>
 		writtenInMacros(file, macroTexts(file, areas.writesTokens(file))),
 	);
@@ -380,8 +396,13 @@ export function loggingIn(
 		}
 		return undefined;
 	};
-	const isBare = (name: string, file?: FileDecls, at = 0): boolean => {
-		if (known.own.has(name) || known.isMade(name)) return false;
+	const isBare = (
+		name: string,
+		own: Known["own"],
+		file?: FileDecls,
+		at = 0,
+	): boolean => {
+		if (own.has(name) || known.isMade(name)) return false;
 		return (
 			(file && isBrought(name, file, at)) ??
 			(!hasUnseen &&
@@ -399,18 +420,22 @@ export function loggingIn(
 		path: readonly string[],
 		area: Area,
 	): boolean => leadsInEach(path, area) && (!file || isAt(file, at, path));
-	const isBareInMacro = (name: string, file?: FileDecls, at?: number) =>
-		!othersInMacros.has(name) && isBare(name, file, at);
+	const isBareInMacro = (
+		name: string,
+		own: Known["own"],
+		file?: FileDecls,
+		at?: number,
+	) => !othersInMacros.has(name) && isBare(name, own, file, at);
 	return {
-		isCalled: (file, at, path) =>
-			path.length === 1 ? isBare(path[0], file, at) : isAt(file, at, path),
-		inArguments: (file, at) => (path) =>
+		isCalled: (file, at, path, own) =>
+			path.length === 1 ? isBare(path[0], own, file, at) : isAt(file, at, path),
+		inArguments: (file, at, own) => (path) =>
 			path.length === 1
-				? isBareInMacro(path[0], file, at)
+				? isBareInMacro(path[0], own, file, at)
 				: isHeld(file, at, path, areas.ofFile(file)),
-		inRules: (file, at) => (path) =>
+		inRules: (file, at, own) => (path) =>
 			path.length === 1
-				? isBareInMacro(path[0])
+				? isBareInMacro(path[0], own)
 				: isHeld(file, at, path, file ? areas.ofRules(file, at) : areas.all),
 	};
 }
