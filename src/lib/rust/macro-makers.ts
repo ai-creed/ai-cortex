@@ -33,6 +33,15 @@ export type Definition = {
 	writtenBy: "source" | "macro" | "call";
 	seenIn: readonly [start: number, end: number]; // where its file can call it by its name alone
 	rules?: readonly Rule[] | null; // null: not all of them can be read
+	takers?: readonly Taker[] | null; // see `takersOf`
+	key?: string; // its name and rules, to compare them with others
+};
+
+/** A file. `lineCalls`: the texts of its calls that give a macro a `use` line or a `macro_rules!`. */
+export type SourceText = {
+	file: string;
+	source: string;
+	lineCalls: () => readonly string[];
 };
 
 export type Definitions = ReadonlyMap<string, readonly Definition[]>;
@@ -94,6 +103,25 @@ export const mayNameMacros = (tokens: readonly Token[]): boolean =>
 		if (text === "macro_rules") return !isWhole(tokens, i);
 		return text === "use" && ["given", "part"].includes(useAt(tokens, i).kind);
 	});
+
+const isLine = (tokens: readonly Token[], i: number): boolean => {
+	const text = textAt(tokens, i);
+	return (
+		text === "macro_rules" || (text === "use" && textAt(tokens, i + 1) !== "<")
+	);
+};
+
+/** Whether a macro is given a `use` line or a `macro_rules!` in these tokens. */
+export function givesLines(tokens: readonly Token[]): boolean {
+	const around: boolean[] = []; // of each open bracket: whether a macro is given what is in it
+	for (const [i, { text }] of tokens.entries()) {
+		if (OPENERS.has(text))
+			around.push(around.at(-1) === true || textAt(tokens, i - 1) === "!");
+		else if (/^[)\]}]$/u.test(text)) around.pop();
+		else if (around.at(-1) === true && isLine(tokens, i)) return true;
+	}
+	return false;
+}
 
 /** Whether a word or metavariable may come at `at`, once the repetitions there are written. */
 function mayMeetName(tokens: Tokens, at: number, end: number): boolean {
@@ -164,6 +192,65 @@ function mayRename(
 	return false;
 }
 
+/** The brackets around each place in `list` for which `isWanted` holds, from outside in. Those of a repetition do not count. */
+function pathsIn(
+	list: Tokens,
+	from: number,
+	to: number,
+	isWanted: (i: number) => boolean,
+): Map<number, string> {
+	const found = new Map<number, string>();
+	const around: string[] = [];
+	for (let i = from; i < to; i++) {
+		const text = list.text(i);
+		if (OPENERS.has(text)) around.push(list.text(i - 1) === "$" ? "" : text);
+		else if (/^[)\]}]$/u.test(text)) around.pop();
+		else if (isWanted(i)) found.set(i, around.join(""));
+	}
+	return found;
+}
+
+/** A metavariable that takes tokens one by one: a word, any token or bracket, or all that is left. */
+type Taker = { path: string; kind: "word" | "any" | "run" };
+
+/** What the macro takes one by one, each with the brackets around it; null where that is not known. */
+function takersOf(definition: Definition): readonly Taker[] | null {
+	if (definition.takers !== undefined) return definition.takers;
+	const rules = textsOf(definition.tokens, definition.open);
+	const found = (rules ?? []).flatMap(({ matcher }) => {
+		const isTyped = (i: number): boolean =>
+			matcher.isVariable(i) && matcher.text(i + 2) === ":";
+		const paths = pathsIn(matcher, 1, matcher.list.length - 1, isTyped);
+		return [...paths].flatMap(([i, path]): Taker[] => {
+			const kind = matcher.text(i + 3);
+			if (kind === "ident") return [{ path, kind: "word" }];
+			// Anything else keeps together what it stands for.
+			if (kind !== "tt" && FRAGMENTS.has(kind)) return [];
+			return [{ path, kind: matcher.isRun(i) ? "run" : "any" }];
+		});
+	});
+	return (definition.takers = rules && found);
+}
+
+/** Whether the macro may take the words of a `use` line or a `macro_rules!` one by one. */
+export const takesApart = (definition: Definition): boolean =>
+	takersOf(definition)?.some(({ kind }) => kind !== "run") ?? true;
+
+/**
+ * Whether the macro may do so with a line that has the brackets `path` around it, or give it to one that does. `passes`:
+ * whether it calls such a macro.
+ */
+const mayTake = (
+	definition: Definition,
+	path: string,
+	passes: boolean,
+): boolean =>
+	takersOf(definition)?.some(
+		(taker) =>
+			(taker.kind !== "run" && taker.path === path) ||
+			(passes && taker.kind !== "word" && path.startsWith(taker.path)),
+	) ?? true;
+
 /** The first name of the path of the `use` line at `at`; undefined where it is given. */
 const rootAt = (tokens: Tokens, at: number): string | undefined =>
 	tokens.name(tokens.text(at + 1) === "::" ? at + 2 : at + 1);
@@ -183,6 +270,9 @@ type Makers = {
 	all: Set<string>; // define or rename one
 	naming: Set<string>; // may give one a name that they are given
 	joining: Set<string>; // write a `use` line if they are given the word
+	taking: Set<string>; // may take the words of a `use` line or a `macro_rules!` one by one
+	passing: Set<string>; // may give what they are given to one that does
+	lining: Set<string>; // may give such a line of their own to one that does
 };
 
 // Behind one of these a statement starts.
@@ -203,27 +293,64 @@ function makersIn(
 	const all = new Set<string>();
 	const naming = new Set<string>();
 	const joining = new Set<string>();
+	const taking = new Set<string>();
+	const passing = new Set<string>();
+	const lining = new Set<string>();
+	// The lines that a macro is given in the rules of `by`, each with a call around it.
+	const given: { by: string; tokens: Tokens; call: number; line: number }[] =
+		[];
 	const callers = new Map<string, Set<string>>();
 	const byText = new Map<Tokens, Map<number, string>>();
-	for (const { name, tokens, open } of [...definitions.values()].flat())
+	for (const definition of [...definitions.values()].flat()) {
+		const { name, tokens, open } = definition;
 		byText.set(tokens, (byText.get(tokens) ?? new Map()).set(open, name));
+		if (takesApart(definition)) taking.add(name);
+	}
 	for (const [tokens, names] of byText) {
-		const around: { name: string; open: number; end: number }[] = []; // the macros around `i`
+		// The macros around `i`. `calls`: those in its rules that are open. `rule`: where its next rule starts.
+		const around: {
+			name: string;
+			open: number;
+			end: number;
+			calls: number[];
+			rule: number;
+		}[] = [];
 		let start = 0;
 		let kinds: Names | undefined; // those in the outermost macro around `i`
 		for (let i = 0; i < tokens.list.length; i++) {
 			while (around.length > 0 && around.at(-1)!.end <= i) around.pop();
-			const by = around.at(-1)?.name;
+			const macro = around.at(-1);
+			const by = macro?.name;
+			if (macro?.rule === i) {
+				const arrow = (tokens.closers.get(i) ?? i) + 1;
+				if (tokens.text(i) === ";") macro.rule++;
+				else if (tokens.text(arrow) === "=>") {
+					// A macro does not write what it only matches.
+					macro.rule = (tokens.closers.get(arrow + 1) ?? arrow) + 1;
+					i = arrow - 1;
+					continue;
+				}
+			}
 			const name = names.get(i);
 			if (name !== undefined) {
 				const end = tokens.closers.get(i) ?? tokens.list.length;
 				if (around.length === 0) kinds = undefined;
-				around.push({ name, open: i, end });
+				around.push({ name, open: i, end, calls: [], rule: i + 1 });
 				if (by !== undefined) addName(callers, name, by);
 			}
 			const text = tokens.text(i);
 			if (BEFORE_STATEMENT.has(text)) start = i + 1;
-			if (by === undefined || !tokens.isWord(i)) continue;
+			if (macro === undefined || by === undefined) continue;
+			if (tokens.isVariable(i) && isCalled(tokens, i + 1)) {
+				passing.add(by);
+				macro.calls.push(i + 1);
+			}
+			if (!tokens.isWord(i)) continue;
+			if (isCalled(tokens, i)) macro.calls.push(i);
+			if (isLine(tokens.list, i))
+				for (const call of macro.calls)
+					if (i < (tokens.closers.get(call + 2) ?? 0))
+						given.push({ by, tokens, call, line: i });
 			if (text === "macro_rules") {
 				all.add(by);
 				if (!isWhole(tokens.list, i)) naming.add(by);
@@ -243,11 +370,35 @@ function makersIn(
 				if (definitions.has(named)) addName(callers, named, by);
 		}
 	}
-	// The sets grow while they are read.
-	for (const makers of [all, naming, joining])
-		for (const maker of makers)
-			for (const by of callers.get(maker) ?? []) makers.add(by);
-	return { all, naming, joining };
+	const addCallers = (macros: Set<string>): void => {
+		// The set grows while it is read.
+		for (const macro of macros)
+			for (const by of callers.get(macro) ?? []) macros.add(by);
+	};
+	addCallers(taking);
+	for (const macro of taking)
+		for (const by of callers.get(macro) ?? []) passing.add(by);
+	for (const { by, tokens, call, line } of given) {
+		if (lining.has(by) || !(taking.has(by) || passing.has(by))) continue;
+		const name = tokens.name(call);
+		const own = [...namesBehind(aliases, name ?? "")].flatMap(
+			(behind) => definitions.get(behind) ?? [],
+		);
+		const path = pathsIn(tokens, call + 3, line + 1, (i) => i === line);
+		const isTaken = own.some((definition) =>
+			mayTake(definition, path.get(line) ?? "", passing.has(definition.name)),
+		);
+		let isGiven = own.length === 0 || tokens.text(call - 1) === "$";
+		const end = tokens.closers.get(call + 2) ?? 0;
+		for (let i = call + 3; i < end && !isGiven; i++)
+			isGiven =
+				taking.has(tokens.name(i) ?? "") &&
+				!isCalled(tokens, i) &&
+				mayBeHanded(tokens, i);
+		if (isTaken || isGiven) lining.add(by);
+	}
+	for (const macros of [all, naming, joining, lining]) addCallers(macros);
+	return { all, naming, joining, taking, passing, lining };
 }
 
 const isCalled = (tokens: Tokens, i: number): boolean =>
@@ -263,6 +414,9 @@ type Places = {
 	loose: number[]; // makers that may be handed over
 	naming: number[]; // macros that may give another one its name, and parts of what does
 	parts: number[]; // a `macro_rules!` or `use` that is not whole, which a macro may put together
+	lines: number[]; // each `macro_rules!` and `use`
+	taking: number[]; // macros that may take one of those apart
+	lining: number[]; // macros that may give one of those to such a macro
 };
 
 /** Whether one of the places is between `from` and `to`. */
@@ -297,13 +451,15 @@ class CallReader {
 	readonly aliases: Map<string, Set<string>>;
 	readonly unshown = new Set<string>(); // the names that calls may give to a macro and do not show to which
 	isShown = true; // whether the calls show each macro that they define
+	readonly taking: ReadonlySet<string>; // the names of macros that may take a line apart
 
 	private readonly makers: ReadonlySet<string>;
 	private readonly naming: ReadonlySet<string>;
+	private readonly lining: ReadonlySet<string>;
 	private readonly texts: Text[] = [];
 	private readonly seen = new Set<string>(); // the macros in `made`, each with all that tells how it is read
 	private readonly marked: Marks = new Map(); // the calls that show nothing
-	private readonly handed: Marks = new Map(); // those of macros of another crate
+	private readonly handed: Marks = new Map(); // those of which not every word may be the name of a macro
 	private readonly unread = new Set<string>(); // the macros that such calls may run
 
 	constructor(private readonly before: Before) {
@@ -311,6 +467,8 @@ class CallReader {
 		this.aliases = new Map([...aliases].map(([k, v]) => [k, new Set(v)]));
 		this.makers = this.withAliases(makers.all);
 		this.naming = this.withAliases(makers.naming);
+		this.taking = this.withAliases(makers.taking);
+		this.lining = this.withAliases(makers.lining);
 	}
 
 	/** Some macros, and all names that they may have. */
@@ -330,7 +488,7 @@ class CallReader {
 	/** The names of the macros whose calls matter. */
 	names(): string[] {
 		const joining = this.withAliases(this.before.makers.joining);
-		return [...new Set([...this.makers, ...joining])];
+		return [...new Set([...this.makers, ...joining, ...this.lining])];
 	}
 
 	read(tokens: Tokens): void {
@@ -346,9 +504,18 @@ class CallReader {
 	}
 
 	private placesIn(tokens: Tokens): Places {
-		const places: Places = { makers: [], loose: [], naming: [], parts: [] };
+		const places: Places = {
+			makers: [],
+			loose: [],
+			naming: [],
+			parts: [],
+			lines: [],
+			taking: [],
+			lining: [],
+		};
 		for (let i = 0; i < tokens.list.length; i++) {
 			const text = tokens.text(i);
+			if (isLine(tokens.list, i)) places.lines.push(i);
 			const isPart =
 				text === "macro_rules"
 					? !isWhole(tokens.list, i)
@@ -361,7 +528,10 @@ class CallReader {
 				continue;
 			}
 			const name = tokens.name(i);
-			if (name === undefined || !this.makers.has(name)) continue;
+			if (name === undefined) continue;
+			if (this.taking.has(name)) places.taking.push(i);
+			if (this.lining.has(name)) places.lining.push(i);
+			if (!this.makers.has(name)) continue;
 			places.makers.push(i);
 			if (this.naming.has(name)) places.naming.push(i);
 			if (!isCalled(tokens, i) && mayBeHanded(tokens, i)) places.loose.push(i);
@@ -388,6 +558,7 @@ class CallReader {
 		if (this.seen.has(key)) return;
 		this.seen.add(key);
 		const name = plain(tokens.text(at));
+		if (this.isInSource(name, key)) return;
 		const list = this.made.get(name) ?? [];
 		this.made.set(name, list);
 		list.push({
@@ -397,6 +568,17 @@ class CallReader {
 			open,
 			writtenBy: "call",
 			seenIn: [0, 0],
+		});
+	}
+
+	/** Whether a call has only written a macro as it stands in its arguments. */
+	private isInSource(name: string, key: string): boolean {
+		return (this.before.written.get(name) ?? []).some((definition) => {
+			const { tokens, open, writtenBy } = definition;
+			if (writtenBy !== "source") return false;
+			const end = tokens.closers.get(open) ?? open;
+			definition.key ??= tokens.keyOf(open - 1, end);
+			return definition.key === key;
 		});
 	}
 
@@ -414,9 +596,18 @@ class CallReader {
 		const holds = (kind: keyof Places): boolean =>
 			hasOne(places[kind], from, to);
 		const isMaker = this.makers.has(name);
-		if (!isMaker && !holds("makers") && !holds("parts")) return;
+		const isLining = this.lining.has(name) || holds("lining");
+		const mayTakeLine =
+			(this.taking.has(name) || holds("taking")) && holds("lines");
+		if (!isMaker && !isLining && !mayTakeLine)
+			if (!holds("makers") && !holds("parts")) return;
 		const behind = [...namesBehind(aliases, name)];
 		const own = behind.flatMap((n) => callable.get(n) ?? []);
+		const takesLine =
+			isLining ||
+			(mayTakeLine &&
+				(holds("taking") || this.takesOne(own, tokens, from, to)));
+		if (!isMaker && !takesLine && !holds("makers") && !holds("parts")) return;
 		const isNaming = this.naming.has(name) || holds("naming");
 		if (own.length === 0 && !isMaker) {
 			// One of another crate is taken to write the calls that it is given as they are.
@@ -428,8 +619,24 @@ class CallReader {
 			open!.has(n) ||
 			written.get(n)?.some((d) => d.writtenBy === "macro") === true;
 		const isRead = this.writeOut(own, { tokens, budget }, from, to);
-		if (!isRead || (open && behind.some(isOther)))
-			this.giveUp(tokens, at, to, isNaming ? this.marked : null);
+		if (isRead && !(open && behind.some(isOther))) return;
+		const marks = isNaming ? this.marked : takesLine ? this.handed : null;
+		this.giveUp(tokens, at, to, marks);
+	}
+
+	/** Whether one of `macros` may take a line in the arguments apart. */
+	private takesOne(
+		macros: readonly Definition[],
+		tokens: Tokens,
+		from: number,
+		to: number,
+	): boolean {
+		if (macros.length === 0) return true;
+		const { passing } = this.before.makers;
+		const lines = pathsIn(tokens, from, to, (i) => isLine(tokens.list, i));
+		return [...new Set(lines.values())].some((path) =>
+			macros.some((macro) => mayTake(macro, path, passing.has(macro.name))),
+		);
 	}
 
 	/** Adds what the call becomes with each of `macros`. Tells whether the tokens show it. */
@@ -465,8 +672,9 @@ class CallReader {
 	}
 
 	private addUnread(name: string): void {
-		for (const at of namesBehind(this.before.aliases, name))
-			if (this.before.makers.naming.has(at)) this.unread.add(at);
+		const { aliases, makers } = this.before;
+		for (const at of namesBehind(aliases, name))
+			if (makers.naming.has(at) || makers.lining.has(at)) this.unread.add(at);
 	}
 
 	/** Whether another crate may give a macro the name at `i`. A call of a macro that is there without it stays a call. */
@@ -497,16 +705,19 @@ class CallReader {
 				}
 			}
 		// The set grows while it is read.
-		for (const macro of this.unread)
+		for (const macro of this.unread) {
+			const isNaming = this.before.makers.naming.has(macro);
 			for (const { tokens, open } of this.before.written.get(macro) ?? []) {
 				const end = tokens.closers.get(open) ?? tokens.list.length;
 				let givenUntil = open;
 				for (let i = open; i < end; i++) {
 					if (tokens.text(i) === "!")
 						givenUntil = Math.max(givenUntil, tokens.closers.get(i + 1) ?? 0);
-					add(tokens, i, i < givenUntil);
+					const isName = isNaming || this.mayBeNew(tokens, i);
+					add(tokens, i, i < givenUntil && isName);
 				}
 			}
+		}
 	}
 }
 
@@ -538,7 +749,7 @@ function fromSource(definitions: Definitions): Definitions {
  */
 export function madeBy(
 	written: Definitions,
-	files: Iterable<{ file: string; source: string }>,
+	files: Iterable<SourceText>,
 	aliases: Names,
 	isOutside: (root: string) => boolean,
 ): Made {
@@ -546,6 +757,15 @@ export function madeBy(
 	for (const { file, tokens } of [...written.values()].flat())
 		read.set(file, tokens);
 	const all = [...files];
+	const lineCalls = new Map<SourceText, readonly string[]>();
+	const lineCallsIn = (at: SourceText): readonly string[] => {
+		const found = lineCalls.get(at) ?? at.lineCalls();
+		lineCalls.set(at, found);
+		return found;
+	};
+	const givesLine = (at: SourceText, taking: readonly string[]): boolean =>
+		taking.length > 0 &&
+		lineCallsIn(at).some((text) => taking.some((name) => text.includes(name)));
 	for (const { file, source } of all)
 		if (!read.has(file) && source.includes("macro_rules"))
 			read.set(file, Tokens.of(source));
@@ -559,17 +779,27 @@ export function madeBy(
 		open: null,
 	};
 	const { makers } = before;
+	const taking = [...new CallReader(before).taking];
 	const isMaking =
-		makers.all.size + makers.joining.size > 0 ||
-		[...read.values()].some(({ list }) => mayNameMacros(list));
+		makers.all.size + makers.joining.size + makers.lining.size > 0 ||
+		[...read.values()].some(({ list }) => mayNameMacros(list)) ||
+		all.some((at) => givesLine(at, taking));
 	if (!isMaking) return { definitions: written, aliases, mayBe: () => false };
+	/** Whether there are as many macros whose calls matter. */
+	const areSame = (a: Makers, b: Makers): boolean =>
+		a.all.size === b.all.size &&
+		a.lining.size === b.lining.size &&
+		(a.taking.size === b.taking.size ||
+			all.every((at) => lineCallsIn(at).length === 0));
 	for (let round = 0; round < MOST_STEPS; round++) {
 		const reader = new CallReader(before);
 		const names = reader.names();
-		for (const { file, source } of all) {
-			let tokens = read.get(file);
-			if (!tokens && names.some((name) => source.includes(name)))
-				read.set(file, (tokens = Tokens.of(source)));
+		const taking = [...reader.taking];
+		for (const at of all) {
+			const isIn = (name: string): boolean => at.source.includes(name);
+			let tokens = read.get(at.file);
+			if (!tokens && (names.some(isIn) || givesLine(at, taking)))
+				read.set(at.file, (tokens = Tokens.of(at.source)));
 			if (tokens) reader.read(tokens);
 		}
 		reader.finish();
@@ -580,7 +810,7 @@ export function madeBy(
 		const isKnown =
 			countOf(reader.aliases) === countOf(before.aliases) &&
 			(countOf(reader.made) === countOf(made) ||
-				(isShown && makers.all.size === before.makers.all.size));
+				(isShown && areSame(makers, before.makers)));
 		made = reader.made;
 		if (isKnown && (isShown || unshown.size === before.open?.size))
 			return {

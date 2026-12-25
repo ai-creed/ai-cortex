@@ -156,6 +156,13 @@ export class Tokens {
 		return open !== undefined && this.text(open - 1) === "$" ? open : undefined;
 	}
 
+	/** Whether the metavariable at `i` of a matcher is all that a repetition holds: `$($t:tt)*`. */
+	isRun(i: number): boolean {
+		return (
+			this.repetitionTo(i + 4) === i - 1 && /^[*+]$/u.test(this.text(i + 5))
+		);
+	}
+
 	/** Whether what stands at `i` defines, renames or calls a macro. */
 	makesMacros(i: number): boolean {
 		const text = this.text(i);

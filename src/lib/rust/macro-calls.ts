@@ -8,9 +8,11 @@ import { type Budget, budgetFor, expand, textsOf } from "./macro-expansion.js";
 import {
 	type Definition,
 	type Definitions,
+	givesLines,
 	madeBy,
 	mayNameMacros,
 	rulesOf,
+	takesApart,
 } from "./macro-makers.js";
 import {
 	addCall,
@@ -85,10 +87,10 @@ function matchedIn(tokens: Tokens): Map<string, Matched> {
 	const found = new Map<string, Matched>();
 	for (let i = 0; i < tokens.list.length; i++) {
 		if (tokens.text(i) !== "$" || tokens.text(i + 2) !== ":") continue;
-		const isRun =
-			tokens.repetitionTo(i + 4) === i - 1 &&
-			["*", "+"].includes(tokens.text(i + 5));
-		found.set(plain(tokens.text(i + 1)), { kind: tokens.text(i + 3), isRun });
+		found.set(plain(tokens.text(i + 1)), {
+			kind: tokens.text(i + 3),
+			isRun: tokens.isRun(i),
+		});
 	}
 	return found;
 }
@@ -128,10 +130,7 @@ function maySplit(tokens: Tokens): boolean {
 		if (tokens.text(i) !== "$" || tokens.text(i + 2) !== ":") continue;
 		const kind = tokens.text(i + 3);
 		if (kind !== "ident" && kind !== "tt") continue;
-		const isRun =
-			tokens.repetitionTo(i + 4) === i - 1 &&
-			["*", "+"].includes(tokens.text(i + 5));
-		if (kind === "tt" && isRun) continue;
+		if (kind === "tt" && tokens.isRun(i)) continue;
 		// A `tt` may be the `::` itself.
 		if (kind === "tt" && !isFirst(tokens, i)) return true;
 		if (tokens.text(i - 1) === "::" || mayMatchSeparator(tokens, i + 4))
@@ -225,15 +224,23 @@ export function listedMacrosMade(
 	for (const { tokens } of files)
 		for (const [name, original] of renamedIn(tokens))
 			aliases.set(name, (aliases.get(name) ?? new Set()).add(original));
-	const isMaking = files.some(({ tokens }) => mayNameMacros(tokens));
+	const definitions = definitionsOf(files);
+	const isMaking =
+		files.some(({ tokens }) => mayNameMacros(tokens)) ||
+		([...definitions.values()].flat().some(takesApart) &&
+			files.some(({ tokens }) => givesLines(tokens)));
 	const listed = [...LISTED_MACROS].filter(
 		(name) => isMaking || aliases.has(name),
 	);
 	if (listed.length === 0) return [];
 	const modules = new Set(files.flatMap(({ tokens }) => modulesIn(tokens)));
 	const made = madeBy(
-		definitionsOf(files),
-		files,
+		definitions,
+		files.map(({ file, source, tokens }) => ({
+			file,
+			source,
+			lineCalls: () => (givesLines(tokens) ? [source] : []),
+		})),
 		aliases,
 		(root) => STD_CRATES.has(root) && !modules.has(root) && !aliases.has(root),
 	);
@@ -612,7 +619,15 @@ function macrosOf(graph: ModuleGraph): Macros {
 		(STD_CRATES.has(root) || roots.outside.has(root)) &&
 		!roots.inside.has(root) &&
 		!renamed.has(root);
-	const made = madeBy(source, files, renamed, isOutside);
+	const sources = files.map(({ file, source, tree }) => ({
+		file,
+		source,
+		lineCalls: () =>
+			nodesOf(tree, "macro_invocation")
+				.map((node) => textIn(source, node))
+				.filter((text) => /\b(?:use|macro_rules)\b/u.test(text)),
+	}));
+	const made = madeBy(source, sources, renamed, isOutside);
 	const { definitions, aliases, mayBe: isMade } = made;
 	const taken = new Set(files.flatMap((file) => [...takenIn(file, roots)]));
 	const own = new Set(definitions.keys());

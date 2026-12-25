@@ -707,6 +707,98 @@ describe("a macro that gets its name or its text from a call", () => {
 		},
 	);
 
+	const TAKES_USE =
+		"macro_rules! two { ($u:tt $a:ident :: $b:ident; $n:ident) => { $u $a::$b as $n; } }";
+	const TAKES_RULES =
+		"macro_rules! two { ($m:ident! $x:ident $r:tt $n:ident) => { $m! $n { ($e:expr) => {} } } }";
+	it.each([
+		["a use line", TAKES_USE, "two!(use q::drop_it; bail);"],
+		["a definition", TAKES_RULES, "two!(macro_rules! x {} bail);"],
+		[
+			"a use line through a second macro",
+			`${TAKES_USE} macro_rules! one { ($($t:tt)*) => { two!($($t)*); } }`,
+			"one!(use q::drop_it; bail);",
+		],
+		[
+			"a definition through a second macro",
+			`${TAKES_RULES} macro_rules! one { ($($t:tt)*) => { two!($($t)*); } }`,
+			"one!(macro_rules! x {} bail);",
+		],
+		[
+			"a use line that a second macro writes",
+			`${TAKES_USE} macro_rules! one { () => { two!(use q::drop_it; bail); } }`,
+			"one!();",
+		],
+		[
+			"a definition that a second macro writes",
+			`${TAKES_RULES} macro_rules! one { () => { two!(macro_rules! x {} bail); } }`,
+			"one!();",
+		],
+		[
+			"a use line, given to another crate with its macro",
+			TAKES_USE,
+			"dep::m! { two!(use q::drop_it; bail); }",
+		],
+		[
+			"a use line, given to a macro with its macro",
+			`${TAKES_USE} ${RUN}`,
+			"run!(two use q::drop_it; bail);",
+		],
+		[
+			"a use line that it is not matched with",
+			"macro_rules! two { ($($l:lifetime)? $u:tt $a:ident :: $b:ident; $n:ident) => { $u $a::$b as $n; } }",
+			"two!(use q::drop_it; bail);",
+		],
+		[
+			"a use line in brackets that a second macro writes",
+			"macro_rules! two { ({ $u:tt $a:ident :: $b:ident; } $n:ident) => { $u $a::$b as $n; } } macro_rules! one { ($n:ident) => { two!({ use q::drop_it; } $n); } }",
+			"one!(bail);",
+		],
+		[
+			"a use line in brackets that a macro hands on",
+			"macro_rules! two { ({ $u:tt $a:ident :: $b:ident; } $n:ident) => { $u $a::$b as $n; } } macro_rules! one { ($g:tt $n:ident) => { two!($g $n); } } macro_rules! top { ($n:ident) => { one!({ use q::drop_it; } $n); } }",
+			"top!(bail);",
+		],
+		[
+			"a use line that a macro writes which another one defines",
+			`${TAKES_USE} macro_rules! mk { ($m:ident) => { macro_rules! $m { ($n:ident) => { two!(use q::drop_it; $n); } } } } mk!(top);`,
+			"top!(bail);",
+		],
+		[
+			"a use line for a macro that another one defines",
+			"macro_rules! mk { ($m:ident $d:tt) => { macro_rules! $m { ($d u:tt $d a:ident :: $d b:ident; $d n:ident) => { $d u $d a::$d b as $d n; } } } } mk!(two $);",
+			"two!(use q::drop_it; bail);",
+		],
+	])(
+		"may drop its arguments where a macro takes apart %s",
+		async (_n, macros, call) => {
+			const rows = await probe(
+				`${DROP} ${macros} ${call}`,
+				"bail!(helper());",
+				"helper",
+			);
+			expect(rows).toEqual(["::helper"]);
+		},
+	);
+
+	it.each([
+		["items", "($($i:item)*) => { $($i)* }"],
+		["tokens", "($($t:tt)*) => { $($t)* }"],
+		["tokens behind a mark", "(@ $($t:tt)*) => { $($t)* }"],
+		[
+			"one token after the other",
+			"() => {}; ($t:tt $($r:tt)*) => { $t same!($($r)*); }",
+		],
+	])(
+		"is the one of the source where a macro is given it among %s",
+		async (_n, rule) => {
+			const mark = rule.includes("@") ? "@" : "";
+			const macros = `macro_rules! same { ${rule} } same! { ${mark} use util::go; macro_rules! show { () => {} } }`;
+			const body = "show!(); go(); println!(); helper();";
+			expect(await probe(macros, body, "helper")).toEqual([at("helper")]);
+		},
+	);
+
 	it.each([
 		["a macro", "def bail"],
 		["a macro and its arguments", "def (bail)"],
