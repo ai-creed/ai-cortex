@@ -1,8 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import type { SymbolKind } from "../../models.js";
 import type { Decl, FileDecls } from "../declarations.js";
-import { LOGGING } from "../macro-bindings.js";
-import { macrosBehind } from "../macro-calls.js";
+import { macrosBehind, mayBeUnread } from "../macro-calls.js";
 import { MOST_STEPS } from "../macro-statements.js";
 import { Tokens } from "../macro-tokens.js";
 import {
@@ -17,9 +16,7 @@ import { isConditional } from "../module-lookup.js";
 import { type ModuleGraph, resolvePath, type Scope } from "../modules.js";
 import { nodesOf } from "../nodes.js";
 import { STD_CRATES } from "../prelude.js";
-import { LISTED_MACROS } from "../source.js";
 import { mayBeAlias, words } from "../std-table.js";
-import { PLAIN_MACROS } from "./open.js";
 
 /** What the body of a trait holds that a macro writes. */
 type Body = {
@@ -256,19 +253,17 @@ function generatedIn(
 	files: readonly FileDecls[],
 ): Omit<Aliases, "written" | "hidden"> {
 	const traits = new Map<string, Body>();
-	const bodies = new Set<string>();
 	const writers = new Map<string, string[]>(); // the macros by the functions that they may write
 	const callers = new Map<string, string[]>();
 	const calls: { name: string; named: Named; atModule: boolean }[] = [];
-	const naming: string[] = [];
-	const defining: string[] = [];
+	const namers: string[] = []; // the macros that give an alias the name that they are given
+	const definers: string[] = []; // those that give it to a type of their own
 	const generated = new Set<string>();
 	const types = new Set<string>();
 	const define = (name: string, named: Named): void => {
-		bodies.add(name);
 		for (const written of named.functions) addTo(writers, written, name);
-		if (named.aliases.has("$")) naming.push(name);
-		if (named.types.has("$")) defining.push(name);
+		if (named.aliases.has("$")) namers.push(name);
+		if (named.types.has("$")) definers.push(name);
 		for (const called of named.called) {
 			for (const macro of macrosBehind(graph, called))
 				addTo(callers, macro, name);
@@ -297,27 +292,31 @@ function generatedIn(
 	}
 	for (const { decls } of files)
 		for (const d of decls) if (OWN_KINDS.has(d.kind)) types.add(d.name);
-	const isUnread = (name: string): boolean =>
-		!bodies.has(name) &&
-		!PLAIN_MACROS.has(name) &&
-		!LISTED_MACROS.has(name) &&
-		!LOGGING.has(name);
-	const mayName = withCallers(naming, callers);
-	const mayDefine = withCallers(defining, callers);
+	const isUnread = (name: string): boolean => mayBeUnread(graph, name);
+	/** Whether what is called `name` may be one of `macros`. */
+	const mayBe = (macros: ReadonlySet<string>, name: string): boolean =>
+		[...macrosBehind(graph, name)].some((macro) => macros.has(macro));
+	const naming = withCallers(namers, callers);
+	const defining = withCallers(definers, callers);
 	const unread = withCallers([...callers.keys()].filter(isUnread), callers);
 	for (const { name, named } of calls)
-		if (mayDefine.has(name) && !mayName.has(name))
+		if (mayBe(defining, name) && !mayBe(naming, name))
 			for (const word of named.all) types.add(word);
 	for (const { name, named, atModule } of calls) {
-		const isRead = !unread.has(name) && !(atModule && isUnread(name));
-		if (isRead && !mayName.has(name)) continue;
+		const mayName = mayBe(naming, name);
+		const isRead = !mayBe(unread, name) && !(atModule && isUnread(name));
+		if (isRead && !mayName) continue;
 		// What a macro of another crate makes of a name does not show, but most calls only mention the types they hold.
-		const own = mayName.has(name) ? named.types : types;
+		const own = mayName ? named.types : types;
 		for (const word of named.all) if (!own.has(word)) generated.add(word);
 	}
-	for (const { names, called } of traits.values())
-		if ([...called].some((name) => unread.has(name) || isUnread(name)))
+	for (const { names, called } of traits.values()) {
+		if ([...called].some((name) => mayBe(unread, name) || isUnread(name)))
 			names.add("$");
+		// The set grows while it is read.
+		for (const name of called)
+			for (const macro of macrosBehind(graph, name)) called.add(macro);
+	}
 	const known = new Map<string, Set<string>>();
 	const writersOf = (name: string): Set<string> => {
 		const found =

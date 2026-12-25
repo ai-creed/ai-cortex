@@ -498,6 +498,11 @@ function textsRead(
 	const naming = new Map<string, string[]>();
 	const byFile = new Map<Tokens, Definition[]>();
 	const attributes = new Map<string, Set<string>>();
+	const macrosNamed = (word: string): string[] => {
+		const isAlias = known.aliases.has(word);
+		const behind = isAlias ? [...namesBehind(known.aliases, word)] : [word];
+		return behind.filter((name) => definitions.has(name));
+	};
 	for (const [name, list] of definitions) {
 		attributes.set(name, new Set());
 		for (const definition of list) addTo(byFile, definition.tokens, definition);
@@ -521,19 +526,14 @@ function textsRead(
 				const word = tokens.name(i);
 				if (word !== undefined)
 					names.set(by, (names.get(by) ?? new Set()).add(word));
-				const named = name ?? word;
-				if (named !== undefined && definitions.has(named))
-					addTo(naming, named, by);
-				const to = tokens.closers.get(i + 2);
-				if (
-					word !== undefined &&
-					definitions.has(word) &&
-					tokens.text(i + 1) === "!" &&
-					to !== undefined &&
-					i >= (readTo.get(word) ?? 0)
-				) {
-					addTo(calls, word, { by, tokens, from: i + 3, to });
-					readTo.set(word, to);
+				if (name !== undefined) addTo(naming, name, by);
+				const isCall = tokens.text(i + 1) === "!";
+				const to = isCall ? tokens.closers.get(i + 2) : undefined;
+				for (const macro of word === undefined ? [] : macrosNamed(word)) {
+					addTo(naming, macro, by);
+					if (to === undefined || i < (readTo.get(macro) ?? 0)) continue;
+					addTo(calls, macro, { by, tokens, from: i + 3, to });
+					readTo.set(macro, to);
 				}
 			}
 			if (name !== undefined)
@@ -935,6 +935,15 @@ export const macrosBehind = (
 	graph: ModuleGraph,
 	name: string,
 ): ReadonlySet<string> => namesBehind(macrosOf(graph).aliases, name);
+
+/** Whether what is called `name` somewhere in the repo may be a macro of which nothing shows what it writes. */
+export function mayBeUnread(graph: ModuleGraph, name: string): boolean {
+	const all = macrosOf(graph);
+	const { own, isUnread } = meaningsOf(all, [name]);
+	return (
+		isUnread || own.some((n) => all.definitions.get(n)?.some((d) => d.isNested))
+	);
+}
 
 /** Whether a macro of the repo runs no other than those whose rules are read. */
 export function isRead(graph: ModuleGraph, macro: string): boolean {

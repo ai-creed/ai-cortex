@@ -700,6 +700,87 @@ macro_rules! own_more { () => { fn go(&self) {} fn more(&self) {} } }`;
 	});
 });
 
+describe("a type that a macro of the repo is given under another name", () => {
+	const Q = `mod q {
+macro_rules! imp { ($t:ty) => { impl $t { pub fn go(&self) {} } } }
+macro_rules! oth { ($t:ty) => { impl $t { pub fn other(&self) {} } } }
+macro_rules! al { ($a:ident, $t:ty) => { type $a = $t; } }
+macro_rules! named { ($n:ident) => { fn $n(&self) {} } }
+pub(crate) use {imp, oth, al, named}; }`;
+	// Those of std add nothing to a type, those of a log crate neither.
+	const NAMES =
+		"assert debug_assert_eq concat thread_local include env stringify format_args println vec column info v".split(
+			" ",
+		);
+
+	it.each(NAMES)("may get the method by one that is called %s", async (as) => {
+		const by = (macro: string): Promise<string[]> =>
+			goBeside(`${Q} use q::${macro} as ${as}; ${as}!(K);`);
+		expect(await by("imp")).toEqual(["::go"]);
+		expect(await by("oth")).toEqual(["src/lib.rs::K.go"]);
+	});
+
+	const FORMS = table(`
+		in a body | use q::@ as #; fn chk() { #!(K); }
+		in rules | use q::@ as #; macro_rules! a { ($t:ty) => { #!($t); } } a!(K);
+		in the rules of a renamed one | use q::@ as #; macro_rules! a { ($t:ty) => { #!($t); } } use a as w; macro_rules! b { ($t:ty) => { w!($t); } } b!(K);
+		under a second name | use q::@ as x; use x as #; macro_rules! a { ($t:ty) => { #!($t); } } a!(K);`);
+
+	it.each(
+		FORMS.flatMap(([form, items]) => [
+			[form, "imp", items, "::go"],
+			[form, "oth", items, "src/lib.rs::K.go"],
+		]),
+	)("gets what one writes %s: %s", async (_n, macro, items, to) => {
+		for (const as of ["v", "env"]) {
+			const called = items.replaceAll("@", macro).replaceAll("#", as);
+			expect(await goBeside(`${Q} ${called}`)).toEqual([to]);
+		}
+	});
+
+	it("may get the method by one in rules that name the type", async () => {
+		const items =
+			"use q::imp as env; macro_rules! a { () => { env!(K); } } a!();";
+		expect(await goBeside(`${Q} ${items}`)).toEqual(["::go"]);
+	});
+
+	it.each(NAMES)("may get it by an alias of one called %s", async (as) => {
+		const impl = "impl Q { pub fn go(&self) {} }";
+		for (const items of [
+			`${as}!(Q, K);`,
+			`macro_rules! a { ($t:ty) => { ${as}!(Q, $t); } } a!(K);`,
+		])
+			expect(
+				await goBeside(`${Q} use q::al as ${as}; ${items} ${impl}`),
+			).toEqual(["::go"]);
+	});
+
+	it.each(NAMES)("may get a trait whose method %s writes", async (as) => {
+		const deref =
+			"pub struct J; impl J { pub fn go(&self) {} } pub struct K; impl std::ops::Deref for K { type Target = J; fn deref(&self) -> &J { &J } }";
+		const items = `${Q} ${deref} use q::named as ${as}; macro_rules! def { () => { pub trait Go { ${as}!(go); } } } def!(); macro_rules! im { ($t:ty) => { impl Go for $t {} } } im!(K);`;
+		expect(await run(items, "K.go();", "go")).toEqual(["::go"]);
+	});
+});
+
+describe("a type in the arguments of a macro of std", () => {
+	it("may get the method by an impl there", async () => {
+		const items =
+			"thread_local! { static X: u8 = { impl K { pub fn go(&self) {} } 0 } }";
+		expect(await goBeside(items)).toEqual(["::go"]);
+	});
+
+	it.each([
+		"thread_local! { static X: K = K; }",
+		"thread_local! { static X: u8 = { K.go(); 0 } }",
+		"thread_local! { static X: fn(K) -> Box<dyn Fn()> = { fn go(_: K) -> Box<dyn Fn()> { make() } go } }",
+		"const X: () = assert!(std::mem::size_of::<K>() == 0);",
+		"const X: &str = concat!(stringify!(K.go()), 1);",
+	])("gets no method by %s", async (items) => {
+		expect(await goBeside(items)).toEqual(["src/lib.rs::K.go"]);
+	});
+});
+
 describe("a type that a macro is given whose rules are not read", () => {
 	const OPEN = table(`
 		one of another crate | mod none {} | dep::mk!(K);

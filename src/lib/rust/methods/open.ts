@@ -35,11 +35,6 @@ import {
 	type TraitImpl,
 } from "./method-index.js";
 
-// Macros of std that add no `impl` whatever they are given.
-export const PLAIN_MACROS = words(
-	"assert assert_eq assert_ne debug_assert debug_assert_eq debug_assert_ne compile_error concat thread_local include include_str include_bytes env option_env stringify format_args",
-);
-
 /**
  * A macro call. `macros`: those of the repo that it may run. `words`: all that is in its arguments. Or the rules of a
  * macro, where `macros` is null: any call may give them the name of a method.
@@ -228,7 +223,6 @@ function unparsed(node: Node): Node[] {
 function addGiven(
 	index: MethodIndex,
 	file: FileDecls,
-	ownMacros: ReadonlySet<string>,
 	originals: Originals,
 	into: Openness,
 ): void {
@@ -279,16 +273,11 @@ function addGiven(
 			if (writers.length > 0 || aliases.length > 0)
 				into.renamed.push({ aliases, words, writers });
 		}
-		const isPlain =
-			!isTooDeep(node) &&
-			isInFunction(node) &&
-			!mayImplement(graph, file, node);
-		// An `impl` in a body holds everywhere, so a call there is passed over only if all that it runs is read.
-		if (macros && isPlain) continue;
-		const called = node.childForFieldName("macro");
-		const name = called ? namesIn(textIn(file.source, called)).at(-1) : "";
-		if (macros && name && PLAIN_MACROS.has(name) && !ownMacros.has(name))
-			continue;
+		const isValue = !isTooDeep(node) && !mayImplement(graph, file, node);
+		const isPlain = isValue && isInFunction(node);
+		// An `impl` in a body holds everywhere, so a call there is passed over only if all that it runs is read. One of std
+		// that runs none of the repo writes nothing of its own.
+		if (macros && (isPlain || (isValue && macros.length === 0))) continue;
 		if (!given) continue;
 		if (macros) addShown({ macros, words });
 		// Most macros in a body are given values or code, which name types for other reasons.
@@ -315,14 +304,9 @@ function read(index: MethodIndex): Openness {
 	};
 	const { keys, names, given, fills, rules, doubts } = open;
 	const files = [...graph.files.values()];
-	const ownMacros = new Set(
-		files.flatMap((f) =>
-			f.decls.filter((d) => d.kind === "macro").map((d) => d.name),
-		),
-	);
 	const originals = originalsIn(files);
 	for (const file of files) {
-		addGiven(index, file, ownMacros, originals, open);
+		addGiven(index, file, originals, open);
 		for (const decl of file.decls)
 			if (
 				(decl.kind === "struct" || decl.kind === "enum") &&

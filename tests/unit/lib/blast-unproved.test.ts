@@ -515,6 +515,15 @@ it.each<[string, Record<string, string>, string, (number | string)[], string?]>(
 			UNPROVED,
 		],
 		[
+			"a method beside one that a macro with the name of one of std writes",
+			{
+				[LIB]:
+					"mod q { macro_rules! imp { ($t:ty) => { impl $t { pub fn go(&self) {} } } } pub(crate) use imp; }\npub struct K;\npub trait U { fn go(&self) {} }\nimpl U for K {}\nuse q::imp as assert;\nassert!(K);\nfn run() { K.go(); }\n",
+			},
+			"U.go",
+			UNPROVED,
+		],
+		[
 			"a method that a function in the arguments of a macro calls",
 			{
 				[LIB]:
