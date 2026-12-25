@@ -237,11 +237,10 @@ export function lexRust(
 	return tokens;
 }
 
-export function isIdentifier(token: Token): boolean {
-	return (
-		token.end - token.start === token.text.length &&
-		IDENTIFIER_START.test(token.text)
-	);
+export function isIdentifier({ start, end, text }: Token): boolean {
+	if (end - start !== text.length) return false;
+	const first = text.charCodeAt(0);
+	return first > ASCII ? IDENTIFIER_START.test(text) : WORD_STARTS.has(first);
 }
 
 /** The name that a word writes: `r#go` and `go` are one name. */

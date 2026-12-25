@@ -275,6 +275,23 @@ function importedAt(
 	return found;
 }
 
+/** `source` with the characters of `written` at their offsets. */
+function replacedIn(
+	source: string,
+	written: ReadonlyMap<number, string>,
+): string {
+	let text = "";
+	let done = 0;
+	for (const at of [...written.keys()].sort((a, b) => a - b)) {
+		text += source.slice(done, at) + written.get(at)!;
+		done = at + 1;
+	}
+	return text + source.slice(done);
+}
+
+// The only words at which `maskRust` changes something.
+const MASKED_WORDS = new Set([...LISTED_MACROS, "unsafe", "extern", "raw"]);
+
 /**
  * Rewrites `source` so that the grammar reads the arguments of the listed macros as code. No character moves, and names
  * must still be read from `source`.
@@ -289,20 +306,23 @@ export function maskRust(
 	patterns: readonly { from: number; to: number }[]; // of `matches!`, which the grammar does not get to see
 	typeStarts: ReadonlySet<number>; // for `parseRust`
 } {
-	const out = source.split("");
+	const written = new Map<number, string>(); // the characters that stand in place of those of the source
 	const macros = new Map<number, string>();
 	const pairs = matchingBrackets(tokens);
-	const attributes = attributeEnds(tokens, pairs);
+	let attributes: ReadonlySet<number> | undefined;
+	const endsAttribute = (at: number): boolean =>
+		(attributes ??= attributeEnds(tokens, pairs)).has(at);
 	const others = importedAt(tokens, pairs, repoMacros);
 	const blanked: { from: number; to: number }[] = [];
 	const blank = (from: number, to: number): void => {
 		for (let i = from; i < to; i++) {
-			if (out[i] !== "\n" && out[i] !== "\r") out[i] = " ";
+			if (source[i] !== "\n" && source[i] !== "\r") written.set(i, " ");
 		}
 	};
 
 	tokens.forEach((token, i) => {
 		if (
+			!MASKED_WORDS.has(token.text) ||
 			!isIdentifier(token) ||
 			blanked.some(({ from, to }) => token.start >= from && token.start < to)
 		)
@@ -350,7 +370,7 @@ export function maskRust(
 			next !== "const" &&
 			next !== "mut"
 		) {
-			out[token.end - 1] = MARK;
+			written.set(token.end - 1, MARK);
 		}
 
 		if (!LISTED_MACROS.has(token.text)) return;
@@ -369,7 +389,7 @@ export function maskRust(
 				previous === "{" ||
 				previous === "}" ||
 				previous === ";" ||
-				attributes.has(start - 1);
+				endsAttribute(start - 1);
 			const isArm = previous === "=>" && !OPERATORS.has(following.text);
 			// Anywhere else, as in front of the block of an `if`, the code goes on.
 			if (isStatement || isArm) {
@@ -381,16 +401,16 @@ export function maskRust(
 					(c) => c === " " || c === "\t",
 				);
 				if (at === undefined) return;
-				out[at] = isStatement ? ";" : ",";
+				written.set(at, isStatement ? ";" : ",");
 			}
 		}
 
 		const isVec = token.text === "vec";
-		out[open.start] = isVec ? "[" : "(";
-		out[close.start] = isVec ? "]" : ")";
+		written.set(open.start, isVec ? "[" : "(");
+		written.set(close.start, isVec ? "]" : ")");
 		macros.set(open.start, token.text);
 		if (!isVec && token.text !== "matches") {
-			out[bang.start] = bang.start === token.end ? MARK : " ";
+			written.set(bang.start, bang.start === token.end ? MARK : " ");
 			return;
 		}
 		blank(tokens[start].start, open.start);
@@ -403,7 +423,7 @@ export function maskRust(
 	});
 
 	return {
-		text: out.join(""),
+		text: replacedIn(source, written),
 		macros,
 		patterns: blanked,
 		typeStarts: typeStarts(source, tokens),
