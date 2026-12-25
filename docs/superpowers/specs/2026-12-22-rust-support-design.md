@@ -94,7 +94,9 @@ A new adapter handles `.rs` using the WASM grammar shipped in
 - The type of an `impl` that a macro writes is not known. Its methods use the bare
   name of the macro, so `impl ty!() { fn go(&self) {} }` gives `ty.go`, and
   `container_key` is NULL, also where the file declares a type `ty`. No receiver
-  is known to have that type, so `s.go()` stays unproved.
+  is known to have that type, so `s.go()` stays unproved. Where a call may run any
+  `impl` of a trait from outside the repo, this one counts like the others:
+  `Default::default()` is unproved beside `impl Default for ty!()`.
 - `r#type` is stored as `type`. Tuple fields and `const _` are not emitted.
 - Items inside a function body are not emitted, matching the index contract. A
   call to such an item must not be linked to a same-named item outside it.

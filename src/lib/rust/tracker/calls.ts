@@ -618,7 +618,7 @@ function hasOwnToOwned(walk: Walk, chosen: Ty, name: string): boolean {
 	const [held] = chosen.args;
 	return (
 		held?.k === "repo" &&
-		(walk.index.traitImpls.byTrait.get("s:ToOwned")?.all ?? []).some(
+		(walk.index.written.byTrait.get("s:ToOwned") ?? []).some(
 			({ target }) => target.k !== "repo" || target.decl.key === held.decl.key,
 		)
 	);

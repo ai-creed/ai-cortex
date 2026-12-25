@@ -318,7 +318,7 @@ function writesStd(
 	name: string,
 	bounds: ReadonlySet<string>,
 ): boolean {
-	const impls = env.index.traitImpls.byTrait.get(`s:${trait}`)?.all ?? [];
+	const impls = env.index.written.byTrait.get(`s:${trait}`) ?? [];
 	return impls.some(
 		({ written, target }) =>
 			written.has(name) &&
@@ -436,7 +436,7 @@ export function boundMethods(
 		const [crate] = dep.path;
 		const table = tableOf(index, scope, crate)?.traits.get(dep.path.at(-1)!);
 		if (!table) hidden = true;
-		const impls = index.traitImpls.byTrait.get(dep.id)?.all ?? [];
+		const impls = index.written.byTrait.get(dep.id) ?? [];
 		const written = impls.flatMap((impl) => impl.written.get(name) ?? []);
 		const forms = [
 			...(table?.get(name) ? [tableFits(table.get(name), shape ?? "")] : []),
@@ -523,11 +523,9 @@ function writtenForms(
 	let forms = index.cache.get(key) as Set<Form> | undefined;
 	if (!forms) {
 		forms = new Set(
-			index.traitImpls.byTrait
+			index.written.byTrait
 				.get(trait.id)
-				?.all.flatMap((impl) =>
-					(impl.written.get(name) ?? []).map((m) => m.form),
-				),
+				?.flatMap((impl) => (impl.written.get(name) ?? []).map((m) => m.form)),
 		);
 		index.cache.set(key, forms);
 	}

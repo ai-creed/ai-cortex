@@ -17,7 +17,7 @@ import {
 	unnamedCandidates,
 } from "./candidates.js";
 import { isWritten } from "./dependencies.js";
-import type { MethodIndex, TraitImpl } from "./method-index.js";
+import type { MethodIndex, WrittenImpl } from "./method-index.js";
 import { nameOf } from "./rows.js";
 import {
 	about,
@@ -71,7 +71,7 @@ function mayRunAnother(query: Query, type: Ty): boolean {
 	const { env, name } = query;
 	// The caller of the function picks a type parameter, which may be any type with an `impl` that writes the function.
 	if (type.k === "bound")
-		return env.index.traitImpls.all.some(
+		return env.index.written.all.some(
 			({ trait, written }) =>
 				trait.k === "std" &&
 				written.get(name)?.some((method) => method.form === null),
@@ -151,9 +151,9 @@ export function findFunction(
 ): Found {
 	if (type.k === "unknown" || type.k === "maybeRef") return unproved(name);
 	// What a path from outside names may be a trait, and then an `impl` of it in the repo may run.
-	const isWrittenFor = ({ trait, written }: TraitImpl): boolean =>
+	const isWrittenFor = ({ trait, written }: WrittenImpl): boolean =>
 		written.has(name) && trait.k !== "repo" && nameOf(trait) === owner;
-	if (owner !== undefined && index.traitImpls.all.some(isWrittenFor))
+	if (owner !== undefined && index.written.all.some(isWrittenFor))
 		return unproved(name);
 	const query = about(queryOf(index, name, scope, surroundings), type);
 	const result = fromOnePlace(query, type, candidatesOf(query, type));

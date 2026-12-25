@@ -19,7 +19,7 @@ export function traitImplRows(index: MethodIndex): TraitImplRow[] {
 			file.decls.map((decl) => decl.symbol),
 		),
 	);
-	return index.written.flatMap(({ trait, written }) =>
+	return index.written.all.flatMap(({ trait, written }) =>
 		[...written].flatMap(([name, methods]) =>
 			methods.map(({ decl }) => {
 				const row: TraitImplRow = {

@@ -296,6 +296,71 @@ pub fn call(s: S, text: String, k: K) { s.go(); text.go(); k.go(); }
 	expect(await calls(source, "go")).toEqual(["::go", "::go", "K.go"]);
 });
 
+const DEFAULT = "impl Default for @ { fn default() -> Self { S } }";
+const NEXT =
+	"impl Iterator for @ { type Item = u8; fn next(&mut self) -> Option<u8> { None } }";
+const WRITE_STR =
+	"use std::fmt::Write; impl Write for @ { fn write_str(&mut self, s: &str) -> std::fmt::Result { Ok(()) } }";
+const DEP_GO = "impl dep::Tr for @ { fn go(&self) {} }";
+const OWNED =
+	"use std::borrow::Cow; pub struct O; impl O { pub fn go(&self) {} } impl S { pub fn go(&self) {} } impl ToOwned for @ { type Owned = O; fn to_owned(&self) -> O { O } }";
+
+it.each([
+	["a type that is written", DEFAULT, "()", "let s: S = Default::default()"],
+	[
+		"a path of std",
+		DEFAULT,
+		"()",
+		"let s: S = std::default::Default::default()",
+	],
+	[
+		"an argument",
+		`${DEFAULT} fn take(s: S) {}`,
+		"()",
+		"take(Default::default())",
+	],
+	["a parameter", DEFAULT, "<T: Default>()", "<T as Default>::default()"],
+	["another bound", DEFAULT, "<T: Default + P>()", "T::default()"],
+	[
+		"a trait with arguments",
+		"impl From<u8> for @ { fn from(n: u8) -> Self { S } }",
+		"()",
+		"let s: S = From::from(1u8)",
+	],
+	[
+		"an imported trait",
+		"use std::str::FromStr; impl FromStr for @ { type Err = (); fn from_str(s: &str) -> Result<Self, ()> { Err(()) } }",
+		"()",
+		'let s: Result<S, ()> = FromStr::from_str("")',
+	],
+	["dyn Iterator", NEXT, "(w: &mut dyn Iterator<Item = u8>)", "w.next()"],
+	["impl Iterator", NEXT, "(w: &mut (impl Iterator + P))", "w.next()"],
+	["dyn Write", WRITE_STR, "(w: &mut dyn Write)", 'w.write_str("")'],
+	["two bounds", WRITE_STR, "<W: Write + P>(w: &mut W)", 'w.write_str("")'],
+	["dyn of another crate", DEP_GO, "(w: &dyn dep::Tr)", "w.go()"],
+	["what a Cow owns", OWNED, "(w: Cow<'_, S>)", "w.into_owned().go()"],
+])(
+	"keeps a call unproved that may run the impl for the type of a macro: %s",
+	async (_n, items, signature, code) => {
+		const name = code.match(/(\w+)\([^(]*\)+$/u)![1];
+		const source = `macro_rules! ty { () => { S } } pub struct S; pub trait P {} impl P for S {} ${items}
+fn known() {} pub fn call${signature} { known(); ${code}; }`;
+		for (const target of ["S", "ty!()"]) {
+			const text = source.replace("@", target);
+			expect(await calls(text, "known")).toEqual(["known"]);
+			expect(await calls(text, name), target).toEqual([`::${name}`]);
+		}
+	},
+);
+
+it("keeps a call in a static unproved that may run the impl for the type of a macro", async () => {
+	const { moduleCalls, calls: all } = await analyze({
+		[LIB]: `macro_rules! ty { () => { S } } pub struct S; ${DEFAULT.replace("@", "ty!()")}
+pub static X: u8 = { let s: S = Default::default(); 0 };`,
+	});
+	expect([...moduleCalls!, ...all].map((c) => c.to)).toEqual(["::default"]);
+});
+
 it("records which definition is called: cfg variants", async () => {
 	const source = `
 #[cfg(unix)]

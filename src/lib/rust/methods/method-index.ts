@@ -114,12 +114,23 @@ export type ImplsOfTrait = {
 	byTarget: Map<string, TraitImpl[]>;
 };
 
+export type WrittenImpl = Pick<TraitImpl, "trait" | "target" | "written">;
+
+/**
+ * What the impls of traits write: those of `traitImpls`, and those for a type that a macro writes, which only `loose`
+ * has for a receiver. For what any `impl` of a trait may do, whatever its type.
+ */
+export type WrittenImpls = {
+	all: WrittenImpl[];
+	byTrait: Map<string, WrittenImpl[]>; // by the id of the trait
+};
+
 export type MethodIndex = {
 	graph: ModuleGraph;
 	inherent: Map<string, InherentImpl[]>; // by the key of the type and the name of a method
 	dynInherent: Map<string, InherentImpl[]>; // `impl dyn Port`, by the id of the trait
 	traitImpls: ImplsOfTrait & { byTrait: Map<string, ImplsOfTrait> };
-	written: Pick<TraitImpl, "trait" | "written">[]; // of `traitImpls`, and of the loose ones that have a name
+	written: WrittenImpls;
 	traits: Map<string, TraitInfo>; // by the key of the trait
 	named: Map<string, Map<string, TraitRef>>; // the traits that may have a method, by its name and their id
 	loose: Map<string, LooseImpl[]>; // by the name of a method
@@ -364,7 +375,8 @@ export function listImpl(to: ImplsOfTrait, impl: TraitImpl): void {
 }
 
 function addTraitImpl(index: MethodIndex, impl: TraitImpl): void {
-	index.written.push(impl);
+	index.written.all.push(impl);
+	addTo(index.written.byTrait, impl.trait.id, impl);
 	// `addRest` lists it as one that may be for any type.
 	if (impl.item.ofMacro) return;
 	listImpl(index.traitImpls, impl);
@@ -400,7 +412,7 @@ export function buildMethodIndex(
 		inherent: new Map(),
 		dynInherent: new Map(),
 		traitImpls: { all: [], byTarget: new Map(), byTrait: new Map() },
-		written: [],
+		written: { all: [], byTrait: new Map() },
 		traits: new Map(),
 		named: new Map(),
 		loose: new Map(),

@@ -131,9 +131,8 @@ export const isWritten = (
 	trait: TraitRef,
 	name: string,
 ): boolean =>
-	index.traitImpls.byTrait
-		.get(trait.id)
-		?.all.some((impl) => impl.written.has(name)) ?? false;
+	index.written.byTrait.get(trait.id)?.some((impl) => impl.written.has(name)) ??
+	false;
 
 /** What the imports of a scope bring from dependencies that may have the method. */
 export function dependenciesOf(
