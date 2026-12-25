@@ -14,7 +14,7 @@ import {
 	parameterNames,
 	parameterType,
 } from "../methods.js";
-import { scopeAt } from "../module-graph.js";
+import { addTo, scopeAt } from "../module-graph.js";
 import { canSee, type ModuleGraph, type Scope } from "../modules.js";
 import { nameIn } from "../nodes.js";
 import { STD_CRATES } from "../prelude.js";
@@ -79,42 +79,59 @@ function variantDecls(walk: Walk, decl: Decl): Decl[] {
 
 type Field = { type: Node; visibility: Decl["visibility"]; gated: boolean };
 
-/** The fields that may be the one called `field`: several when `cfg` picks between them. */
-function fieldsNamed(walk: Walk, owner: Decl, field: string | number): Field[] {
-	const { source } = walk.graph.files.get(owner.file)!;
-	const body = owner.node.childForFieldName("body");
+/**
+ * The fields by their name or place: several under one when `cfg` picks between them. `count`: how many there are, NaN
+ * when `cfg` decides it.
+ */
+type Body = { fields: ReadonlyMap<string | number, Field[]>; count: number };
+
+const bodies = new WeakMap<Decl, Body>();
+
+/** The body of a struct or a variant. */
+function bodyOf(walk: Walk, owner: Decl): Body {
+	let body = bodies.get(owner);
+	if (!body) {
+		body = readBody(owner.node, walk.graph.files.get(owner.file)!.source);
+		bodies.set(owner, body);
+	}
+	return body;
+}
+
+function readBody(owner: Node, source: string): Body {
+	const body = owner.childForFieldName("body");
 	const entries = entriesOf(body, source);
-	if (body?.type === "field_declaration_list")
-		return entries.flatMap(({ node, gated }) => {
+	const sure = entries.filter((entry) => !entry.gated).length;
+	const fields = new Map<string | number, Field[]>();
+	if (body?.type === "field_declaration_list") {
+		for (const { node, gated } of entries) {
 			const name = node.childForFieldName("name");
 			const type = node.childForFieldName("type");
-			if (!name || !type) return [];
-			return nameIn(source, name) === String(field)
-				? [{ type, gated, ...readVisibility(node, source) }]
-				: [];
+			if (!name || !type) continue;
+			const { visibility } = readVisibility(node, source);
+			addTo(fields, nameIn(source, name), { type, gated, visibility });
+		}
+	} else if (body?.type === "ordered_field_declaration_list") {
+		byPlace(entries, entries).forEach((all, place) => {
+			const found = all.map(
+				({ node, modifier }): Field => ({
+					type: node,
+					gated: place >= sure,
+					visibility: modifier
+						? readVisibility(modifier, source).visibility
+						: ["self"],
+				}),
+			);
+			fields.set(place, found);
 		});
-	if (
-		body?.type !== "ordered_field_declaration_list" ||
-		typeof field !== "number"
-	)
-		return [];
-	const count = entries.filter((entry) => !entry.gated).length;
-	return (byPlace(entries, entries)[field] ?? []).map(({ node, modifier }) => ({
-		type: node,
-		gated: field >= count,
-		visibility: modifier
-			? readVisibility(modifier, source).visibility
-			: ["self"],
-	}));
+	}
+	return { fields, count: sure < entries.length ? NaN : sure };
 }
 
 /** How many positional fields a constructor has; NaN when `cfg` decides it. */
 export function fieldCount(walk: Walk, constructor: Decl): number {
-	const counts = variantDecls(walk, constructor).map((decl) => {
-		const { source } = walk.graph.files.get(decl.file)!;
-		const fields = entriesOf(decl.node.childForFieldName("body"), source);
-		return fields.some((field) => field.gated) ? NaN : fields.length;
-	});
+	const counts = variantDecls(walk, constructor).map(
+		(decl) => bodyOf(walk, decl).count,
+	);
 	return counts.every((count) => count === counts[0]) ? counts[0] : NaN;
 }
 
@@ -133,7 +150,7 @@ export function fieldOf(
 	let sure = true;
 	for (const decl of variantDecls(walk, owner)) {
 		const file = walk.graph.files.get(decl.file)!;
-		const fields = fieldsNamed(walk, decl, field).filter(
+		const fields = (bodyOf(walk, decl).fields.get(field) ?? []).filter(
 			({ visibility }) =>
 				// The fields of a variant are as visible as its enum.
 				decl.kind === "enum_member" ||
