@@ -1319,16 +1319,19 @@ function step(
 	);
 }
 
-/** Whether `viewer` certainly finds nothing of the name in a module. */
+/** Whether `viewer` certainly finds nothing of the name in a module besides `known`. */
 export const hasNone = (
 	graph: ModuleGraph,
 	module: Module,
 	name: string,
 	spaces: readonly Namespace[],
 	viewer: Module,
+	known: readonly Target[],
 ): boolean =>
 	spaces.every((ns) =>
-		step(graph, { kind: "module", module }, name, ns, viewer).every(isAbsent),
+		step(graph, { kind: "module", module }, name, ns, viewer).every(
+			(t) => isAbsent(t) || known.some((k) => isSameModule(k, t)),
+		),
 	);
 
 /** What a type alias stands for. The caller guards against aliases that name each other. */

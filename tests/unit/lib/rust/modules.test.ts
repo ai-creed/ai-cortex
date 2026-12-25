@@ -775,6 +775,122 @@ it.each<[string, string, string, string, string[]]>([
 	},
 );
 
+const GATED = "#[cfg(x)] pub mod sub;";
+
+it.each<[string, string, string, string[]]>([
+	[
+		"a re-export",
+		"sub::go",
+		`${GATED} #[cfg(not(x))] pub use crate::other as sub;`,
+		["m/sub", "m"],
+	],
+	[
+		"a re-export in front",
+		"sub::go",
+		`#[cfg(not(x))] pub use crate::other as sub; ${GATED}`,
+		["m/sub", "m"],
+	],
+	[
+		"a re-export as the last name",
+		"sub",
+		`${GATED} #[cfg(not(x))] pub use crate::other as sub;`,
+		["m/sub", "m"],
+	],
+	[
+		"a re-export before a glob",
+		"sub::*",
+		`${GATED} #[cfg(not(x))] pub use crate::other as sub;`,
+		["m/sub", "m"],
+	],
+	["a glob", "sub::go", `${GATED} pub use crate::more::*;`, ["m/sub", "m"]],
+	["a glob of a crate", "sub::go", `${GATED} pub use dep::*;`, ["m/sub", "m"]],
+	[
+		"an import of a crate",
+		"sub::go",
+		`${GATED} #[cfg(not(x))] pub use dep::sub;`,
+		["m/sub", "m"],
+	],
+	[
+		"an inline module",
+		"sub::go",
+		`${GATED} #[cfg(not(x))] pub mod sub { pub fn go() {} }`,
+		["m/sub", "m"],
+	],
+	[
+		"a function as the last name",
+		"sub",
+		`${GATED} #[cfg(not(x))] pub fn sub() {}`,
+		["m/sub", "m"],
+	],
+	[
+		"a function before the last name",
+		"sub::go",
+		`${GATED} #[cfg(not(x))] pub fn sub() {}`,
+		["m/sub"],
+	],
+	["nothing", "sub::go", GATED, ["m/sub"]],
+	["another name", "sub::go", `${GATED} pub use crate::other;`, ["m/sub"]],
+	[
+		"a module without a cfg",
+		"sub::go",
+		"pub mod sub; #[cfg(not(x))] pub use crate::other as sub;",
+		["m/sub"],
+	],
+	[
+		"a glob beside a module without a cfg",
+		"sub::go",
+		"pub mod sub; pub use dep::*;",
+		["m/sub"],
+	],
+	[
+		"a function beside a module without a cfg",
+		"sub",
+		"pub mod sub; pub fn sub() {}",
+		["m/sub"],
+	],
+])(
+	"follows a path in a file that has a module under cfg and beside it %s",
+	(_n, path, m, want) => {
+		const from = (source: string): string[] =>
+			edges({
+				"src/lib.rs": "pub mod other; pub mod more; mod m; mod client;",
+				"src/m.rs": m,
+				"src/m/sub.rs": "pub fn go() {}",
+				"src/other.rs": "pub fn go() {}",
+				"src/more.rs": "pub mod sub { pub fn go() {} }",
+				"src/client.rs": source,
+			}).filter((edge) => edge.startsWith("src/client.rs"));
+		const all = want.map((name) => `src/client.rs -> src/${name}.rs`).sort();
+		expect(from(`use crate::m::${path};`).sort()).toEqual(all);
+		expect(from(`fn f() { use crate::m::${path}; }`).sort()).toEqual(all);
+	},
+);
+
+it.each<[string, string, string, string[]]>([
+	["the importer stands under its cfg", "#[cfg(x)]", GATED, ["m/sub"]],
+	["the importer stands under another cfg", "#[cfg(y)]", GATED, ["m", "m/sub"]],
+	[
+		"another one is there in the other builds",
+		"",
+		`${GATED} #[cfg(not(x))] #[path = "two.rs"] pub mod sub;`,
+		["m/sub", "two"],
+	],
+])(
+	"gives no edge to a file whose module of the name is always there: %s",
+	(_n, cfg, own, want) => {
+		const found = edges({
+			"src/lib.rs": `mod two; mod m; ${cfg} mod client;`,
+			"src/m.rs": `${own} pub use dep::*;`,
+			"src/m/sub.rs": "pub fn go() {}",
+			"src/two.rs": "pub fn go() {}",
+			"src/client.rs": "use crate::m::sub::go;",
+		}).filter((edge) => edge.startsWith("src/client.rs"));
+		expect(found.sort()).toEqual(
+			want.map((name) => `src/client.rs -> src/${name}.rs`),
+		);
+	},
+);
+
 it.each([
 	["both files", "pub fn go() {}"],
 	["one file", ""],

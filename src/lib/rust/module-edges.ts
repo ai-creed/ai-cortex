@@ -1,7 +1,9 @@
 import type { ImportEdge } from "../models.js";
 import { blocksAround } from "./blocks.js";
+import { oneHolds } from "./conditions.js";
 import type { UseDecl } from "./declarations.js";
 import {
+	type Entry,
 	type Import,
 	type LocalBlock,
 	type Module,
@@ -18,15 +20,16 @@ import {
 	useBase,
 } from "./module-lookup.js";
 
-const childModules = (module: Module, name: string): Module[] =>
-	(module.items.get(name) ?? []).flatMap((entry) =>
-		entry.target.kind === "module" ? [entry.target.module] : [],
+const childModules = (module: Module, name: string): Entry[] =>
+	(module.items.get(name) ?? []).filter(
+		({ target }) => target.kind === "module",
 	);
 
 /**
  * The deepest module that the path of a `use` names. The first name is looked up as in any path; after it only the
  * modules declared in one another are followed, so that the edge does not go behind a re-export. Where `cfg` gives a name
- * several modules, the path ends in each on its own, and one that has nothing of the next name is passed over.
+ * several modules, the path ends in each on its own, and one that has nothing of the next name is passed over. The path
+ * also ends in a module that may have something else of the next name where `cfg` leaves out the one declared there.
  */
 function namedModules(
 	graph: ModuleGraph,
@@ -62,12 +65,20 @@ function namedModules(
 		const isLast = i === segments.length - 1 && !use.glob && !use.onlyType;
 		const spaces = isLast ? NAMESPACES : (["type"] as const);
 		ended.push(
-			...modules.filter(
-				(m, j) =>
-					deeper[j].length === 0 && !hasNone(graph, m, name, spaces, from),
-			),
+			...modules.filter((m, j) => {
+				const ways = deeper[j].map(({ conditions }) => conditions);
+				const isAlways =
+					oneHolds(m.held, ways) ||
+					(from.crate === m.crate && oneHolds(from.held, ways));
+				const known = deeper[j].map(({ target }) => target);
+				return !isAlways && !hasNone(graph, m, name, spaces, from, known);
+			}),
 		);
-		modules = deeper.flat();
+		modules = deeper
+			.flat()
+			.flatMap(({ target }) =>
+				target.kind === "module" ? [target.module] : [],
+			);
 	}
 	return [...ended, ...modules];
 }
