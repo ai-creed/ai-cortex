@@ -1,6 +1,6 @@
 import type { ImportEdge } from "../models.js";
 import { blocksAround } from "./blocks.js";
-import { oneHolds } from "./conditions.js";
+import { heldAt, oneHolds } from "./conditions.js";
 import type { UseDecl } from "./declarations.js";
 import {
 	type Entry,
@@ -57,6 +57,7 @@ function namedModules(
 				inUse: true,
 			}));
 	let modules = targets.flatMap((t) => (t.kind === "module" ? [t.module] : []));
+	const held = heldAt(graph, module, use.node.startIndex);
 	const ended: Module[] = [];
 	for (let i = start?.next ?? 1; i < segments.length; i++) {
 		const name = segments[i];
@@ -69,7 +70,7 @@ function namedModules(
 				const ways = deeper[j].map(({ conditions }) => conditions);
 				const isAlways =
 					oneHolds(m.held, ways) ||
-					(from.crate === m.crate && oneHolds(from.held, ways));
+					(module.crate === m.crate && oneHolds(held, ways));
 				const known = deeper[j].map(({ target }) => target);
 				return !isAlways && !hasNone(graph, m, name, spaces, from, known);
 			}),

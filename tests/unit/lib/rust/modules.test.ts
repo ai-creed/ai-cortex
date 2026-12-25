@@ -891,6 +891,53 @@ it.each<[string, string, string, string[]]>([
 	},
 );
 
+it.each<[string, string, string[]]>([
+	["the line", "#[cfg(x)] use crate::m::sub::go;", ["m/sub"]],
+	[
+		"the line in a function",
+		"fn f() { #[cfg(x)] use crate::m::sub::go; }",
+		["m/sub"],
+	],
+	[
+		"the function around it",
+		"#[cfg(x)] fn f() { use crate::m::sub::go; }",
+		["m/sub"],
+	],
+	[
+		"the inline module around it",
+		"#[cfg(x)] mod i { use crate::m::sub::go; }",
+		["m/sub"],
+	],
+	[
+		"the line, with more",
+		"#[cfg(all(x, y))] use crate::m::sub::go;",
+		["m/sub"],
+	],
+	[
+		"the line, for less",
+		"#[cfg(any(x, y))] use crate::m::sub::go;",
+		["m", "m/sub"],
+	],
+	[
+		"another line",
+		"#[cfg(x)] use crate::m as _; use crate::m::sub::go;",
+		["m", "m/sub"],
+	],
+])(
+	"gives no edge to a file whose module of the name is there under the cfg of the importer: %s",
+	(_n, source, want) => {
+		const found = edges({
+			"src/lib.rs": "mod m; mod client;",
+			"src/m.rs": `${GATED} pub use dep::*;`,
+			"src/m/sub.rs": "pub fn go() {}",
+			"src/client.rs": source,
+		}).filter((edge) => edge.startsWith("src/client.rs"));
+		expect(found.sort()).toEqual(
+			want.map((name) => `src/client.rs -> src/${name}.rs`),
+		);
+	},
+);
+
 it.each([
 	["both files", "pub fn go() {}"],
 	["one file", ""],
