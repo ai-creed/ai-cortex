@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { lexRust } from "../../../../src/lib/rust/lexer.js";
 import { listedMacrosMade } from "../../../../src/lib/rust/macro-calls.js";
-import { cpuTimer } from "../../../helpers/cpu-time.js";
+import { cpuTimer, growth } from "../../../helpers/cpu-time.js";
 import { analyze, targets } from "../../../helpers/rust-analyze.js";
 
 const ITEMS = `
@@ -417,16 +417,29 @@ describe("a macro that another one defines under a name it is given", () => {
 			"calls in one another that take it with more",
 			`macro_rules! mk { ($m:ident $($t:tt)*) => { macro_rules! $m { () => { $($t)* } } } } dep::items! { ${"mk! { made ".repeat(MANY)} ${"}".repeat(MANY)} }`,
 		],
-		[
-			"macros of one name",
-			`${each(() => "mod a { macro_rules! mk { ($m:ident $($t:tt)*) => { macro_rules! $m { () => {} } } } }\n")} ${each((i) => `mk!(made${i} a b c d);\n`)}`,
-		],
 	])("finds the names in many %s", (_n, source) => {
 		const tokens = lexRust(source);
 		const spent = cpuTimer();
 		listedMacrosMade([{ file: "src/lib.rs", source, tokens }]);
 		expect(spent()).toBeLessThan(1000);
 	});
+
+	// This case takes half a second here and went past a limit of one second on CI, whose machines are several
+	// times slower, so its growth is measured. The cases above are too short for that: their ratios are noise.
+	it("finds the names in many macros of one name", async () => {
+		const files = (many: number) => {
+			const list = (text: (i: number) => string): string =>
+				Array.from({ length: many }, (_, i) => text(i)).join("");
+			const source = `${list(() => "mod a { macro_rules! mk { ($m:ident $($t:tt)*) => { macro_rules! $m { () => {} } } } }\n")} ${list((i) => `mk!(made${i} a b c d);\n`)}`;
+			return [{ file: "src/lib.rs", source, tokens: lexRust(source) }];
+		};
+		const sized = new Map([MANY / 4, MANY].map((many) => [many, files(many)]));
+		const times = await growth(
+			(many) => listedMacrosMade(sized.get(many)!),
+			MANY / 4,
+		);
+		expect(times).toBeLessThan(8);
+	}, 120_000);
 });
 
 describe("a macro of the repo that a use line renames", () => {
