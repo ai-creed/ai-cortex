@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## v0.21.0 (2026-12-26)
+## v0.21.0 (2026-12-27)
 
 This release adds Rust. Before it, a `.rs` file was only a path: no functions, no imports and no answer to "who calls this". ai-cortex now reads a Rust repo as a whole, follows types through the source, and links a call only when the source proves which function it reaches. What it cannot prove is not guessed. `blast_radius` shows it separately, and that list of unproved callers is new for TypeScript, JavaScript, Python, C and C++ too, where the answer used to hold only a count.
 
