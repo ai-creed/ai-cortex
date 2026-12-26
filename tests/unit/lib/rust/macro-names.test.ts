@@ -1091,17 +1091,23 @@ pub fn run() { info!(def, helper); helper(); }`,
 
 	const SAY_NOTHING = "macro_rules! say { ($($t:tt)*) => {} }";
 
-	it("does not know log in the rules of a file that another crate includes", async () => {
-		const source = `#[macro_use] mod inc { include!("../../app/src/m.rs"); } use dep::log; mod k { ${SAY_NOTHING} } ${YZ} fn run() { let x = Z; say!(bind, x); x.go(); }`;
-		const files = workspace(
-			member("app", LOG, "#[macro_use] mod m;"),
-			member("lib2", `dep = "1"\n${LOG}`, source),
-			{ "app/src/m.rs": SAY },
-		);
-		expect(await callsOf(files, "lib2/src/lib.rs::run", "go")).toEqual([
-			"::go",
-		]);
-	});
+	it.each([
+		'include!("../../app/src/m.rs");',
+		'include!(concat!("../../app/src/", "m", ".rs"));',
+		'include!(env!("FILE"));',
+	])(
+		"does not know log in the rules of a file that another crate may bring: %s",
+		async (line) => {
+			const source = `#[macro_use] mod inc { ${line} } use dep::log; mod k { ${SAY_NOTHING} } ${YZ} fn run() { let x = Z; say!(bind, x); x.go(); }`;
+			const files = workspace(
+				member("app", LOG, "#[macro_use] mod m;"),
+				member("lib2", `dep = "1"\n${LOG}`, source),
+				{ "app/src/m.rs": SAY },
+			);
+			const caller = "lib2/src/lib.rs::run";
+			expect(await callsOf(files, caller, "go")).toEqual(["::go"]);
+		},
+	);
 
 	it.each([
 		["another log", "pub use dep::log;", "::go"],
@@ -1272,6 +1278,43 @@ pub fn run() { info!(def, helper); helper(); }`,
 			const uses = `dep = "1"\n${USES_LIB2}`;
 			const app = member("app", uses, source);
 			expect(await goBesideMacros(app, others)).toEqual(["::go"]);
+		},
+	);
+
+	const NEXT_DOOR = {
+		...member("lib2", "", "#[macro_use] mod m;"),
+		...HAS_FILE,
+	};
+	it.each([
+		'include!(concat!("../../lib2/src/", "m", ".rs"));',
+		'include!(concat!("../../lib2/src/", "m.rs",),);',
+		'include!(env!("FILE"));',
+		'include!("../../lib2/src/\\x6d.rs");',
+		'dep::inc!("../../lib2/src/m.rs");',
+		'macro_rules! inc { ($f:ident) => { include!(concat!("../../lib2/src/", stringify!($f), ".rs")); } } inc!(m);',
+		'#[macro_use] #[path = "../../lib2/src/\\x6d.rs"] mod m;',
+		'dep::code! { #[macro_use] #[path = "../../lib2/src/\\x6d.rs"] mod m; }',
+		'#[macro_use] mod inc { include!("../../lib2/src/lib.rs"); }',
+	])(
+		"follows a call to the macros of a file next door that this line may bring: %s",
+		async (line) => {
+			const app = member("app", 'dep = "1"', `${line} ${BESIDE_OWN}`);
+			expect(await goBesideMacros(app, NEXT_DOOR)).toEqual(["::go"]);
+		},
+	);
+
+	it.each([
+		"#[macro_use] mod gone;",
+		'include!("gone.rs");',
+		'include!(concat!(env!("OUT_DIR"), "/gone.rs"));',
+		'println!("../../lib2/src/m.rs");',
+	])(
+		"follows a call past the macros of a file next door that this line cannot bring: %s",
+		async (line) => {
+			const app = member("app", "", `${line} ${BESIDE_OWN}`);
+			expect(await goBesideMacros(app, NEXT_DOOR)).toEqual([
+				"app/src/lib.rs::Z.go",
+			]);
 		},
 	);
 

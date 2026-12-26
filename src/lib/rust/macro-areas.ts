@@ -1,4 +1,4 @@
-// In which crates of the repo the text of a macro may be written, and which of them can call it.
+// In which crates of the repo the text of a macro may be written.
 import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "./attributes.js";
 import { broughtFiles } from "./brought-files.js";
@@ -14,11 +14,8 @@ export type Area = {
 };
 
 /** Whether what is written into the one may be written into the other. */
-export function isShared(a: Area, b: Area): boolean {
-	const [few, many] = a.crates.size < b.crates.size ? [a, b] : [b, a];
-	for (const crate of few.crates) if (many.crates.has(crate)) return true;
-	return false;
-}
+export const isShared = (a: Area, b: Area): boolean =>
+	[...a.crates].some((crate) => b.crates.has(crate));
 
 /** A macro or an attribute that no other one is around. */
 interface Outermost extends Nested<Outermost> {
@@ -74,17 +71,8 @@ export class Areas {
 	ofRules(file: FileDecls, at: number, other = this.all): Area {
 		if (!this.cratesOf.has(file.file)) return other;
 		if (this.writesTokens(file)) return this.withCallers(this.ofFile(file));
-		return this.outermostAt(file, at)?.area ?? this.ofFile(file);
-	}
-
-	/** The crates that can call the macro whose definition starts at an offset of a file; all where that does not show. */
-	ofCalls(file: FileDecls, at: number): Area {
-		return this.outermostAt(file, at) ? this.ofRules(file, at) : this.all;
-	}
-
-	private outermostAt(file: FileDecls, at: number): Outermost | null {
 		// `at` may be where the macro starts.
-		return around(this.macrosIn(file), at + 0.5);
+		return around(this.macrosIn(file), at + 0.5)?.area ?? this.ofFile(file);
 	}
 
 	private macrosIn(file: FileDecls): readonly Outermost[] {

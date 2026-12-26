@@ -1,35 +1,44 @@
-// Which files a crate may have beside those of its modules: `include!` reads them, or a macro writes their `mod` line.
+// Which files a macro of another crate may bring that is given their names, since its rules are not read.
 import path from "node:path";
 import type { FileDecls } from "./declarations.js";
 import { addTo, type CrateContext, textIn } from "./module-graph.js";
 import { nodesOf } from "./nodes.js";
+import { CORE_MACROS, STD_ONLY_MACROS } from "./prelude.js";
 
 const { basename, dirname, join } = path.posix;
 
 type CratesOf = ReadonlyMap<string, ReadonlySet<CrateContext>>;
 
-/**
- * The files that a path in a file may lead to: that of an `include!`, or of a `#[path]` in a macro. One that is put
- * together may lead to any file of its last name.
- */
+/** The macros in a file, without the calls of those of std, of which only `include!` brings a file. */
+const macrosIn = ({ source, tree }: FileDecls): string[] =>
+	nodesOf(tree, "macro_invocation", "macro_definition")
+		.map((node) => textIn(source, node))
+		.filter((text) => {
+			const name = /^\w+(?=!)/u.exec(text)?.[0] ?? "";
+			return !CORE_MACROS.has(name) && !STD_ONLY_MACROS.has(name);
+		});
+
+/** The files that a string in a macro may lead to. One that is put together may lead to any file of its last name. */
 function filesByPath(
-	{ file, source }: FileDecls,
+	file: FileDecls,
 	named: ReadonlyMap<string, readonly string[]>,
-): readonly string[] {
-	if (!/\binclude\b|\bpath\s*=/u.test(source)) return [];
-	return [...source.matchAll(/"([^"\n]*\.rs)"/gu)].flatMap(([, written]) => {
-		const place = join(dirname(file), written);
-		const found = named.get(basename(written)) ?? [];
+): string[] {
+	if (!file.source.includes('.rs"')) return [];
+	const written = macrosIn(file).flatMap((text) => [
+		...text.matchAll(/"([^"\n]*\.rs)"/gu),
+	]);
+	return written.flatMap(([, name]) => {
+		const place = join(dirname(file.file), name);
+		const found = named.get(basename(name)) ?? [];
 		return found.includes(place) ? [place] : found;
 	});
 }
 
 /** The words in the macros of a file that may be the name behind a `mod`. */
-const moduleNames = ({ source, tree }: FileDecls): ReadonlySet<string> =>
+const moduleNames = (file: FileDecls): ReadonlySet<string> =>
 	new Set(
-		nodesOf(tree, "macro_invocation", "macro_definition").flatMap(
-			(node) =>
-				textIn(source, node).match(/(?<![\w.])\w+\b(?![.(]|::)/gu) ?? [],
+		macrosIn(file).flatMap(
+			(text) => text.match(/(?<![\w.])\w+\b(?![.(]|::)/gu) ?? [],
 		),
 	);
 
@@ -38,7 +47,7 @@ const moduleOf = (file: string): string => {
 	return name === "mod" ? basename(dirname(file)) : name;
 };
 
-/** The files that each file may bring into its crates unseen. `cratesOf`: those of which the crates are known. */
+/** The files that the macros in each file may bring into its crates. `cratesOf`: the files whose crates are known. */
 export function broughtFiles(
 	files: ReadonlyMap<string, FileDecls>,
 	cratesOf: CratesOf,

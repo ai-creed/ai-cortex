@@ -498,23 +498,25 @@ For the rule that a call takes:
   imports. Until these are resolved no macro counts as one of the two crates, and then
   what macros define in blocks is read again.
 - What a macro holds, in its rules or its arguments, may be written anywhere in its
-  crate. A file belongs to each crate that has it as a module, and to each that may bring
-  it unseen: where a string names the file and `include!` or `path =` stands beside it in
-  the source, or where a macro holds the name of the file, which may be the one behind a
-  `mod`. The rules of a macro with `#[macro_export]`, or of one that may write such a
-  macro, may also be written in each crate of the repo that depends on that crate, itself
-  or through another one. So may all that the macros and strings of a crate of proc macros
-  hold, and of a library that depends on `quote` or `proc-macro2`, because a proc macro
-  may write it. There the path leads to one of the two crates only if it does so from
-  every module and body of these crates from which it leads anywhere, those of the
-  definition and of the call among them. One that starts with `crate` is looked up in each
-  of these crates instead. The code of any other crate has no say. No line and no module
-  in the text of a macro, of any crate, that may be written into one of these may give the
-  first name to something else, and where no `Cargo.toml` of these crates has that name,
-  none may do so unseen. A path that starts with `self`, `super` or a metavariable is not
-  known to lead there. A file that no crate reaches has a say only if something in it may
-  give that name; in the rules and arguments that stand in such a file no path is known to
-  lead there.
+  crate. A file belongs to each crate that has it as a module, and to each of which a file
+  names it: by a `mod` line or an `include!`, also in what a macro writes, by a path that
+  `concat!` puts together and that ends like the one of the file, or by its name or path
+  in a macro of another crate or in the rules of a macro. Where nothing shows of a path,
+  as in `include!(env!("FILE"))`, each file belongs to every crate of the repo. The rules
+  of a macro with `#[macro_export]`, or of one that may write such a macro, may also be
+  written in each crate of the repo that depends on that crate, itself or through another
+  one. So may all that the macros and strings of a crate of proc macros hold, and of a
+  library that depends on `quote` or `proc-macro2`, because a proc macro may write it.
+  There the path leads to one of the two crates only if it does so from every module and
+  body of these crates from which it leads anywhere, those of the definition and of the
+  call among them. One that starts with `crate` is looked up in each of these crates
+  instead. The code of any other crate has no say. No line and no module in the text of a
+  macro, of any crate, that may be written into one of these may give the first name to
+  something else, and where no `Cargo.toml` of these crates has that name, none may do so
+  unseen. A path that starts with `self`, `super` or a metavariable is not known to lead
+  there. A file that no crate reaches has a say only if something in it may give that
+  name; in the rules and arguments that stand in such a file no path is known to lead
+  there.
 - For a bare name the nearest `use` line around the call that surely brings it tells
   whether the macro is one of `log` or `tracing`. The `cfg` of a line, and of each
   re-export behind it, counts against that of the call: a line that is there wherever the
