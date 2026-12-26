@@ -103,3 +103,103 @@ describe("MCP blast_radius handler", () => {
 		);
 	});
 });
+
+describe("MCP blast_radius on Rust", () => {
+	it("returns the new sections over MCP", async () => {
+		fs.writeFileSync(
+			path.join(repo, "Cargo.toml"),
+			'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+		);
+		fs.writeFileSync(
+			path.join(repo, "src/lib.rs"),
+			[
+				"pub trait Storage { fn save(&self); }",
+				"pub struct Disk;",
+				"impl Storage for Disk { fn save(&self) {} }",
+				"pub fn run(s: &dyn Storage) { s.save() }",
+				"impl std::fmt::Display for Disk { fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } }",
+				"pub fn parse() {}",
+				"pub fn load() { custom!(parse()); }",
+				"",
+			].join("\n"),
+		);
+		git("add", "-A");
+		git("commit", "-m", "rust");
+		const client = await makeClient();
+		const of = async (qualifiedName: string) => {
+			const res = await callBlast(client, {
+				qualifiedName,
+				file: "src/lib.rs",
+			});
+			return JSON.parse(res.content[0]!.text) as Record<string, unknown>;
+		};
+
+		expect((await of("Storage.save")).implementations).toEqual([
+			{ qualifiedName: "Disk.save", file: "src/lib.rs" },
+		]);
+		expect(await of("Disk.save")).toMatchObject({
+			callersViaTrait: {
+				totalAffected: 1,
+				tiers: [{ hits: [{ qualifiedName: "run", via: "Storage.save" }] }],
+			},
+		});
+		expect((await of("Disk.fmt")).externalTraits).toEqual(["Display"]);
+		expect(await of("parse")).toMatchObject({
+			confidence: "partial",
+			unprovedCallers: {
+				total: 1,
+				entries: [
+					{ qualifiedName: "load", text: "pub fn load() { custom!(parse()); }" },
+				],
+			},
+		});
+	});
+
+	it("describes the sections", async () => {
+		const client = await makeClient();
+		const { tools } = await client.listTools();
+		const { description } = tools.find((t) => t.name === "blast_radius")!;
+		for (const statement of [
+			/tiers[^.]*for Rust they are proved/u,
+			/callersViaTrait[^.]*may run this implementation/u,
+			/[Cc]heck each unproved entry before relying on it/u,
+			/callers of a function, method or constructor/u,
+			/for a constructor[^.]*the class or struct itself[^.]*not 'Ranker\.constructor'/u,
+			/mostly not listed[^.]*in the repo[^.]*\.into\(\)/u,
+			/In Rust, empty lists with 'partial'[^.]*not indexed/u,
+			/Outside Rust, 'full' does not mean that every caller is listed, only that no unresolved call of this name was seen/u,
+			/Many calls are in no list, among them[^.]*top-level callback, such as a test case/u,
+			/this\.store\.save\(\)[^.]*search the text for the name as well before you rely on the list/u,
+		])
+			expect.soft(description).toMatch(statement);
+	});
+
+	it.each([
+		["a Rust", "src/lib.rs"],
+		["a TypeScript", "src/b.ts"],
+	])(
+		"returns the whole answer as structured content for %s target",
+		async (_, file) => {
+			fs.writeFileSync(
+				path.join(repo, "Cargo.toml"),
+				'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+			);
+			fs.writeFileSync(
+				path.join(repo, "src/lib.rs"),
+				"pub fn bar() {}\npub fn foo() { bar() }\n",
+			);
+			git("add", "-A");
+			git("commit", "-m", "rust");
+			const client = await makeClient();
+			const res = (await callBlast(client, { file })) as Awaited<
+				ReturnType<typeof callBlast>
+			> & { structuredContent: unknown };
+			const text = JSON.parse(res.content[0]!.text) as object;
+			expect(res.structuredContent).toEqual({
+				...text,
+				cacheStatus: "reindexed",
+			});
+			expect(text).toMatchObject({ totalAffected: 1 });
+		},
+	);
+});

@@ -99,14 +99,24 @@ If `blast_radius` returns no useful callers, refresh the index first:
 ai-cortex index --refresh /path/to/repo
 ```
 
-If the response has `confidence: "partial"`, ai-cortex found call sites it could not resolve statically. Common causes:
+If the response has `confidence: "partial"` and `unresolvedEdges` is not 0, ai-cortex found call sites it could not resolve statically. Common causes:
 
 - higher-order functions
 - dynamic dispatch
 - computed property names
 - framework callbacks that are not directly visible in syntax
 
-The graph is still useful, but it may be incomplete. Inspect `unresolvedEdges` and combine the result with `suggest_files` or direct code search for risky changes.
+`unprovedCallers` lists these sites, at most 20 of them. Open each one and decide whether it can reach your function.
+
+A Rust target can also answer `partial` with `unresolvedEdges` 0, for one of these reasons:
+
+- Code may reach it through a trait. `callersViaTrait` lists those callers.
+- It implements a method of a trait from outside the repo, or one that the index did not find. `externalTraits` names the trait, and code outside the repo may call the method.
+- It is a trait's method, and the index did not recognize an `impl` that may implement it.
+- It is a struct or an enum variant, whose uses by name are not listed, or an item whose uses are not recorded as calls, such as a macro or a constant.
+- The index does not hold it. Check the `file` and the name (a method needs its type, as in `DiskStorage.save`), and whether the repo is above the [size limits](../reference/language-support.md#rust).
+
+The exact rules are under [`confidence`](../reference/mcp-tools.md#confidence). The graph is still useful, but it may be incomplete. Combine the result with `suggest_files` or direct code search for risky changes.
 
 ## History Is Empty
 

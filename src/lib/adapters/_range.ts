@@ -16,27 +16,22 @@ type NodeLike = {
  * of the next row; its inclusive end is the last character before the newline.
  */
 export function rangeFromNode(node: NodeLike): Range {
-	if (
-		node.endPosition.column === 0 &&
-		node.endPosition.row > node.startPosition.row &&
-		node.text !== undefined
-	) {
+	// A node of tree-sitter works its end out each time that it is asked.
+	const { startPosition: start, endPosition: end } = node;
+	if (end.column === 0 && end.row > start.row && node.text !== undefined) {
 		const lines = node.text.replace(/(\r?\n)+$/u, "").split("\n");
 		const last = lines[lines.length - 1].replace(/\r$/u, "");
 		return {
-			line: node.startPosition.row + 1,
-			column: node.startPosition.column + 1,
-			endLine: node.startPosition.row + lines.length,
-			endColumn:
-				lines.length === 1
-					? node.startPosition.column + last.length
-					: last.length,
+			line: start.row + 1,
+			column: start.column + 1,
+			endLine: start.row + lines.length,
+			endColumn: lines.length === 1 ? start.column + last.length : last.length,
 		};
 	}
 	return {
-		line: node.startPosition.row + 1,
-		column: node.startPosition.column + 1,
-		endLine: node.endPosition.row + 1,
-		endColumn: node.endPosition.column,
+		line: start.row + 1,
+		column: start.column + 1,
+		endLine: end.row + 1,
+		endColumn: end.column,
 	};
 }

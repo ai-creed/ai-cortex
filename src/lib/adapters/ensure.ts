@@ -14,16 +14,19 @@ export async function ensureAdapters(): Promise<void> {
 		const { createTypescriptAdapter } = await import("./typescript.js");
 		const { createCAdapter, createCppAdapter } = await import("./cfamily.js");
 		const { createPythonAdapter } = await import("./python.js");
-		const [ts, c, cpp, py] = await Promise.all([
+		const { createRustAdapter } = await import("./rust.js");
+		const [ts, c, cpp, py, rust] = await Promise.all([
 			createTypescriptAdapter(),
 			createCAdapter(),
 			createCppAdapter(),
 			createPythonAdapter(),
+			createRustAdapter(),
 		]);
 		registerAdapter(ts);
 		registerAdapter(c);
 		registerAdapter(cpp);
 		registerAdapter(py);
+		registerAdapter(rust);
 	})();
 	return ensurePromise;
 }

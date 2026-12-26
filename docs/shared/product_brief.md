@@ -40,7 +40,7 @@ Three problems compound and reinforce each other:
 Three layers, each useful on its own, each compounding when stacked.
 
 **Structural layer**
-- Repo indexing with tree-sitter (TypeScript, JavaScript, Python, C, C++)
+- Repo indexing with tree-sitter (TypeScript, JavaScript, Python, C, C++, Rust)
 - Call graph + import graph + trigram index + content scan
 - File ranking in three modes: fast, deep, semantic
 - Blast-radius / impact analysis

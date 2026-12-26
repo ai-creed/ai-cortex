@@ -374,6 +374,53 @@ describe("diffChangedFiles — git diff tier", () => {
 		expect(diff.method).toBe("hash-compare");
 	});
 
+	it.each([
+		["a letter that is not ASCII", "src/café.rs"],
+		["a space", "src/a b.ts"],
+		["a space at its start", " lead.ts"],
+		["a space at its end", "trail.ts "],
+		["a quote", 'q"t.ts'],
+		["a tab", "tab\there.ts"],
+		["a line break", "line\nbreak.ts"],
+	])("detects each kind of change of a name with %s", async (_n, name) => {
+		const git = (...args: string[]): string =>
+			execFileSync("git", ["-C", tmpDir, ...args], { encoding: "utf8" }).trim();
+		const write = (body: string): void => {
+			fs.mkdirSync(path.dirname(path.join(tmpDir, name)), { recursive: true });
+			fs.writeFileSync(path.join(tmpDir, name), body);
+		};
+		initRepo(tmpDir);
+		git("commit", "--allow-empty", "-m", "init");
+		const empty = makeCache(tmpDir, [], {
+			fingerprint: git("rev-parse", "HEAD"),
+		});
+		const diffFrom = (cache: RepoCache) =>
+			diffChangedFiles(makeIdentity(tmpDir), cache);
+		const changed = { changed: [name], removed: [], method: "git-diff" };
+
+		write("one\n");
+		expect(await diffFrom(empty)).toEqual(changed); // untracked
+		git("add", "-A");
+		expect(await diffFrom(empty)).toEqual(changed); // staged
+		git("commit", "-m", "one");
+		expect(await diffFrom(empty)).toEqual(changed); // committed
+
+		const cached = makeCache(
+			tmpDir,
+			[{ path: name, contentHash: hashFileContent(tmpDir, name) }],
+			{ fingerprint: git("rev-parse", "HEAD") },
+		);
+		expect(await diffFrom(cached)).toEqual({ ...changed, changed: [] });
+		write("two\n");
+		expect(await diffFrom(cached)).toEqual(changed); // unstaged
+		fs.rmSync(path.join(tmpDir, name));
+		expect(await diffFrom(cached)).toEqual({
+			...changed,
+			changed: [],
+			removed: [name],
+		});
+	});
+
 	it("detects removed file via git diff tier", async () => {
 		initRepo(tmpDir);
 		fs.writeFileSync(path.join(tmpDir, "a.ts"), "keep\n");

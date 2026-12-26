@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Release gate for index contract v3.2: runs the consumer's section 11 checks
+# Release gate for index contract v3.3: runs the consumer's section 11 checks
 # against a real ai-14all worktree. Exits non-zero on any failed check.
 set -euo pipefail
 
@@ -24,7 +24,8 @@ mkdir -p "$AI_CORTEX_CACHE_HOME"
 
 # Snapshot the real worktree, ignored paths included, before any step runs so the
 # final check proves no step (indexing or the consumer probe) wrote into it.
-WT_STATUS_BEFORE="$(git -C "$WT" status --porcelain --ignored=matching --untracked-files=all)"
+# Without optional locks, since `git status` would otherwise write to the worktree's index itself.
+WT_STATUS_BEFORE="$(git --no-optional-locks -C "$WT" status --porcelain --ignored=matching --untracked-files=all)"
 
 echo "== index --refresh (1/2)"
 ONE="$($CLI index --refresh --json "$WT")"
@@ -91,18 +92,18 @@ check "dirty reindex changes indexSeq and contentFingerprint while fingerprint s
 const a=JSON.parse(process.argv[1]),b=JSON.parse(process.argv[2]);
 console.log(b.indexSeq>a.indexSeq&&b.contentFingerprint!==a.contentFingerprint&&b.fingerprint===a.fingerprint&&b.dirtyAtIndex===true?1:0)' "$BASE_JSON" "$DIRTY_JSON")"
 
-echo "== consumer ingestion path: ai-14all ingestCortexStore over the 3.1 fixture and the fresh 3.2 store"
+echo "== consumer ingestion path: ai-14all ingestCortexStore over the 3.1 fixture and the fresh 3.3 store"
 OLD="$ROOT/tests/fixtures/stores/v3.1-nav-acceptance.db"
 [[ -x "$WT/node_modules/.bin/tsx" ]] || { echo "ai-14all worktree has no node_modules/.bin/tsx; run pnpm install there first" >&2; exit 2; }
 INGEST="$(cd "$WT" && NODE_NO_WARNINGS=1 node_modules/.bin/tsx "$ROOT/scripts/consumer-ingest-probe.mts" "$OLD" "$DB")"
 echo "info  consumer ingest: $INGEST"
 check "3.1 fixture ingests through the consumer fallback (functions-only) with CortexIndexService.findDefinitions present" "$(node -e '
 const r=JSON.parse(process.argv[1])[0]; console.log(!r.unavailable&&r.schemaVersion==="3.1"&&r.functionsCount>0&&r.hasFindDefinitions===true?1:0)' "$INGEST")"
-check "fresh 3.2 store is accepted by the consumer ingest (schema gate admits 3.2)" "$(node -e '
-const r=JSON.parse(process.argv[1])[1]; console.log(!r.unavailable&&r.schemaVersion==="3.2"&&r.functionsCount>0&&r.hasFindDefinitions===true?1:0)' "$INGEST")"
+check "fresh 3.3 store is accepted by the consumer ingest (schema gate admits 3.3)" "$(node -e '
+const r=JSON.parse(process.argv[1])[1]; console.log(!r.unavailable&&r.schemaVersion==="3.3"&&r.functionsCount>0&&r.hasFindDefinitions===true?1:0)' "$INGEST")"
 check "3.1 fixture has no navCapabilities (feature detection falls back)" "$(qdb "$OLD" "SELECT count(*)=0 FROM meta WHERE key='navCapabilities'")"
 
-WT_STATUS_AFTER="$(git -C "$WT" status --porcelain --ignored=matching --untracked-files=all)"
+WT_STATUS_AFTER="$(git --no-optional-locks -C "$WT" status --porcelain --ignored=matching --untracked-files=all)"
 check "real worktree unchanged across every step (git status --porcelain --ignored=matching --untracked-files=all matches the snapshot)" "$([[ "$WT_STATUS_BEFORE" == "$WT_STATUS_AFTER" ]] && echo 1 || echo 0)"
 
 if [[ "$fail" -ne 0 ]]; then echo "acceptance-v3.2: FAILED"; exit 1; fi

@@ -10,7 +10,7 @@ import type { RepoCache } from "../../../src/lib/models.js";
 
 function cache(repoKey: string): RepoCache {
 	return {
-		schemaVersion: "3.2",
+		schemaVersion: "3.3",
 		indexSeq: 0,
 		contentFingerprint: "",
 		symbols: [],

@@ -38,10 +38,12 @@ describe("rehydrate_project auto-sweep wiring (spec §4.4, acceptance 5)", () =>
 		const transport = new StdioClientTransport({
 			command: "node",
 			args: [distCli, "mcp"],
-			env: { ...process.env, AI_CORTEX_CACHE_HOME: cacheRoot } as Record<
-				string,
-				string
-			>,
+			env: {
+				...process.env,
+				AI_CORTEX_CACHE_HOME: cacheRoot,
+				// The check writes into the cache folder in the background, between the two reads or after its removal.
+				AI_CORTEX_NO_UPDATE_CHECK: "1",
+			} as Record<string, string>,
 		});
 		const client = new Client(
 			{ name: "autosweep-test", version: "0.0.1" },

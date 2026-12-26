@@ -69,7 +69,7 @@ describe("queryBlastRadiusDb golden parity", () => {
 		const target = { qualifiedName: "target", file: "t.ts" };
 		const dbPath = buildDb(cache);
 		expect(queryBlastRadiusDb(dbPath, target)).toEqual(
-			queryBlastRadius(target, cache.calls, cache.functions),
+			queryBlastRadius(target, cache.calls, cache.functions, {}, cache),
 		);
 	});
 
@@ -85,10 +85,22 @@ describe("queryBlastRadiusDb golden parity", () => {
 		const target = { qualifiedName: "target", file: "t.ts" };
 		const dbPath = buildDb(cache);
 		expect(queryBlastRadiusDb(dbPath, target, { maxHops: 1 })).toEqual(
-			queryBlastRadius(target, cache.calls, cache.functions, { maxHops: 1 }),
+			queryBlastRadius(
+				target,
+				cache.calls,
+				cache.functions,
+				{ maxHops: 1 },
+				cache,
+			),
 		);
 		expect(queryBlastRadiusDb(dbPath, target, { maxHops: 5 })).toEqual(
-			queryBlastRadius(target, cache.calls, cache.functions, { maxHops: 5 }),
+			queryBlastRadius(
+				target,
+				cache.calls,
+				cache.functions,
+				{ maxHops: 5 },
+				cache,
+			),
 		);
 	});
 
@@ -108,7 +120,7 @@ describe("queryBlastRadiusDb golden parity", () => {
 		const target = { qualifiedName: "Ranker.score", file: "r.ts" };
 		const dbPath = buildDb(cache);
 		expect(queryBlastRadiusDb(dbPath, target)).toEqual(
-			queryBlastRadius(target, cache.calls, cache.functions),
+			queryBlastRadius(target, cache.calls, cache.functions, {}, cache),
 		);
 	});
 

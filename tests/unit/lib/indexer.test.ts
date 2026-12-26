@@ -89,6 +89,9 @@ beforeEach(async () => {
 		symbols: [],
 		refs: [],
 		reexports: [],
+		imports: [],
+		traitImpls: [],
+		moduleCalls: [],
 	});
 	vi.mocked(extractCallGraphRaw).mockResolvedValue({
 		rawCalls: [],
@@ -102,8 +105,8 @@ beforeEach(async () => {
 	vi.mocked(ensureAdapters).mockResolvedValue(undefined);
 });
 
-it("uses schema version 3.2", () => {
-	expect(SCHEMA_VERSION).toBe("3.2");
+it("uses schema version 3.3", () => {
+	expect(SCHEMA_VERSION).toBe("3.3");
 });
 
 describe("buildIndex", () => {
@@ -156,6 +159,9 @@ describe("buildIndex", () => {
 			symbols: [],
 			refs: [],
 			reexports: [],
+			imports: [],
+			traitImpls: [],
+			moduleCalls: [],
 		});
 		const cache = await buildIndex(mockIdentity);
 		expect(cache.calls).toHaveLength(1);

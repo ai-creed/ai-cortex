@@ -4,14 +4,17 @@ import path from "node:path";
 import {
 	buildRepoFingerprint,
 	computeContentFingerprint,
+	isWorktreeDirty,
 	readCacheForWorktree,
 	writeCache,
 } from "./cache-store.js";
+import type { ReadOptions } from "./cache-store-sqlite.js";
 import {
+	analyzeRustRepo,
+	CARGO_FILES,
 	extractCallGraph,
 	extractCallGraphRaw,
 	resolveCallSites,
-	stripTsExt,
 } from "./call-graph.js";
 import { isAdapterExt } from "./adapters/index.js";
 import { ensureAdapters } from "./adapters/ensure.js";
@@ -25,41 +28,58 @@ import { SCHEMA_VERSION, IndexError, RepoIdentityError } from "./models.js";
 import type {
 	CallEdge,
 	ImportEdge,
+	ModuleCall,
 	ReexportRow,
 	RefEdge,
 	RepoCache,
 	RepoIdentity,
 	SymbolNode,
+	TraitImplRow,
 } from "./models.js";
 import { resolveRepoIdentity } from "./repo-identity.js";
-import { resolveRefs } from "./symbol-resolver.js";
+import { importPathsOf, resolveRefs } from "./symbol-resolver.js";
 import { functionsFromSymbols } from "./symbols.js";
 
 type FileContentMap = Map<string, string>;
 
+/** The text of each file and the hash of its bytes, which the text of a file that is not UTF-8 does not give back. */
 function readFileContents(
 	worktreePath: string,
 	filePaths: string[],
-): FileContentMap {
+): { contentMap: FileContentMap; hashes: Map<string, string> } {
 	const map: FileContentMap = new Map();
+	const hashes = new Map<string, string>();
 	for (const filePath of filePaths) {
 		try {
-			const content = fs.readFileSync(
-				path.join(worktreePath, filePath),
-				"utf8",
-			);
-			map.set(filePath, content);
+			const bytes = fs.readFileSync(path.join(worktreePath, filePath));
+			map.set(filePath, bytes.toString("utf8"));
+			hashes.set(filePath, hashFileContent(worktreePath, filePath, bytes));
 		} catch {
 			// skip unreadable files
 		}
 	}
-	return map;
+	return { contentMap: map, hashes };
+}
+
+/** A tree whose state cannot be read counts as dirty, which only makes the next refresh compare every file. */
+async function mayBeDirty(worktreePath: string): Promise<boolean> {
+	try {
+		return await isWorktreeDirty(worktreePath);
+	} catch {
+		return true;
+	}
 }
 
 export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 	try {
+		// Both are read before the files, so that what changes while they are read is seen by the next refresh.
+		const fingerprint = await buildRepoFingerprint(identity.worktreePath);
+		const dirtyAtIndex = await mayBeDirty(identity.worktreePath);
 		const filePaths = await listIndexableFiles(identity.worktreePath);
-		const contentMap = readFileContents(identity.worktreePath, filePaths);
+		const { contentMap, hashes } = readFileContents(
+			identity.worktreePath,
+			filePaths,
+		);
 		const packageMeta = await readPackageMeta(identity.worktreePath);
 		const entryFiles = pickEntryFiles(filePaths, packageMeta);
 		const docs = loadDocs(identity.worktreePath, filePaths);
@@ -69,11 +89,11 @@ export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 			filePaths,
 			contentMap,
 		);
-		const fingerprint = await buildRepoFingerprint(identity.worktreePath);
 		const files = filePaths.map((p) => ({
 			path: p,
 			kind: "file" as const,
-			contentHash: hashFileContent(identity.worktreePath, p, contentMap.get(p)),
+			// A file that could not be read is read again, which reports why.
+			contentHash: hashes.get(p) ?? hashFileContent(identity.worktreePath, p),
 		}));
 		const {
 			calls,
@@ -81,6 +101,9 @@ export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 			symbols,
 			refs,
 			reexports,
+			imports: rustImports,
+			traitImpls,
+			moduleCalls,
 		} = await extractCallGraph(identity.worktreePath, filePaths, contentMap);
 
 		return {
@@ -90,18 +113,20 @@ export async function buildIndex(identity: RepoIdentity): Promise<RepoCache> {
 			worktreePath: identity.worktreePath,
 			indexedAt: new Date().toISOString(),
 			fingerprint,
+			dirtyAtIndex,
 			indexSeq: 0,
 			contentFingerprint: computeContentFingerprint(files),
 			packageMeta,
 			entryFiles,
 			files,
 			docs,
-			imports,
+			imports: imports.concat(rustImports),
 			calls,
 			functions: functionNodes,
 			symbols,
 			refs,
 			reexports,
+			...rustOnlyRows(traitImpls, moduleCalls),
 		};
 	} catch (err) {
 		if (err instanceof RepoIdentityError) throw err;
@@ -163,11 +188,29 @@ export async function buildIncrementalIndex(
 	);
 	const allFilePaths = files.map((f) => f.path);
 
+	// Rust rows come from one analysis of the whole repo, so they are replaced together or not at all.
+	const rustTouched = [...touchedSet].some(isRustInput);
+	const rust = rustTouched
+		? analyzeRustRepo(identity.worktreePath, allFilePaths)
+		: {
+				symbols: (existingCache.symbols ?? []).filter((s) => isRust(s.file)),
+				calls: (existingCache.calls ?? []).filter((e) =>
+					isRust(fileOfKey(e.from)),
+				),
+				refs: (existingCache.refs ?? []).filter((r) => isRust(r.file)),
+				imports: existingCache.imports.filter((e) => isRust(e.from)),
+				traitImpls: existingCache.traitImpls ?? [],
+				moduleCalls: existingCache.moduleCalls ?? [],
+			};
+
 	// --- imports[] ---
-	const keptImports = existingCache.imports.filter(
+	const existingImports = existingCache.imports.filter((e) => !isRust(e.from));
+	const keptImports = existingImports.filter(
 		(e) => !changedSet.has(e.from) && !removedSet.has(e.from),
 	);
-	const changedAdapterFiles = diff.changed.filter(isAdapterExt);
+	const changedAdapterFiles = diff.changed.filter(
+		(f) => isAdapterExt(f) && !isRust(f),
+	);
 	const newImports = await extractImports(
 		identity.worktreePath,
 		changedAdapterFiles,
@@ -192,14 +235,21 @@ export async function buildIncrementalIndex(
 		: existingCache.docs;
 
 	// --- calls, functions, symbols, refs, reexports ---
-	const existingCalls = existingCache.calls ?? [];
-	const existingSymbols = existingCache.symbols ?? [];
-	const existingRefs = existingCache.refs ?? [];
+	// The other languages are resolved without the Rust rows, as in a full index.
+	const existingCalls = (existingCache.calls ?? []).filter(
+		(e) => !isRust(fileOfKey(e.from)),
+	);
+	const existingSymbols = (existingCache.symbols ?? []).filter(
+		(s) => !isRust(s.file),
+	);
+	const existingRefs = (existingCache.refs ?? []).filter(
+		(r) => !isRust(r.file),
+	);
 	const existingReexports = existingCache.reexports ?? [];
 
 	// Keep rows for files outside the affected set.
 	const affected = computeAffectedFiles(
-		existingCache.imports,
+		existingImports,
 		touchedSet,
 		existingReexports,
 	);
@@ -271,26 +321,32 @@ export async function buildIncrementalIndex(
 		entryFiles,
 		files,
 		docs,
-		imports,
-		calls,
-		functions: functionNodes,
-		symbols,
-		refs,
+		imports: imports.concat(rust.imports),
+		calls: calls.concat(rust.calls),
+		functions: functionNodes.concat(functionsFromSymbols(rust.symbols)),
+		symbols: symbols.concat(rust.symbols),
+		refs: refs.concat(rust.refs),
 		reexports,
+		...rustOnlyRows(rust.traitImpls, rust.moduleCalls),
 	};
 }
 
+/** Rows that only Rust has; a cache without any leaves the fields out, as a cache read back from disk does. */
+const rustOnlyRows = (
+	traitImpls: TraitImplRow[],
+	moduleCalls: ModuleCall[],
+): Pick<RepoCache, "traitImpls" | "moduleCalls"> => ({
+	...(traitImpls.length > 0 ? { traitImpls } : {}),
+	...(moduleCalls.length > 0 ? { moduleCalls } : {}),
+});
+
+const isRust = (file: string): boolean => file.endsWith(".rs");
+
+const isRustInput = (file: string): boolean =>
+	isRust(file) || CARGO_FILES.has(path.basename(file));
+
 function fileOfKey(key: string): string {
 	return key.slice(0, key.indexOf("::"));
-}
-
-function importEdgeTargets(edgeTo: string, file: string): boolean {
-	const stripped = stripTsExt(file);
-	return (
-		edgeTo === stripped ||
-		edgeTo === stripped.replace(/\/index$/, "") ||
-		edgeTo === file
-	);
 }
 
 /**
@@ -304,14 +360,10 @@ function computeAffectedFiles(
 	existingReexports: ReexportRow[],
 ): Set<string> {
 	const importersOf = (targets: string[], skip: Set<string>): string[] => {
-		const out: string[] = [];
-		for (const edge of existingImports) {
-			if (skip.has(edge.from)) continue;
-			if (targets.some((t) => importEdgeTargets(edge.to, t))) {
-				out.push(edge.from);
-			}
-		}
-		return out;
+		const paths = new Set(targets.flatMap((t) => [...importPathsOf(t)]));
+		return existingImports
+			.filter((edge) => !skip.has(edge.from) && paths.has(edge.to))
+			.map((edge) => edge.from);
 	};
 
 	const affected = new Set(importersOf([...touchedSet], touchedSet));
@@ -346,15 +398,16 @@ function sweepStaleKeys(
 	return { refs: sweptRefs, calls: sweptCalls };
 }
 
+/** The stored index, or null when there is none for the current commit. */
 export async function getCachedIndex(
 	repoPath: string,
+	options: ReadOptions = {},
 ): Promise<RepoCache | null> {
 	const identity = resolveRepoIdentity(repoPath);
-	// `index` on a fresh store only reports counts and meta; skip the nav tables.
 	const cached = await readCacheForWorktree(
 		identity.repoKey,
 		identity.worktreeKey,
-		{ nav: false },
+		options,
 	);
 	if (!cached) return null;
 	const currentFingerprint = await buildRepoFingerprint(identity.worktreePath);

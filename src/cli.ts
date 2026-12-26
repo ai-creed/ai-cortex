@@ -556,7 +556,10 @@ async function main(): Promise<void> {
 			const refresh = options.includes("--refresh");
 			const json = options.includes("--json");
 			const start = performance.now();
-			const existing = refresh ? null : await getCachedIndex(repoPath);
+			// Only counts and meta are printed.
+			const existing = refresh
+				? null
+				: await getCachedIndex(repoPath, { nav: false });
 			const cache = existing ?? (await indexRepo(repoPath));
 			const cacheStatus = existing ? "fresh" : "reindexed";
 			const duration = Math.round(performance.now() - start);

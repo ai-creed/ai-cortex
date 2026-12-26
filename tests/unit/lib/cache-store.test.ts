@@ -8,17 +8,17 @@ import Database from "better-sqlite3";
 import { SCHEMA_VERSION } from "../../../src/lib/models.js";
 import type { RepoCache } from "../../../src/lib/models.js";
 
-// Mock child_process so promisify(exec) resolves controlled values.
+// Mock child_process so promisify(execFile) resolves controlled values.
 // vi.mock hoists this before imports.
 vi.mock("node:child_process", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:child_process")>();
 	return {
 		...actual,
-		exec: vi.fn(),
+		execFile: vi.fn(),
 	};
 });
 
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import {
 	assertHashedRepoKey,
 	buildRepoFingerprint,
@@ -39,10 +39,10 @@ import { setTranscodeTestHooks } from "../../../src/lib/cache-store-sqlite.js";
 import { buildIncrementalIndex } from "../../../src/lib/indexer.js";
 import { seqDbPathFor } from "../../../src/lib/seq-lock.js";
 
-const mockExec = vi.mocked(exec);
+const mockExec = vi.mocked(execFile);
 
 function mockExecSuccess(stdout: string): void {
-	// promisify(exec) calls exec(cmd, callback) or exec(cmd, opts, callback)
+	// promisify(execFile) calls execFile(file, args, callback)
 	mockExec.mockImplementation((...args: any[]) => {
 		const cb = args[args.length - 1];
 		cb(null, { stdout, stderr: "" });
