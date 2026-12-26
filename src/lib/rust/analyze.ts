@@ -7,6 +7,7 @@ import { definitionNumbers, pickDefinition } from "./definitions.js";
 import { callTokens, lexRust, type Token, withPlainNames } from "./lexer.js";
 import { listedMacrosMade } from "./macro-calls.js";
 import { buildMethodIndex, type Outcome, traitImplRows } from "./methods.js";
+import type { FilesNamed } from "./module-graph.js";
 import { buildModules, importEdges, setContainers } from "./modules.js";
 import { dropNodes } from "./nodes.js";
 import { withRawStarts } from "./raw-names.js";
@@ -98,7 +99,7 @@ export function analyzeRust(
 		for (const tree of trees.splice(0)) tree.delete();
 	};
 	// A repo macro with a listed name switches masking off everywhere, so all names come before the first mask.
-	const readFiles = (repoMacros: RepoMacros, hasUnread: boolean) => {
+	const readFiles = (repoMacros: RepoMacros, named?: FilesNamed | null) => {
 		// Two trees of each file at once may not fit in the parser's memory.
 		freeTrees();
 		files = [];
@@ -117,15 +118,15 @@ export function analyzeRust(
 			}
 		}
 		const byName = new Map(files.map((f) => [f.file, f]));
-		return buildModules(crates, byName, hasUnread);
+		return buildModules(crates, byName, named);
 	};
 	try {
 		const shown = listedMacrosMade(lexed, crates);
-		let graph = readFiles(shown, false);
+		let graph = readFiles(shown);
 		if (graph.hasUnread) {
 			// Only the modules tell whether all code is read. What is not read may give more macros a listed name.
 			const all = listedMacrosMade(lexed, crates, true);
-			if (!areSameMacros(all, shown)) graph = readFiles(all, true);
+			if (!areSameMacros(all, shown)) graph = readFiles(all, graph.named);
 		}
 		setContainers(graph);
 		const index = buildMethodIndex(graph.files, graph);

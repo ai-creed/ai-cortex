@@ -222,9 +222,20 @@ export type CrateContext = {
 	noStd: Verdict;
 };
 
+/**
+ * `by`: the files that each file names, by a `mod` line or an `include!`, also in what macros write. `mayBeOther`: whether
+ * one may be named beside those of the repo. `mayBeAny`: whether nothing shows of a name where it leads.
+ */
+export type FilesNamed = {
+	by: ReadonlyMap<string, ReadonlySet<string>>;
+	mayBeOther: boolean;
+	mayBeAny: boolean;
+};
+
 export type ModuleGraph = {
 	files: ReadonlyMap<string, FileDecls>;
 	hasUnread: boolean; // whether the repo may have code beside `files`
+	named: FilesNamed | null; // null until the macros are read for the first time
 	modules: Module[];
 	byScope: Map<string, Module[]>;
 	libraries: Map<string, CrateContext>;

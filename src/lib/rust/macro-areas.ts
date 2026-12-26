@@ -1,9 +1,14 @@
-// In which crates of the repo the text of a macro may be written.
+// In which crates of the repo the text of a macro may be written, and which of them can call it.
 import type { Node } from "web-tree-sitter";
 import { attributesIn, runsMacro } from "./attributes.js";
 import { broughtFiles } from "./brought-files.js";
 import { attributesOf, type FileDecls } from "./declarations.js";
-import { type CrateContext, type ModuleGraph, textIn } from "./module-graph.js";
+import {
+	type CrateContext,
+	type FilesNamed,
+	type ModuleGraph,
+	textIn,
+} from "./module-graph.js";
 import { around, nest, type Nested } from "./nested.js";
 import { nodesOf } from "./nodes.js";
 
@@ -14,8 +19,11 @@ export type Area = {
 };
 
 /** Whether what is written into the one may be written into the other. */
-export const isShared = (a: Area, b: Area): boolean =>
-	[...a.crates].some((crate) => b.crates.has(crate));
+export function isShared(a: Area, b: Area): boolean {
+	const [few, many] = a.crates.size < b.crates.size ? [a, b] : [b, a];
+	for (const crate of few.crates) if (many.crates.has(crate)) return true;
+	return false;
+}
 
 /** A macro or an attribute that no other one is around. */
 interface Outermost extends Nested<Outermost> {
@@ -51,7 +59,8 @@ export class Areas {
 			const crates = this.cratesOf.get(file) ?? new Set();
 			this.cratesOf.set(file, crates.add(crate));
 		}
-		while (this.addBrought());
+		if (!graph.named || graph.named.mayBeAny) this.addAll();
+		else while (this.addBrought(graph.named));
 		this.all = this.of(new Set(this.filesOf.keys()));
 	}
 
@@ -71,8 +80,17 @@ export class Areas {
 	ofRules(file: FileDecls, at: number, other = this.all): Area {
 		if (!this.cratesOf.has(file.file)) return other;
 		if (this.writesTokens(file)) return this.withCallers(this.ofFile(file));
+		return this.outermostAt(file, at)?.area ?? this.ofFile(file);
+	}
+
+	/** The crates that can call the macro whose definition starts at an offset of a file; all where that does not show. */
+	ofCalls(file: FileDecls, at: number): Area {
+		return this.outermostAt(file, at) ? this.ofRules(file, at) : this.all;
+	}
+
+	private outermostAt(file: FileDecls, at: number): Outermost | null {
 		// `at` may be where the macro starts.
-		return around(this.macrosIn(file), at + 0.5)?.area ?? this.ofFile(file);
+		return around(this.macrosIn(file), at + 0.5);
 	}
 
 	private macrosIn(file: FileDecls): readonly Outermost[] {
@@ -100,21 +118,43 @@ export class Areas {
 		return found;
 	}
 
-	/** Adds to the crates of a file those of each other one that may bring it unseen. Tells whether it had others. */
-	private addBrought(): boolean {
+	/** Adds each file to each crate, for a name of a file that does not show where it leads. */
+	private addAll(): void {
+		const files = new Set(this.cratesOf.keys());
+		const crates = new Set(
+			[...this.filesOf.keys()].filter(({ crate }) => crate),
+		);
+		for (const crate of crates) this.filesOf.set(crate, files);
+		for (const file of files) this.cratesOf.set(file, crates);
+	}
+
+	/** Adds to the crates of a file those that have it without a module of it. Tells whether there was one. */
+	private addBrought({ by: named }: FilesNamed): boolean {
 		let isChanged = false;
+		const add = (to: string, crate: CrateContext): void => {
+			const crates = this.cratesOf.get(to);
+			if (!crates || crates.has(crate)) return;
+			crates.add(crate);
+			this.filesOf.get(crate)!.add(to);
+			isChanged = true;
+		};
+		for (const [crate, files] of this.filesOf) {
+			if (!crate.crate) continue;
+			const reached = new Set(files);
+			// The set grows while it is read.
+			for (const file of reached)
+				for (const to of named.get(file) ?? []) {
+					reached.add(to);
+					add(to, crate);
+				}
+		}
 		const brought = broughtFiles(this.graph.files, this.cratesOf);
 		for (const [{ file, source }, files] of brought) {
 			const own = this.cratesOf.get(file)!;
 			// The macro that brings them may be called from another crate.
 			const isExported = /\bmacro_export\b/u.test(source);
 			for (const crate of isExported ? this.callersOf(own) : own)
-				for (const to of files) {
-					const crates = this.cratesOf.get(to)!;
-					isChanged ||= !crates.has(crate);
-					crates.add(crate);
-					this.filesOf.get(crate)!.add(to);
-				}
+				for (const to of files) add(to, crate);
 		}
 		return isChanged;
 	}

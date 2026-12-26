@@ -1,4 +1,5 @@
-// Whether the repo has code that is not read: the file of a `mod` line or of an `include!` that is not there as Rust.
+// Which files the `mod` lines and the `include!`s of the repo name, and whether one of them is not there as Rust, so that
+// the repo has code that is not read.
 import path from "node:path";
 import { type Attribute, attributesAt, runsMacro } from "./attributes.js";
 import type { Crate } from "./cargo.js";
@@ -28,7 +29,7 @@ import {
 	pathsFrom,
 	pathsOf,
 } from "./module-files.js";
-import type { ModuleGraph } from "./module-graph.js";
+import type { FilesNamed, ModuleGraph } from "./module-graph.js";
 import { nameIn, nodesOf, unparsedIn } from "./nodes.js";
 
 /** A file that is read, and where its modules are looked up. */
@@ -59,14 +60,16 @@ const hasPath = (paths: readonly ModulePath[] | null): boolean =>
 
 /** Reads which files the `mod` lines and the `include!`s of a file name. */
 class Reader {
+	mayBeAny = false; // whether nothing showed of a name where it leads
 	private readonly all: Macros;
+	private readonly bringing: ReadonlySet<string>;
 	private readonly words: RegExp; // what a text holds that may name a file
 	private found: Read[] = [];
 
 	constructor(private readonly graph: ModuleGraph) {
 		this.all = macrosOf(graph);
-		const { aliases, bringing } = this.all;
-		const names = [...bringing, ...aliases.keys()].filter(
+		this.bringing = this.all.texts().bringing;
+		const names = [...this.bringing, ...this.all.aliases.keys()].filter(
 			(name) => /^[\p{L}\p{N}_]+$/u.test(name) && this.brings(name),
 		);
 		this.words = new RegExp(["\\bmod\\b", "include", ...names].join("|"), "u");
@@ -74,9 +77,8 @@ class Reader {
 
 	/** Whether a macro of this name may be `include!`, or one of the repo that writes it or a `mod` line. */
 	private brings(name: string): boolean {
-		const { aliases, bringing } = this.all;
-		return [...namesBehind(aliases, name)].some(
-			(behind) => behind === "include" || bringing.has(behind),
+		return [...namesBehind(this.all.aliases, name)].some(
+			(behind) => behind === "include" || this.bringing.has(behind),
 		);
 	}
 
@@ -86,20 +88,21 @@ class Reader {
 		return isRead;
 	}
 
-	/** The files that a file names; null where one of them is not read. */
-	filesOf({ file: name, home }: Read): Read[] | null {
+	/** The files that a file names. `isWhole`: each of them is read. */
+	filesOf({ file: name, home }: Read): { files: Read[]; isWhole: boolean } {
 		const file = this.graph.files.get(name);
-		if (!file) return null;
+		if (!file) return { files: [], isWhole: false };
 		this.found = [];
+		let isWhole = true;
 		const { source, tree, hidden } = file;
 		for (const mod of nodesOf(tree, "mod_item")) {
 			const name = mod.childForFieldName("name");
 			if (!name || mod.childForFieldName("body")) continue;
 			const homes = homesAt(home, mod, source);
-			if (!this.readModule(homes, nameIn(source, name), pathsOf(mod, source)))
-				return null;
+			const paths = pathsOf(mod, source);
+			if (!this.readModule(homes, nameIn(source, name), paths)) isWhole = false;
 		}
-		if (!this.words.test(source)) return this.found;
+		if (!this.words.test(source)) return { files: this.found, isWhole };
 		const nodes = [
 			...nodesOf(
 				tree,
@@ -117,9 +120,9 @@ class Reader {
 			const homes = around ? homesAt(home, around, source) : [];
 			const known = knownAt(this.all, file, from);
 			if (!this.readText(file, known, { tokens: Tokens.of(text), homes }))
-				return null;
+				isWhole = false;
 		}
-		return this.found;
+		return { files: this.found, isWhole };
 	}
 
 	/** Reads a `mod` line. Like the others that read, it tells whether each file is there. */
@@ -130,14 +133,18 @@ class Reader {
 	): boolean {
 		const isThere = (file: string): boolean => this.graph.files.has(file);
 		const choices = choicesOf(homes, name, paths, isThere);
-		return (
-			choices !== null &&
-			choices.every(({ places }) =>
-				places
-					.map((place) => this.add(place.file, homeOf(place)))
-					.some(Boolean),
-			)
+		if (!choices || paths?.some(({ path }) => path?.includes("\\")))
+			return this.isLost();
+		// Each of them is looked up, also behind one that is not there.
+		const read = choices.map(({ places }) =>
+			places.map((place) => this.add(place.file, homeOf(place))).some(Boolean),
 		);
+		return read.every(Boolean);
+	}
+
+	private isLost(): false {
+		this.mayBeAny = true;
+		return false;
 	}
 
 	/** Reads a text, and what the macros of the repo write that it calls. One of another crate writes what it is given. */
@@ -181,7 +188,7 @@ class Reader {
 				if (!given) {
 					// A macro whose rules are not read may run one that it is given.
 					if (i < foreignUntil && mayBeHanded(tokens, i) && this.brings(name))
-						return false;
+						return this.isLost();
 					continue;
 				}
 				const { path } = pathTo(tokens, i);
@@ -191,11 +198,11 @@ class Reader {
 					continue;
 				}
 				const { own, isUnread } = meaningsOf(known, path);
-				const isBringing = own.some((macro) => this.all.bringing.has(macro));
+				const isBringing = own.some((macro) => this.bringing.has(macro));
 				let isShown = !isUnread;
 				if (isBringing || (own.length > 0 && this.mayName(tokens, given))) {
 					const written = writtenBy(this.all, own, tokens, given, budget);
-					if (!written && isBringing) return false;
+					if (!written && isBringing) return this.isLost();
 					texts.push(...(written ?? []).map((tokens) => ({ tokens, homes })));
 					isShown &&= written !== null;
 				}
@@ -223,53 +230,73 @@ class Reader {
 	): boolean {
 		const isAlone = to - from === 1 || tokens.text(from + 1) === ",";
 		const value = isAlone ? stringValue(tokens.text(from).slice(1)) : null;
-		if (value === null) return false;
+		if (value === null) return this.readJoined(tokens, from, to);
+		if (value.includes("\\")) return this.isLost();
 		const place = path.posix.join(path.posix.dirname(file), value);
 		return this.add(place, homeOfRoot(place));
 	}
+
+	/** Reads a name that `concat!` puts together: it may be the one of each file that ends like it. */
+	private readJoined(tokens: Tokens, from: number, to: number): false {
+		let last = to - 1;
+		while (/^[)\]},]$/u.test(tokens.text(last))) last--;
+		const written = stringValue(tokens.text(last).slice(1)) ?? "";
+		const isShown = tokens.text(from) === "concat" && !written.includes("\\");
+		if (!isShown || !written.endsWith(".rs")) return this.isLost();
+		const end = written.slice(Math.max(written.lastIndexOf("/"), 0));
+		for (const file of this.graph.files.keys())
+			if (`/${file}`.endsWith(end)) this.add(file, homeOfRoot(file));
+		return false;
+	}
 }
 
-/** Whether the repo has code beside the files of `graph`. */
-export function hasUnreadFiles(
+export function filesNamed(
 	graph: ModuleGraph,
 	crates: readonly Pick<Crate, "root">[],
-): boolean {
+): FilesNamed {
 	const reader = new Reader(graph);
-	const reached = new Set<string>();
+	const by = new Map<string, Set<string>>();
+	let mayBeOther = false;
+	const known = new Map<string, ReturnType<Reader["filesOf"]>>();
+	const keyOf = ({ file, home }: Read): string =>
+		`${file}\0${home.dir}\0${home.relative}`;
+	const filesOf = (at: Read): ReturnType<Reader["filesOf"]> => {
+		const found = known.get(keyOf(at)) ?? reader.filesOf(at);
+		known.set(keyOf(at), found);
+		return found;
+	};
 	const seen = new Set<string>();
-	const isRead = (first: readonly Read[]): boolean => {
+	const follow = (first: readonly Read[]): void => {
 		const queue = [...first];
 		// The queue grows while it is read.
 		for (const at of queue) {
-			const key = `${at.file}\0${at.home.dir}\0${at.home.relative}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			reached.add(at.file);
-			const files = reader.filesOf(at);
-			if (!files) return false;
+			if (seen.has(keyOf(at))) continue;
+			seen.add(keyOf(at));
+			const { files, isWhole } = filesOf(at);
+			mayBeOther ||= !isWhole;
+			const named = by.get(at.file) ?? new Set();
+			by.set(at.file, named);
+			for (const { file } of files) named.add(file);
 			queue.push(...files);
 		}
-		return true;
 	};
-	if (
-		!isRead(crates.map(({ root: file }) => ({ file, home: homeOfRoot(file) })))
-	)
-		return true;
+	follow(crates.map(({ root: file }) => ({ file, home: homeOfRoot(file) })));
 	// What nothing names is the root of a crate that no manifest shows, or a module that no line shows. rustc would reject
 	// the one of both that lacks a file.
 	const left = [...graph.files.keys()]
-		.filter((file) => !reached.has(file))
+		.filter((file) => !by.has(file))
 		.map((file) => {
 			const homes = [homeOfRoot(file), homeOfModule(file)];
 			const ways = homes.map((home) => ({ file, home }));
-			return ways.find((way) => reader.filesOf(way)) ?? ways[0];
+			return ways.find((way) => filesOf(way).isWhole) ?? ways[0];
 		});
 	const named = new Set(
 		left.flatMap((at) =>
-			(reader.filesOf(at) ?? [])
-				.map(({ file }) => file)
+			filesOf(at)
+				.files.map(({ file }) => file)
 				.filter((file) => file !== at.file),
 		),
 	);
-	return !isRead(left.filter(({ file }) => !named.has(file)));
+	follow(left.filter(({ file }) => !named.has(file)));
+	return { by, mayBeOther, mayBeAny: reader.mayBeAny };
 }

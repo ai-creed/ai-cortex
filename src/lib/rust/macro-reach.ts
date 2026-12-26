@@ -1,5 +1,5 @@
 // Which macros of the repo a call can name: those of its own crate, and what others export to it.
-import { type Area, type Areas, isShared } from "./macro-areas.js";
+import { type Area, Areas, isShared } from "./macro-areas.js";
 import type { Definition, Definitions } from "./macro-makers.js";
 import { addTo, type ModuleGraph } from "./module-graph.js";
 
@@ -27,10 +27,13 @@ export class MacroReach {
 	readonly list: readonly Namesakes[];
 	/** What some code of the repo can call. */
 	readonly all: Callable;
+	readonly areas: Areas;
+	readonly named: ModuleGraph["named"]; // that of the graph for which it was read
 	private readonly holding = new Map<Definition, Namesakes>();
 	private readonly from = new Map<Area, Callable>();
 
-	constructor(graph: ModuleGraph, definitions: Definitions, areas: Areas) {
+	constructor(graph: ModuleGraph, definitions: Definitions) {
+		const areas = new Areas(graph);
 		const list: Namesakes[] = [];
 		for (const [name, all] of definitions) {
 			const byReach = new Map<Area, Namesakes>();
@@ -49,6 +52,8 @@ export class MacroReach {
 				this.holding.set(definition, found);
 			}
 		}
+		this.areas = areas;
+		this.named = graph.named;
 		this.list = list;
 		this.all = callableOf(list);
 	}

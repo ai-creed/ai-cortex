@@ -401,6 +401,7 @@ export function buildTree(
 	const graph: ModuleGraph = {
 		files,
 		hasUnread: false,
+		named: null,
 		modules: [],
 		byScope: new Map(),
 		libraries: new Map(),

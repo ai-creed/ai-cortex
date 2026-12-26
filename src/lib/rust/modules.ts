@@ -4,6 +4,7 @@ import { heldInEach } from "./conditions.js";
 import { type Decl, type FileDecls, isFunction } from "./declarations.js";
 import { readBlocksAgain, readGenerated } from "./macro-calls.js";
 import {
+	type FilesNamed,
 	KEYWORD_SEGMENTS,
 	mayGenerate,
 	type ModuleGraph,
@@ -30,7 +31,7 @@ import {
 	unique,
 } from "./module-lookup.js";
 import { buildTree } from "./module-tree.js";
-import { hasUnreadFiles } from "./unread-files.js";
+import { filesNamed } from "./unread-files.js";
 
 export type { Brings } from "./module-lookup.js";
 export { importEdges, setContainers } from "./module-edges.js";
@@ -50,13 +51,15 @@ export {
 } from "./module-traits.js";
 export { PRELUDE_TRAITS } from "./prelude.js";
 
+/** `named`: what the files name, if that is known from an earlier graph of them. */
 export function buildModules(
 	crates: Crate[],
 	files: ReadonlyMap<string, FileDecls>,
-	hasUnread = false,
+	named?: FilesNamed | null,
 ): ModuleGraph {
 	const graph = buildTree(crates, files);
-	graph.hasUnread = hasUnread || hasUnreadFiles(graph, crates);
+	graph.named = named ?? filesNamed(graph, crates);
+	graph.hasUnread = graph.named.mayBeOther;
 	readGenerated(graph);
 	resolveImports(graph);
 	graph.frozen = true;

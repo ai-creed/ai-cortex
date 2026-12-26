@@ -5,7 +5,6 @@ import type { Crate } from "./cargo.js";
 import type { FileDecls } from "./declarations.js";
 import { lexRust, plain, renamedIn, type Token } from "./lexer.js";
 import { type Logging, loggingIn, NOT_LOGGING } from "./logging.js";
-import { Areas } from "./macro-areas.js";
 import { type Budget, budgetFor, expand, textsOf } from "./macro-expansion.js";
 import {
 	type Definition,
@@ -70,7 +69,12 @@ export type Macros = Known & {
 	frozen: boolean;
 	logging: Logging;
 	definitions: Definitions;
-	outcomes: ReadonlyMap<string, Outcome>;
+	outcomes: () => ReadonlyMap<string, Outcome>;
+	texts: () => Texts;
+};
+
+/** What the rules of the macros hold. */
+type Texts = {
 	bringing: ReadonlySet<string>; // those that may write a `mod` line or an `include!`
 	implementing: ReadonlySet<string>; // those that may write an `impl`
 	making: ReadonlySet<string>; // those with a `dyn` in their rules
@@ -553,7 +557,7 @@ type KnownIn = (definition: Definition, i: number) => Known;
 
 type TextKinds = "bringing" | "implementing" | "making" | "opaque";
 
-/** See `Macros`, which has these by name for the code of one area. */
+/** See `Texts`, which has these by name for the code of one area. */
 type TextsRead = Record<TextKinds, ReadonlySet<Namesakes>> & {
 	renaming: ReadonlyMap<Namesakes, Renaming>;
 };
@@ -745,28 +749,30 @@ function joinedRenaming(list: readonly Renaming[]): Renaming {
 	return { aliases: all("aliases"), names: all("names"), runs: all("runs") };
 }
 
+/** Reads something once, and not before it is asked for. */
+function lazily<T extends object>(read: () => T): () => T {
+	let found: T | undefined;
+	return () => (found ??= read());
+}
+
 /** What the macros of a repo do, for the code of each crate that can call them. */
 class MacrosRead {
 	/** What some code of the repo can call. */
 	readonly all: Macros;
-	private readonly areas: Areas;
-	private readonly reach: MacroReach;
 	private readonly logging: Logging;
-	private readonly outcomes: ReadonlyMap<Namesakes, Outcome>;
-	private readonly texts: TextsRead;
+	private readonly outcomes: () => ReadonlyMap<Namesakes, Outcome>;
+	private readonly texts: () => TextsRead;
 	private readonly seen = new Map<Callable, Macros>();
 
 	constructor(
 		graph: ModuleGraph,
-		private readonly written: Written,
+		readonly written: Written,
+		readonly reach: MacroReach,
 	) {
-		this.areas = new Areas(graph);
-		const reach = new MacroReach(graph, written.definitions, this.areas);
 		// No call is known to be of `log` until the imports are resolved.
 		const logging = graph.frozen
-			? loggingIn(graph, written, this.areas)
+			? loggingIn(graph, written, reach.areas)
 			: NOT_LOGGING;
-		this.reach = reach;
 		this.logging = logging;
 		const knownIn: KnownIn = (definition, i) => {
 			const { own } = reach.callableFrom(reach.of(definition).reach);
@@ -774,31 +780,36 @@ class MacrosRead {
 			const file = graph.files.get(definition.file);
 			return { ...written, own, isLogging: logging.inRules(file, at, own) };
 		};
-		const texts = new Map(
-			reach.list.map((macros) => [
-				macros,
-				macros.definitions.flatMap((d) => statementsOf(d, knownIn(d, d.open))),
-			]),
-		);
-		const handedOn = new HandedOn();
-		const outcomes = follow(knownIn, reach, texts, handedOn);
-		if (handedOn.isFull)
-			for (const found of outcomes.values()) found.any = true;
-		this.outcomes = outcomes;
-		this.texts = textsRead(written, reach, knownIn);
+		this.outcomes = lazily(() => {
+			const statements = new Map(
+				reach.list.map((macros) => [
+					macros,
+					macros.definitions.flatMap((d) =>
+						statementsOf(d, knownIn(d, d.open)),
+					),
+				]),
+			);
+			const handedOn = new HandedOn();
+			const outcomes = follow(knownIn, reach, statements, handedOn);
+			if (handedOn.isFull)
+				for (const found of outcomes.values()) found.any = true;
+			return outcomes;
+		});
+		this.texts = lazily(() => textsRead(written, reach, knownIn));
 		this.all = this.seenBy(reach.all, graph.frozen);
 	}
 
 	/** What the code of a file can call. */
 	of(file: FileDecls): Macros {
-		const callable = this.reach.callableFrom(this.areas.ofFile(file));
+		const { areas } = this.reach;
+		const callable = this.reach.callableFrom(areas.ofFile(file));
 		return this.seenBy(callable, this.all.frozen);
 	}
 
 	private seenBy(callable: Callable, frozen: boolean): Macros {
 		let found = this.seen.get(callable);
 		if (!found) {
-			const { logging, texts } = this;
+			const { logging } = this;
 			const { own, named } = callable;
 			const joined = <From, To>(
 				from: ReadonlyMap<Namesakes, From>,
@@ -831,12 +842,17 @@ class MacrosRead {
 				isLogging: logging.inRules(undefined, 0, own),
 				frozen,
 				logging,
-				outcomes: joined(this.outcomes, joinedOutcome),
-				bringing: namesOf(texts.bringing),
-				implementing: namesOf(texts.implementing),
-				making: namesOf(texts.making),
-				opaque: namesOf(texts.opaque),
-				renaming: joined(texts.renaming, joinedRenaming),
+				outcomes: lazily(() => joined(this.outcomes(), joinedOutcome)),
+				texts: lazily(() => {
+					const texts = this.texts();
+					return {
+						bringing: namesOf(texts.bringing),
+						implementing: namesOf(texts.implementing),
+						making: namesOf(texts.making),
+						opaque: namesOf(texts.opaque),
+						renaming: joined(texts.renaming, joinedRenaming),
+					};
+				}),
 			};
 			this.seen.set(callable, found);
 		}
@@ -846,13 +862,19 @@ class MacrosRead {
 
 /** The macros of the repo. With a file only those that a call in it can name: its own, and what others export to it. */
 export function macrosOf(graph: ModuleGraph, file?: FileDecls): Macros {
-	let found = macros.get(graph);
-	const isSame = found?.all.hasUnread === graph.hasUnread;
-	if (!found || !isSame || found.all.frozen !== graph.frozen) {
-		found = new MacrosRead(
-			graph,
-			found && isSame ? found.all : writtenIn(graph),
-		);
+	const before = macros.get(graph);
+	const written =
+		before?.written.hasUnread === graph.hasUnread
+			? before.written
+			: writtenIn(graph);
+	const isReached =
+		before?.written === written && before.reach.named === graph.named;
+	let found = before;
+	if (!found || !isReached || found.all.frozen !== graph.frozen) {
+		const reach = isReached
+			? before.reach
+			: new MacroReach(graph, written.definitions);
+		found = new MacrosRead(graph, written, reach);
 		macros.set(graph, found);
 	}
 	return file ? found.of(file) : found.all;
@@ -935,7 +957,7 @@ export function macroEffect(
 	const all = macrosOf(graph, file);
 	const { known, meanings, isLogging } = calledAt(all, file, at, path);
 	if (isLogging) return "none";
-	const effectOf = (macro: string): Effect => all.outcomes.get(macro)!.effect;
+	const effectOf = (macro: string): Effect => all.outcomes().get(macro)!.effect;
 	const effect = meanings.own.map(effectOf).reduce(stronger, "none");
 	const modules = modulesAt(graph, scope.file, scope.modPath);
 	const isOwn =
@@ -1037,7 +1059,7 @@ class CallReader {
 	private addRules(macro: string, given: Words): void {
 		const { all, into, known, handedOn } = this;
 		const add = (name: string): Outcome => {
-			const found = all.outcomes.get(name)!;
+			const found = all.outcomes().get(name)!;
 			const isKnown = into.all.has(name);
 			into.all.add(name);
 			const from = isKnown ? withoutNames(found) : handedOn.take(found);
@@ -1224,7 +1246,7 @@ export function macrosRun(
 	const given = wordsAt(tokens, 1, tokens.list.length, known);
 	const macros = [...own, ...macrosIn(known, given)];
 	if ([...given.names, ...given.inPaths].some(known.isMade)) return null;
-	if (macros.some((name) => all.opaque.has(name))) return null;
+	if (macros.some((name) => all.texts().opaque.has(name))) return null;
 	const attributes = new Set<string>();
 	const isUnreadAt = (_: Token, i: number): boolean =>
 		mayRunUnread(() => known, tokens, i, attributes);
@@ -1248,18 +1270,18 @@ export function mayBeUnread(graph: ModuleGraph, name: string): boolean {
 
 /** Whether a macro of the repo runs no other than those whose rules are read. */
 export function isRead(graph: ModuleGraph, macro: string): boolean {
-	const { definitions, opaque } = macrosOf(graph);
-	return definitions.has(macro) && !opaque.has(macro);
+	const { definitions, texts } = macrosOf(graph);
+	return definitions.has(macro) && !texts().opaque.has(macro);
 }
 
 /** Whether a macro of the repo may write an `impl`. */
 export const writesImpl = (graph: ModuleGraph, macro: string): boolean =>
-	macrosOf(graph).implementing.has(macro);
+	macrosOf(graph).texts().implementing.has(macro);
 
 /** The macros of the repo that may write an alias. */
 export const renamingMacros = (
 	graph: ModuleGraph,
-): ReadonlyMap<string, Renaming> => macrosOf(graph).renaming;
+): ReadonlyMap<string, Renaming> => macrosOf(graph).texts().renaming;
 
 /** The names in the arguments of a call of `macros` that may become aliases there. */
 export function aliasesGiven(
@@ -1267,7 +1289,7 @@ export function aliasesGiven(
 	given: string,
 	macros: readonly string[],
 ): string[] {
-	const { renaming } = macrosOf(graph);
+	const renaming = renamingMacros(graph);
 	const isAny = macros.some((name) => renaming.get(name)?.aliases.has("$"));
 	if (!isAny && !/\b(?:type|use)\b/u.test(given)) return [];
 	const tokens = Tokens.of(given);
@@ -1315,7 +1337,7 @@ export function mayImplement(
 	if (!call) return true;
 	const { all, tokens } = call;
 	return (
-		mayRun(call, all.implementing) ||
+		mayRun(call, all.texts().implementing) ||
 		tokens.list.some((_, i) => isImpl(tokens, i))
 	);
 }
@@ -1328,17 +1350,18 @@ export function namesImplementing(
 	at: number,
 ): boolean {
 	const all = macrosOf(graph, file);
-	if (all.implementing.size === 0) return false;
+	const { implementing } = all.texts();
+	if (implementing.size === 0) return false;
 	const known = knownAt(all, file, at);
 	const tokens = Tokens.of(text);
 	return macrosIn(known, wordsAt(tokens, 0, tokens.list.length, known)).some(
-		(name) => all.implementing.has(name),
+		(name) => implementing.has(name),
 	);
 }
 
 /** Whether the rules of a macro of the repo, or of one that they name, hold a `dyn`. */
 export const isMakingObjects = (graph: ModuleGraph, macro: string): boolean =>
-	macrosOf(graph).making.has(macro);
+	macrosOf(graph).texts().making.has(macro);
 
 /**
  * All that macros of the repo called `own` may write for the arguments from `from` to `to`; null where that is open. More
@@ -1382,7 +1405,7 @@ export function objectsWritten(
 	if (!call) return null;
 	const { all, known, meanings, tokens } = call;
 	const hasDyn = tokens.list.some(({ text }) => text === "dyn");
-	if (!hasDyn && !mayRun(call, all.making)) return [];
+	if (!hasDyn && !mayRun(call, all.texts().making)) return [];
 	const budget = budgetFor(tokens.list.length);
 	const texts: Tokens[] = [];
 	const writeOut = (
