@@ -1,6 +1,6 @@
 {
 	"name": "ai-cortex",
-	"version": "0.20.0",
+	"version": "0.21.0",
 	"description": "Structural code intelligence and persistent memory for AI coding agents, served over MCP (Claude Code, Codex).",
 	"type": "module",
 	"license": "MIT",
@@ -128,6 +128,6 @@
 		"vitest": "^3.2.6"
 	},
 	"aiCortex": {
-		"releaseHeadline": "Patched dependencies; Intel Macs no longer supported"
+		"releaseHeadline": "Rust support; blast_radius lists unproved callers"
 	}
 }
