@@ -27,7 +27,13 @@ esac
 tarball="$(cd "$(dirname "$tarball")" && pwd)/$(basename "$tarball")"
 repo="$(cd "$repo" && pwd)"
 
-workdir="$(mktemp -d)"
+# One root for everything this run writes, removed on every exit. The template is
+# needed because macOS mktemp ignores TMPDIR without one.
+tmp_parent="${TMPDIR:-/tmp}"
+root="$(mktemp -d "${tmp_parent%/}/consumer-install.XXXXXX")"
+trap 'rm -rf "$root"' EXIT
+workdir="$root/work"
+mkdir "$workdir"
 echo "workdir: $workdir"
 cd "$workdir"
 npm init -y >/dev/null
@@ -76,7 +82,8 @@ fi
 
 # Semantic query against $repo with a fresh cache.
 out="$workdir/suggest.json"
-cache="$(mktemp -d)"
+cache="$root/cache"
+mkdir "$cache"
 AI_CORTEX_CACHE_HOME="$cache" ./node_modules/.bin/ai-cortex suggest-semantic \
 	"embedding model and vector index" --path "$repo" --json >"$out" ||
 	fail "suggest-semantic exited non-zero"
