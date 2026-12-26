@@ -546,6 +546,8 @@ For each newly produced candidate:
 
 Threshold tunable in `memory.extractor.dedupCosine` (default 0.85).
 
+For captures, step 3 is narrower since 2026-12-23: the prompts must also share at least 80% of their words. See the amendment in `2026-05-17-memory-capture-redesign-design.md`.
+
 ### Out of scope (v1)
 
 - Anti-pattern detection (avoiding X without saying so).

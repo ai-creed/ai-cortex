@@ -1808,7 +1808,7 @@ export function createServer(): McpServer {
 		"review_pending_captures",
 		{
 			description:
-				"List extracted memory captures pending agent confirmation (source=extracted, status=candidate) with source context, a signalScore ordering hint, and a tier field. Low-signal captures (signalScore 0) are hidden by default and auto-expire after 14 days untouched — pass includeLowSignal to audit them. Read-only. For each returned item: rewrite_memory(id,{type,...}) ALONE to keep (assigns the real type + promotes), or deprecate_memory(id,reason) to reject. Never call confirm_memory on a type:'capture' row.",
+				"List extracted memory captures pending agent confirmation (source=extracted, status=candidate) with source context, a signalScore ordering hint, and a tier field. foldedPrompts, when present, lists later re-sends worded differently, newest first; prefer the corrected wording. Low-signal captures (signalScore 0) are hidden by default and auto-expire after 14 days untouched — pass includeLowSignal to audit them. Read-only. For each returned item: rewrite_memory(id,{type,...}) ALONE to keep (assigns the real type + promotes), or deprecate_memory(id,reason) to reject. Never call confirm_memory on a type:'capture' row.",
 			inputSchema: {
 				worktreePath: z.string().describe("Absolute path to a directory inside the project's git worktree. The server derives the repo identity from this path."),
 				limit: z.number().int().positive().max(50).optional(),

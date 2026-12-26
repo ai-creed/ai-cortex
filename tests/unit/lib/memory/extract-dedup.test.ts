@@ -18,7 +18,7 @@ describe("extract — findDedupTarget", () => {
 		await cleanupRepo(repoKey);
 	});
 
-	it("finds an existing same-type candidate above the cosine threshold with tag overlap", async () => {
+	it("finds an existing same-type candidate with the same text, a shared tag and a cosine above the threshold", async () => {
 		const lc = await openLifecycle(repoKey);
 		const existingId = await createMemory(lc, {
 			type: "decision",
@@ -30,17 +30,36 @@ describe("extract — findDedupTarget", () => {
 		const candidate: DedupCandidate = {
 			type: "decision",
 			title: "Use POST for resource creation",
-			body: "Create endpoints take POST not GET.",
+			body: "All create endpoints accept POST only — never GET.",
 			tags: ["http"],
 		};
-		// dedupCosine lowered to 0.6 to suit the global trigram-hash mock
-		// in tests/helpers/mock-embed-provider.ts (real-model embeddings
-		// would clear the default 0.85; the fake produces ~0.65 for these
-		// strings). The test still exercises "similar text + tag overlap
-		// → dedup hits"; the dissimilar-text test below stays at the
-		// default and exercises the negative case.
+		// Lowered from 0.85 because the trigram mock in
+		// tests/helpers/mock-embed-provider.ts scores differing titles low.
 		const hit = await findDedupTarget(lc, candidate, { dedupCosine: 0.6 });
 		expect(hit).toBe(existingId);
+		lc.close();
+	});
+
+	it("returns null for a paraphrase above the cosine threshold", async () => {
+		const lc = await openLifecycle(repoKey);
+		await createMemory(lc, {
+			type: "decision",
+			title: "Always use POST for create",
+			body: "All create endpoints accept POST only — never GET.",
+			scope: { files: [], tags: ["http"] },
+			source: "extracted",
+		});
+		const hit = await findDedupTarget(
+			lc,
+			{
+				type: "decision",
+				title: "Use POST for resource creation",
+				body: "Create endpoints take POST not GET.",
+				tags: ["http"],
+			},
+			{ dedupCosine: 0.6 },
+		);
+		expect(hit).toBeNull();
 		lc.close();
 	});
 
@@ -59,10 +78,10 @@ describe("extract — findDedupTarget", () => {
 			{
 				type: "decision",
 				title: "Use POST for create",
-				body: "Create endpoints take POST.",
+				body: "All create endpoints accept POST only — never GET.",
 				tags: ["http"],
 			},
-			{ dedupCosine: 0.7 },
+			{ dedupCosine: 0.6 },
 		);
 		expect(hit).toBeNull();
 		lc.close();
@@ -73,7 +92,7 @@ describe("extract — findDedupTarget", () => {
 		await createMemory(lc, {
 			type: "decision",
 			title: "Always use POST for create",
-			body: "All create endpoints accept POST only.",
+			body: "All create endpoints accept POST only — never GET.",
 			scope: { files: [], tags: ["http"] },
 			source: "extracted",
 		});
@@ -82,10 +101,10 @@ describe("extract — findDedupTarget", () => {
 			{
 				type: "decision",
 				title: "POST for create",
-				body: "Create takes POST.",
+				body: "All create endpoints accept POST only — never GET.",
 				tags: ["unrelated"],
 			},
-			{ dedupCosine: 0.7 },
+			{ dedupCosine: 0.6 },
 		);
 		expect(hit).toBeNull();
 		lc.close();
@@ -105,7 +124,7 @@ describe("extract — findDedupTarget", () => {
 			{
 				type: "decision",
 				title: "Frobnicate the widget",
-				body: "Widgets must be frobnicated.",
+				body: "All create endpoints accept POST only — never GET.",
 				tags: ["http"],
 			},
 			{ dedupCosine: 0.95 },
@@ -128,10 +147,10 @@ describe("extract — findDedupTarget", () => {
 			{
 				type: "decision",
 				title: "Use POST for create",
-				body: "Create endpoints take POST.",
+				body: "All create endpoints accept POST only — never GET.",
 				tags: [],
 			},
-			{ dedupCosine: 0.7 },
+			{ dedupCosine: 0.6 },
 		);
 		expect(hit).toBeNull();
 		lc.close();

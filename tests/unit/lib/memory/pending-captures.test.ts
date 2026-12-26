@@ -338,4 +338,93 @@ describe("reviewPendingCaptures", () => {
 			rh.close();
 		}
 	});
+
+	describe("foldedPrompts", () => {
+		const ORIGINAL = "always export reports as JSON because scripts parse it";
+
+		// One capture whose first prompt is ORIGINAL, with `later` folded into it.
+		async function captureWithFolded(
+			later: { text: string; excerpt?: string; stored?: boolean }[],
+		) {
+			const prompts = [{ text: ORIGINAL }, ...later];
+			await writeSession(
+				repoKey,
+				sess(
+					"s-fold",
+					prompts.flatMap((p, turn) =>
+						"stored" in p && p.stored === false ? [] : [{ turn, text: p.text }],
+					),
+				),
+			);
+			const lc = await openLifecycle(repoKey);
+			try {
+				const id = await createMemory(lc, {
+					type: "capture",
+					title: "export format",
+					body: `${ORIGINAL}\n\n_Acknowledged:_ Switching to JSON.`,
+					scope: { files: [], tags: [] },
+					source: "extracted",
+				});
+				for (const [turn, p] of prompts.entries()) {
+					await addEvidence(lc, id, {
+						sessionId: "s-fold",
+						turn,
+						kind: "user_prompt",
+						excerpt: ("excerpt" in p && p.excerpt) || p.text.slice(0, 280),
+					});
+				}
+			} finally {
+				lc.close();
+			}
+			const [item] = await reviewPendingCaptures(repoKey);
+			return item!.foldedPrompts;
+		}
+
+		it("shows a re-send whose wording was corrected", async () => {
+			const corrected = ORIGINAL.replace("JSON", "YAML");
+			expect(await captureWithFolded([{ text: corrected }])).toEqual([
+				corrected,
+			]);
+		});
+
+		it("is absent when every re-send says the same thing", async () => {
+			expect(
+				await captureWithFolded([{ text: `  ${ORIGINAL.toUpperCase()}\n` }]),
+			).toBeUndefined();
+		});
+
+		it("shows a correction made after the stored excerpt ends", async () => {
+			const long = `${ORIGINAL} ${"and keep the columns in order ".repeat(12)}`;
+			const edited = `${long}but drop the totals row`;
+			expect(
+				await captureWithFolded([{ text: long }, { text: edited }]),
+			).toEqual([edited, long.trim()]);
+		});
+
+		it("falls back to the excerpt when the session no longer has the prompt", async () => {
+			expect(
+				await captureWithFolded([
+					{ text: "gone", excerpt: "always export as YAML", stored: false },
+				]),
+			).toEqual(["always export as YAML"]);
+		});
+
+		it("does not mistake the cut-off excerpt of the same prompt for a new wording", async () => {
+			expect(
+				await captureWithFolded([
+					{ text: "gone", excerpt: ORIGINAL.slice(0, 30), stored: false },
+				]),
+			).toBeUndefined();
+		});
+
+		it("lists the three newest wordings, newest first, without repeats", async () => {
+			const variants = ["CSV", "XML", "YAML", "TOML"].map((f) =>
+				ORIGINAL.replace("JSON", f),
+			);
+			const [, xml, yaml, toml] = variants;
+			expect(
+				await captureWithFolded([...variants, xml!].map((text) => ({ text }))),
+			).toEqual([xml, toml, yaml]);
+		});
+	});
 });

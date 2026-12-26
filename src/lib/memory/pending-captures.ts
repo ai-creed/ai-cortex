@@ -3,6 +3,8 @@ import Database from "better-sqlite3";
 import { indexDbPath } from "./paths.js";
 import { signalScore, captureTier, type CaptureTierValue } from "./gate.js";
 import { readMemoryFile } from "./store.js";
+import { routedPromptFromBody } from "./extract.js";
+import type { MemoryRecord } from "./types.js";
 import { readSession } from "../history/store.js";
 import { parseTranscript } from "../history/compact.js";
 
@@ -19,6 +21,11 @@ export type PendingCapture = {
 	tier: CaptureTierValue;
 	source: { sessionId: string | null; turn: number | null };
 	context: CaptureContext;
+	/**
+	 * Later prompts folded into this capture whose wording differs from it,
+	 * newest first. Omitted when there are none.
+	 */
+	foldedPrompts?: string[];
 };
 
 type EligibleRow = { id: string; title: string; updated_at: string };
@@ -50,7 +57,8 @@ export async function reviewPendingCaptures(
 	} finally {
 		db.close();
 	}
-	const out: (PendingCapture & { _updatedAt: string })[] = [];
+	const out: (PendingCapture & { _updatedAt: string; _rec: MemoryRecord })[] =
+		[];
 	for (const r of rows) {
 		let rec;
 		try {
@@ -70,6 +78,7 @@ export async function reviewPendingCaptures(
 			source: { sessionId, turn },
 			context: await resolveContext(repoKey, sessionId, turn, rec.body),
 			_updatedAt: r.updated_at, // sort key only; strip before returning
+			_rec: rec,
 		});
 	}
 	// Low-signal captures are hidden by default: they auto-expire via the
@@ -83,7 +92,50 @@ export async function reviewPendingCaptures(
 			b.signalScore - a.signalScore ||
 			b._updatedAt.localeCompare(a._updatedAt),
 	);
-	return visible.slice(0, limit).map(({ _updatedAt: _drop, ...p }) => p);
+	return Promise.all(
+		visible
+			.slice(0, limit)
+			.map(async ({ _updatedAt: _drop, _rec: rec, ...p }) => {
+				const folded = await foldedPrompts(repoKey, rec);
+				return folded.length > 0 ? { ...p, foldedPrompts: folded } : p;
+			}),
+	);
+}
+
+const MAX_FOLDED_PROMPTS = 3;
+
+async function foldedPrompts(
+	repoKey: string,
+	rec: MemoryRecord,
+): Promise<string[]> {
+	const provenance = rec.frontmatter.provenance ?? [];
+	if (provenance.length < 2) return [];
+	const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+	const own = normalize(routedPromptFromBody(rec.body));
+	const seen = new Set([own]);
+	const sessions = new Map<string, ReturnType<typeof readSession>>();
+	const out: string[] = [];
+	for (const p of [...provenance].reverse()) {
+		if (out.length === MAX_FOLDED_PROMPTS) break;
+		if (p.kind !== "user_prompt" && p.kind !== "user_correction") continue;
+		let session = sessions.get(p.sessionId);
+		if (!session) {
+			session = readSession(repoKey, p.sessionId).catch(() => null);
+			sessions.set(p.sessionId, session);
+		}
+		// The stored excerpt is cut off, so a correction near the end of a long
+		// prompt shows only in the session's full text.
+		const full = (await session)?.evidence?.userPrompts?.find(
+			(u) => u.turn === p.turn,
+		)?.text;
+		const text = (full ?? p.excerpt ?? "").trim();
+		const key = normalize(text);
+		if (key === "" || seen.has(key)) continue;
+		if (full === undefined && own.startsWith(key)) continue;
+		seen.add(key);
+		out.push(text);
+	}
+	return out;
 }
 
 async function resolveContext(
