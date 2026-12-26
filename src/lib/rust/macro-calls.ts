@@ -1268,15 +1268,22 @@ export function mayBeUnread(graph: ModuleGraph, name: string): boolean {
 	return isUnread || own.some(isWritten);
 }
 
-/** Whether a macro of the repo runs no other than those whose rules are read. */
-export function isRead(graph: ModuleGraph, macro: string): boolean {
-	const { definitions, texts } = macrosOf(graph);
+/** Whether a macro that a file defines runs no other than those whose rules are read. */
+export function isRead(
+	graph: ModuleGraph,
+	file: FileDecls,
+	macro: string,
+): boolean {
+	const { definitions, texts } = macrosOf(graph, file);
 	return definitions.has(macro) && !texts().opaque.has(macro);
 }
 
-/** Whether a macro of the repo may write an `impl`. */
-export const writesImpl = (graph: ModuleGraph, macro: string): boolean =>
-	macrosOf(graph).texts().implementing.has(macro);
+/** Whether a macro of the repo may write an `impl`; with a file one that it defines. */
+export const writesImpl = (
+	graph: ModuleGraph,
+	macro: string,
+	file?: FileDecls,
+): boolean => macrosOf(graph, file).texts().implementing.has(macro);
 
 /** The macros of the repo that may write an alias. */
 export const renamingMacros = (
@@ -1359,9 +1366,12 @@ export function namesImplementing(
 	);
 }
 
-/** Whether the rules of a macro of the repo, or of one that they name, hold a `dyn`. */
-export const isMakingObjects = (graph: ModuleGraph, macro: string): boolean =>
-	macrosOf(graph).texts().making.has(macro);
+/** Whether the rules of a macro that a file defines, or of one that they name, hold a `dyn`. */
+export const isMakingObjects = (
+	graph: ModuleGraph,
+	file: FileDecls,
+	macro: string,
+): boolean => macrosOf(graph, file).texts().making.has(macro);
 
 /**
  * All that macros of the repo called `own` may write for the arguments from `from` to `to`; null where that is open. More

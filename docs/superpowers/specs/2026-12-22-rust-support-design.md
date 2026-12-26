@@ -313,9 +313,9 @@ that an unproved call through an alias can have several, as described below:
   For a macro of the repo the rules and the arguments tell whether it may write an
   `impl` and which methods it may write, those of a trait that it may implement
   included. The rules are those of all macros of the repo with its name, also of one
-  that the call cannot name. Only a call of such a method is unproved. A macro of
-  another crate may add any method to what it is given and to an `impl` without a trait
-  that it stands in.
+  that the call cannot name; what such a rule calls is looked up from the crate that
+  defines it. Only a call of such a method is unproved. A macro of another crate may add
+  any method to what it is given and to an `impl` without a trait that it stands in.
 - A trait object is a type of its own there, under each name of its trait and each
   alias. A call that matches a rule of a macro of the repo is written out, with the
   calls that it makes, and an `impl` in the result is read like one in the source. So

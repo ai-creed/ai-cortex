@@ -66,7 +66,7 @@ type Openness = {
 	fills: Map<string, Given[]>; // those in each other `impl` of a type, by its key or else by its name
 	headers: Map<string, (Given | null)[]>; // those by the name in the header where the key is known, null for any method
 	rules: Map<string, ReadonlySet<string>[]>; // the words in the rules of each macro
-	definitions: { name: string; text: string }[]; // the macros
+	definitions: { file: FileDecls; name: string; text: string }[]; // the macros
 	isWritten: boolean; // whether each call of one shows for which objects it writes an `impl`
 	renamed: Renamed[];
 	doubts: Map<Given, string[]>; // the names that a macro may make aliases, by the calls that add to them
@@ -268,17 +268,17 @@ function listNames(
 /** Adds what the rules of the macros hold, once all calls are read. */
 function addRules(index: MethodIndex, into: Openness): void {
 	const { graph } = index;
-	for (const { name, text } of into.definitions) {
-		if (isRead(graph, name)) {
+	for (const { file, name, text } of into.definitions) {
+		if (isRead(graph, file, name)) {
 			const words = into.isWritten
 				? new Set(plainNamesOf(lexRust(text)))
 				: anyIn(text);
 			listGiven(into, { macros: null, words });
 		} else {
 			const names = into.isWritten
-				? namesInRules(index, text, isMakingObjects(graph, name))
+				? namesInRules(index, text, isMakingObjects(graph, file, name))
 				: anyIn(text);
-			listNames(into, names, writesImpl(graph, name));
+			listNames(into, names, writesImpl(graph, name, file));
 		}
 	}
 }
@@ -334,7 +334,7 @@ function addGiven(
 			for (const name of wordsIn(node.childForFieldName("name"))) {
 				const text = textIn(file.source, node);
 				addTo(into.rules, name, new Set(plainNamesOf(lexRust(text))));
-				into.definitions.push({ name, text });
+				into.definitions.push({ file, name, text });
 			}
 			continue;
 		}

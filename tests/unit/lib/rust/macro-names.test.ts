@@ -1319,6 +1319,26 @@ pub fn run() { info!(def, helper); helper(); }`,
 	);
 
 	it.each([
+		["log::info", "app/src/lib.rs::Z.go"],
+		["dep::other", "::go"],
+	])(
+		"tells what the rules of a macro with %s name past one next door that is not read",
+		async (macro, want) => {
+			const app = member(
+				"app",
+				`dep = "1"\n${LOG}`,
+				`macro_rules! say { ($($t:tt)*) => { ${macro}!($($t)*); let _: Option<Z> = None; } } struct Z; trait G { fn go(&self); } impl G for Z { fn go(&self) {} } fn run() { let x = Z; x.go(); }`,
+			);
+			const lib2 = member(
+				"lib2",
+				'dep = "1"',
+				"macro_rules! say { ($($t:tt)*) => { dep::other!($($t)*); } }",
+			);
+			expect(await goBesideMacros(app, lib2)).toEqual([want]);
+		},
+	);
+
+	it.each([
 		["", "::go"],
 		[SAY_NOTHING, "app/tests/t.rs::Z.go"],
 	])(
