@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## v0.21.0 (unreleased)
+## v0.21.0 (2026-12-26)
 
 This release adds Rust. Before it, a `.rs` file was only a path: no functions, no imports and no answer to "who calls this". ai-cortex now reads a Rust repo as a whole, follows types through the source, and links a call only when the source proves which function it reaches. What it cannot prove is not guessed. `blast_radius` shows it separately, and that list of unproved callers is new for TypeScript, JavaScript, Python, C and C++ too, where the answer used to hold only a count.
 
@@ -45,6 +45,7 @@ This release adds Rust. Before it, a `.rs` file was only a path: no functions, n
 - **Outside traits.** Calls through a trait from outside the repo, such as `.into()`, `?` or `==`, are mostly not listed, even those in the repo.
 - **Module scope.** In Rust, a call outside every function to a caller above the target, and a place that passes such a caller by name, are not listed.
 - **`full` is weaker outside Rust.** As before, `blast_radius` leaves out many calls in TypeScript, JavaScript, Python, C and C++, among them calls in a top-level callback, such as a test case, and method calls on a property, such as `this.store.save()`. There `full` means that no unresolved call of the name was seen, not that every caller is listed, so search the text for the name as well. The tool description now says so, and [Limitations](docs/reference/limitations.md#blast-radius) has more examples.
+- **`blast_radius` answers can be very large.** On a Rust repo of 300 files, the answer for one widely used function was 240,000 characters of text plus 120,000 as structured content, and the answer for a widely used type was larger still. Only `unprovedCallers` is capped at 20 entries. An agent that asks about such a name spends a large part of its context on the answer.
 - **Method calls can stay unproved.** External crates are not read, so near an import from a dependency that ai-cortex has no table for, a method call is often unproved.
 - **Prompts folded before this release stay folded.** A capture that is still pending shows its three newest wordings. Prompts folded into a capture that was already kept or rejected are not listed anywhere, but their excerpts remain in the `provenance` of that memory's file.
 
