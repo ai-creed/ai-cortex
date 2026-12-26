@@ -70,12 +70,21 @@ The cache includes:
 - imports
 - functions
 - call edges
+- symbols and references
 
-## `getCachedIndex(repoPath)`
+## `getCachedIndex(repoPath, options?)`
 
-Load an existing cached index when available.
+Load an existing cached index when available. Returns `Promise<RepoCache | null>`: the same data that `indexRepo` returned, or `null` when nothing is stored for the current commit. Uncommitted changes since then are not noticed.
 
 Use this when you explicitly want cached structural data and do not need a fresh index.
+
+Options:
+
+```ts
+type ReadOptions = {
+	nav?: boolean; // false leaves `symbols`, `refs` and `reexports` empty, which is faster; true by default
+};
+```
 
 ## `rehydrateRepo(repoPath, options?)`
 
@@ -107,6 +116,8 @@ type RehydrateResult = {
 	cache: RepoCache;
 };
 ```
+
+When the status is `fresh` or `stale`, `symbols`, `refs` and `reexports` of this `cache` are empty, because the briefing does not need them. Use `getCachedIndex` for a cache that has them.
 
 ## `suggestRepo(repoPath, task, options?)`
 
@@ -147,7 +158,7 @@ Modes:
 
 The library default is `fast`. The MCP `suggest_files` tool defaults to deep ranking.
 
-## `queryBlastRadius(target, calls, functions, options?)`
+## `queryBlastRadius(target, calls, functions, options?, extra?)`
 
 Run a synchronous reverse call-graph traversal from a target function or method.
 
@@ -159,11 +170,23 @@ const result = queryBlastRadius(
 	cache.calls,
 	cache.functions,
 	{ maxHops: 3 },
+	cache,
 );
 
 console.log(result.totalAffected);
 console.log(result.confidence);
+console.log(result.unprovedCallers?.entries);
 ```
+
+`extra` is optional, and the `RepoCache` from `indexRepo` or `getCachedIndex` can be passed as it is. A cache whose `symbols` and `refs` were left out, such as the one from `rehydrateRepo`, misses callers:
+
+```ts
+type BlastExtra = Pick<RepoCache, "symbols" | "refs" | "imports" | "traitImpls" | "moduleCalls"> & {
+	worktreePath?: string; // needed for the `text` of unproved entries
+};
+```
+
+Without it the result has no `unprovedCallers`, `implementations` or `externalTraits`, and no `callersViaTrait`. For a Rust target, the calls that are not proved and would have been listed via a trait are then counted in `unresolvedEdges`. Its `confidence` also rests on the calls alone: a Rust target that implements a trait from outside the repo, that is a struct or an enum variant, or that does not exist can give no callers and `full`. Pass the cache.
 
 Target format:
 
@@ -178,14 +201,46 @@ Returns:
 
 ```ts
 type BlastRadiusResult = {
-	target: { qualifiedName: string; file: string; exported: boolean };
+	target: {
+		qualifiedName: string;
+		file: string;
+		exported: boolean;
+		range?: Range; // with `extra`, for a Rust target that is no function or method
+	};
 	totalAffected: number;
 	unresolvedEdges: number;
 	confidence: "full" | "partial";
 	tiers: BlastTier[];
 	overloadCount?: number;
+	callersViaTrait?: { totalAffected: number; tiers: BlastTier[] }; // Rust only
+	unprovedCallers?: {
+		total: number;
+		entries: Array<{
+			qualifiedName?: string;
+			file: string;
+			callSite?: Range;
+			text?: string;
+			reason: "unknown target" | "passed by name" | "module scope" | "shared name";
+		}>;
+	};
+	implementations?: Array<{ qualifiedName: string; file: string }>; // Rust only
+	externalTraits?: string[]; // Rust only
+};
+
+type BlastTier = {
+	hop: number;
+	label: string;
+	hits: Array<{
+		qualifiedName: string;
+		file: string;
+		hop: number;
+		exported: boolean;
+		via?: string; // the trait method, in `callersViaTrait`
+	}>;
 };
 ```
+
+What the lists mean is described under [`blast_radius`](./mcp-tools.md#blast_radius).
 
 ## `extractCallGraph(...)`
 
@@ -197,13 +252,15 @@ Most consumers should use `indexRepo` and then inspect `cache.calls` and `cache.
 
 ```ts
 type RepoCache = {
-	schemaVersion: number;
+	schemaVersion: string;
 	repoKey: string;
 	worktreeKey: string;
 	worktreePath: string;
 	indexedAt: string;
 	fingerprint: string;
 	dirtyAtIndex?: boolean;
+	indexSeq: number;
+	contentFingerprint: string;
 	packageMeta: PackageMeta;
 	entryFiles: string[];
 	files: FileNode[];
@@ -211,14 +268,24 @@ type RepoCache = {
 	imports: ImportEdge[];
 	calls: CallEdge[];
 	functions: FunctionNode[];
+	symbols: SymbolNode[]; // empty in a cache that was read without them
+	refs: RefEdge[]; // the same
+	reexports: ReexportRow[]; // the same
+	traitImpls?: TraitImplRow[]; // Rust only
+	moduleCalls?: ModuleCall[]; // Rust only
 };
 ```
 
 ```ts
 type CallEdge = {
 	from: string;
-	to: string;
+	to: string; // a symbols key, or "::name" when the target could not be settled
 	kind: "call" | "new" | "method";
+	site?: Range; // where the call is, in the file of `from`
+	// Set for Rust only.
+	fromDef?: number; // which of several definitions under one key makes the call
+	toDef?: number; // which one is called; 0 when that is not known
+	traitDispatch?: boolean; // the call goes to a trait's method
 };
 ```
 

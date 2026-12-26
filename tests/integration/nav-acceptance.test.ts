@@ -112,7 +112,7 @@ describe("consumer acceptance (upstream request section 11)", () => {
 	// Runs the CONSUMER's ingestion code (ai-14all ingestCortexStore) against both
 	// stores. Needs the ai-14all checkout, so it is skipped in CI and mandatory in
 	// the release gate (scripts/acceptance-v3.2.sh runs the same script).
-	it.skipIf(!process.env.AI_14ALL_WORKTREE)("ai-14all ingestCortexStore accepts the 3.1 fixture through its fallback path and the fresh 3.2 store", () => {
+	it.skipIf(!process.env.AI_14ALL_WORKTREE)("ai-14all ingestCortexStore accepts the 3.1 fixture through its fallback path and the fresh 3.3 store", () => {
 		const id = resolveRepoIdentity(dir);
 		const fresh = getCacheDbFilePath(id.repoKey, id.worktreeKey);
 		const out = runConsumerIngest(process.env.AI_14ALL_WORKTREE!, [OLD_STORE, fresh]);
@@ -123,6 +123,6 @@ describe("consumer acceptance (upstream request section 11)", () => {
 			expect(r.hasFindDefinitions).toBe(true);
 		}
 		expect(out[0].schemaVersion).toBe("3.1");
-		expect(out[1].schemaVersion).toBe("3.2");
+		expect(out[1].schemaVersion).toBe("3.3");
 	});
 });

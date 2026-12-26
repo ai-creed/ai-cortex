@@ -98,9 +98,11 @@ describe("openStructuralDb", () => {
 				"functions",
 				"imports",
 				"meta",
+				"module_calls",
 				"reexports",
 				"refs",
 				"symbols",
+				"trait_impls",
 			]);
 			expect(db.pragma("user_version", { simple: true })).toBe(
 				STORE_FORMAT_VERSION,
@@ -388,6 +390,32 @@ describe("3.2 tables and meta", () => {
 			expect(row).toEqual({ key: "src/b.ts::C.bar", container_key: "src/b.ts::C", name_line: 3, name_col: 3 });
 			const unresolved = db.prepare("SELECT to_key, from_key FROM refs WHERE name = 'Nope'").get() as { to_key: string | null; from_key: string | null };
 			expect(unresolved).toEqual({ to_key: null, from_key: null });
+		} finally {
+			db.close();
+		}
+	});
+
+	it("keeps the original name of a ref that a rename hides, and NULL for any other", () => {
+		const db = openStructuralDb(path.join(tmpDir, "wk.db"));
+		try {
+			const range = { line: 4, column: 2, endLine: 4, endColumn: 2 };
+			const file = "src/lib.rs";
+			const cache = richCache({
+				refs: [
+					{ file, name: "p", kind: "value", range, original: "one" },
+					{ file, name: "p", kind: "value", range, original: "two" },
+					{ file, name: "one", kind: "value", range },
+				],
+			});
+			replaceAll(db, cache);
+			expect(assembleCache(db)).toEqual(cache);
+			expect(
+				db.prepare("SELECT name, original, to_key FROM refs ORDER BY rowid").all(),
+			).toEqual([
+				{ name: "p", original: "one", to_key: null },
+				{ name: "p", original: "two", to_key: null },
+				{ name: "one", original: null, to_key: null },
+			]);
 		} finally {
 			db.close();
 		}

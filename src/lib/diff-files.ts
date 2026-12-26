@@ -1,13 +1,10 @@
 // src/lib/diff-files.ts
 import { createHash } from "node:crypto";
-import { exec } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
+import { listGitNames } from "./git.js";
 import type { RepoCache, RepoIdentity } from "./models.js";
 import { listIndexableFiles } from "./indexable-files.js";
-
-const execAsync = promisify(exec);
 
 export type FilesDiff = {
 	changed: string[];
@@ -18,7 +15,7 @@ export type FilesDiff = {
 export function hashFileContent(
 	worktreePath: string,
 	filePath: string,
-	content?: string,
+	content?: string | Buffer,
 ): string {
 	const data =
 		content !== undefined
@@ -62,40 +59,27 @@ async function diffByHashCompare(
 	return { changed, removed, method: "hash-compare" };
 }
 
-async function gitDiffNames(
-	worktreePath: string,
-	args: string[],
-): Promise<string[]> {
-	const { stdout } = await execAsync(
-		`git -C ${JSON.stringify(worktreePath)} ${args.join(" ")}`,
-	);
-	return stdout
-		.split("\n")
-		.map((l) => l.trim())
-		.filter(Boolean);
-}
-
 async function diffByGitDiff(
 	worktreePath: string,
 	cached: RepoCache,
 ): Promise<FilesDiff | null> {
 	try {
 		// Committed changes since cached fingerprint
-		const committed = await gitDiffNames(worktreePath, [
+		const committed = await listGitNames(worktreePath, [
 			"diff",
 			"--name-only",
 			`${cached.fingerprint}..HEAD`,
 		]);
 		// Unstaged changes
-		const unstaged = await gitDiffNames(worktreePath, ["diff", "--name-only"]);
+		const unstaged = await listGitNames(worktreePath, ["diff", "--name-only"]);
 		// Staged changes
-		const staged = await gitDiffNames(worktreePath, [
+		const staged = await listGitNames(worktreePath, [
 			"diff",
 			"--name-only",
 			"--cached",
 		]);
 		// Untracked files
-		const untracked = await gitDiffNames(worktreePath, [
+		const untracked = await listGitNames(worktreePath, [
 			"ls-files",
 			"--others",
 			"--exclude-standard",
@@ -112,7 +96,8 @@ async function diffByGitDiff(
 		// files that listIndexableFiles excludes (binaries, non-source, etc.)
 		const currentFiles = new Set(await listIndexableFiles(worktreePath));
 
-		// Hash validation: filter out files whose content already matches cached hash
+		// Hash validation: filter out files whose content already matches cached hash. Git also names files that only
+		// have another time, because it is told not to refresh its index.
 		const cachedHashByPath = new Map(
 			cached.files.map((f) => [f.path, f.contentHash]),
 		);

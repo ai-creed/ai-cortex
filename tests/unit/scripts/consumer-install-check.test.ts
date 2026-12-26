@@ -84,6 +84,18 @@ describe.skipIf(process.platform === "win32")(
 			};
 		}
 
+		function expectNothingLeft(output: string) {
+			const workdir = /^workdir: (.+)$/m.exec(output)?.[1];
+			expect(workdir).toBeDefined();
+			// macOS mktemp ignores TMPDIR unless it is given a template, so check the
+			// folder it really used and not only the one it was told to use.
+			expect(fs.realpathSync(path.dirname(path.dirname(workdir!)))).toBe(
+				fs.realpathSync(path.join(dir, "tmp")),
+			);
+			expect(fs.existsSync(workdir!)).toBe(false);
+			expect(fs.readdirSync(path.join(dir, "tmp"))).toEqual([]);
+		}
+
 		it("installs once when the install works", () => {
 			const r = run("default", 0, "");
 			expect(r.output).toContain("OK: consumer install (default)");
@@ -112,6 +124,21 @@ describe.skipIf(process.platform === "win32")(
 				status: 1,
 				installs: 1,
 			});
+		});
+
+		it.each(["default", "skip"] as const)(
+			"leaves no temp folder behind after a %s install that works",
+			(mode) => {
+				const r = run(mode, 0, "");
+				expect(r.status).toBe(0);
+				expectNothingLeft(r.output);
+			},
+		);
+
+		it("leaves no temp folder behind after an install that fails", () => {
+			const r = run("default", 1, RUNTIME_OTHER);
+			expect(r.status).toBe(1);
+			expectNothingLeft(r.output);
 		});
 
 		it("does not retry in skip mode, where nothing should be downloaded", () => {

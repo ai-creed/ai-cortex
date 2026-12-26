@@ -1,6 +1,6 @@
 // src/lib/models.ts
 
-export const SCHEMA_VERSION = "3.2";
+export const SCHEMA_VERSION = "3.3";
 
 export class RepoIdentityError extends Error {
 	constructor(message: string, options?: ErrorOptions) {
@@ -92,6 +92,27 @@ export type CallEdge = {
 	to: string;
 	kind: "call" | "new" | "method";
 	site?: Range; // NEW: callsite location in `from`'s file
+	// Which definition under a shared key: 0 = unknown, absent = stored as NULL.
+	fromDef?: number;
+	toDef?: number;
+	traitDispatch?: boolean;
+};
+
+export type TraitImplRow = {
+	methodKey: string;
+	methodDef?: number;
+	traitName: string;
+	traitMethodKey?: string;
+};
+
+/** A call made outside any symbol, so it has the file in place of a caller key. */
+export type ModuleCall = {
+	file: string;
+	to: string;
+	toDef?: number;
+	kind: CallEdge["kind"];
+	traitDispatch?: boolean;
+	site?: Range;
 };
 
 export type FunctionNode = {
@@ -145,7 +166,8 @@ export type RefKind =
 	| "export"
 	| "member"
 	| "jsx"
-	| "decorator";
+	| "decorator"
+	| "value";
 
 export type RefEdge = {
 	file: string;
@@ -153,6 +175,7 @@ export type RefEdge = {
 	kind: RefKind;
 	range: Range; // identifier token range
 	to?: string; // symbols key, absent when unresolved
+	original?: string; // of an unresolved Rust `value`: the name behind the alias `name`, one row for each
 	from?: string; // enclosing symbols key, absent at module scope
 };
 
@@ -178,6 +201,7 @@ export type BlastHit = {
 	exported: boolean;
 	range?: Range; // NEW: caller function range (v3.1)
 	callSite?: Range; // NEW: edge site reaching the next callee toward the target
+	via?: string; // the trait method through which a caller may reach the target
 };
 
 export type RepoCache = {
@@ -200,4 +224,6 @@ export type RepoCache = {
 	symbols: SymbolNode[];
 	refs: RefEdge[];
 	reexports: ReexportRow[];
+	traitImpls?: TraitImplRow[];
+	moduleCalls?: ModuleCall[];
 };

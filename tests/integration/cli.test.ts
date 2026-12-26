@@ -332,7 +332,7 @@ describe("index / rehydrate --json (A7)", () => {
 		const obj = JSON.parse(j.stdout);
 		for (const f of A7_FIELDS) expect(obj).toHaveProperty(f);
 		expect(obj).not.toHaveProperty("briefingPath");
-		expect(obj.schemaVersion).toBe("3.2");
+		expect(obj.schemaVersion).toBe("3.3");
 		expect(obj.dbPath).toMatch(/\.db$/);
 		expect(["fresh", "reindexed"]).toContain(obj.cacheStatus);
 		const h = spawnSync("node", [CLI, "index", repo], { encoding: "utf8" });

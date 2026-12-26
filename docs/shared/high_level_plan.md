@@ -60,7 +60,7 @@ Performance work for larger repos, refresh cost control, cache invalidation via 
 
 **Status:** complete
 
-Tree-sitter adapters for Python, C, and C++ shipped beyond the original TS/JS scope. Go and Rust will index but yield no call graph; documented as a known limitation rather than a phase commitment.
+Tree-sitter adapters for Python, C, and C++ shipped beyond the original TS/JS scope, and Rust followed with a call graph of proved links. Go will index but yield no call graph; documented as a known limitation rather than a phase commitment.
 
 ### Phase 6 — History Capture
 

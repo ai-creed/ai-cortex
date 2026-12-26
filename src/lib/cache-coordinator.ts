@@ -64,7 +64,8 @@ export async function ensureFreshDb(
 		};
 	}
 	const diff = await diffChangedFiles(identity, cached, {
-		forceHashCompare: dirtyReverted,
+		// Git names only what differs from HEAD, so it misses a file that was changed back since a dirty index.
+		forceHashCompare: !!meta.dirtyAtIndex,
 	});
 	const cache = await buildIncrementalIndex(identity, cached, diff, dirty);
 	await writeCache(cache);

@@ -1,5 +1,11 @@
 // src/lib/call-graph.ts
-import { getAdapterForFile, adapterSupports } from "./adapters/index.js";
+import fs from "node:fs";
+import path from "node:path";
+import {
+	adapterForExtension,
+	adapterSupports,
+	getAdapterForFile,
+} from "./adapters/index.js";
 import { ensureAdapters } from "./adapters/ensure.js";
 import { extractImports } from "./import-graph.js";
 import { functionsFromSymbols } from "./symbols.js";
@@ -17,17 +23,25 @@ import {
 	resolveRefs,
 	resolveSpecifier,
 } from "./symbol-resolver.js";
-import type { RawCallSite, RawRefSite, ImportBinding } from "./lang-adapter.js";
+import {
+	emptyAnalysis,
+	type RawCallSite,
+	type RawRefSite,
+	type ImportBinding,
+	type RepoAnalysis,
+} from "./lang-adapter.js";
 import type {
 	CallEdge,
 	FunctionNode,
 	ImportEdge,
+	ModuleCall,
 	RefEdge,
 	ReexportRow,
 	SymbolNode,
+	TraitImplRow,
 } from "./models.js";
 
-export { stripTsExt, resolvePythonTargetFile } from "./symbol-resolver.js";
+export { resolvePythonTargetFile } from "./symbol-resolver.js";
 
 function makeEdge(from: string, to: string, raw: RawCallSite): CallEdge {
 	const edge: CallEdge = { from, to, kind: raw.kind };
@@ -315,6 +329,45 @@ export async function extractCallGraphRaw(
 	};
 }
 
+export const CARGO_FILES: ReadonlySet<string> = new Set([
+	"Cargo.toml",
+	"Cargo.lock",
+]);
+
+/** Rust resolves names across the whole repo, so its files are analyzed together. Needs the adapters loaded. */
+export function analyzeRustRepo(
+	worktreePath: string,
+	filePaths: string[],
+	contentMap?: Map<string, string>,
+): RepoAnalysis {
+	const hasRust = filePaths.some((f) => f.endsWith(".rs"));
+	// Not by a file of the repo: one that is named only `.rs` has no extension.
+	const adapter = hasRust ? adapterForExtension(".rs") : undefined;
+	if (!adapter?.analyzeRepo) return emptyAnalysis();
+
+	const contents = new Map<string, string>();
+	for (const filePath of filePaths) {
+		if (!filePath.endsWith(".rs") && !CARGO_FILES.has(path.basename(filePath)))
+			continue;
+		try {
+			const content = contentMap
+				? contentMap.get(filePath)
+				: fs.readFileSync(path.join(worktreePath, filePath), "utf8");
+			if (content !== undefined) contents.set(filePath, content);
+		} catch {
+			continue;
+		}
+	}
+
+	try {
+		return adapter.analyzeRepo(contents);
+	} catch (err) {
+		// The index of the other languages is still good, so it is kept.
+		process.stderr.write(`ai-cortex: Rust analysis failed: ${String(err)}\n`);
+		return emptyAnalysis();
+	}
+}
+
 export async function extractCallGraph(
 	worktreePath: string,
 	filePaths: string[],
@@ -325,6 +378,9 @@ export async function extractCallGraph(
 	symbols: SymbolNode[];
 	refs: RefEdge[];
 	reexports: ReexportRow[];
+	imports: ImportEdge[];
+	traitImpls: TraitImplRow[];
+	moduleCalls: ModuleCall[];
 }> {
 	const { rawCalls, rawRefs, functions, symbols, reexports, bindingsByFile } =
 		await extractCallGraphRaw(worktreePath, filePaths, contentMap);
@@ -355,5 +411,16 @@ export async function extractCallGraph(
 		reexports,
 		includesByFile,
 	);
-	return { calls, functions, symbols, refs, reexports };
+	// Added after the resolution above, so that no name of another language can resolve to a Rust symbol.
+	const rust = analyzeRustRepo(worktreePath, filePaths, contentMap);
+	return {
+		calls: calls.concat(rust.calls),
+		functions: functions.concat(functionsFromSymbols(rust.symbols)),
+		symbols: symbols.concat(rust.symbols),
+		refs: refs.concat(rust.refs),
+		reexports,
+		imports: rust.imports,
+		traitImpls: rust.traitImpls,
+		moduleCalls: rust.moduleCalls,
+	};
 }
