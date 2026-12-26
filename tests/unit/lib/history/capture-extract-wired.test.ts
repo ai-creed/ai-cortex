@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { captureSession } from "../../../../src/lib/history/capture.js";
 import { extractFromSession } from "../../../../src/lib/memory/extract.js";
@@ -29,8 +30,10 @@ async function writeFakeTranscript(p: string): Promise<void> {
 
 describe("captureSession — extractor wiring", () => {
 	let repoKey: string;
+	let dir: string;
 	beforeEach(async () => {
 		repoKey = await mkRepoKey("cap-extract");
+		dir = await fs.mkdtemp(path.join(os.tmpdir(), "cap-extract-"));
 		vi.mocked(extractFromSession).mockReset();
 		vi.mocked(extractFromSession).mockResolvedValue({
 			version: 1,
@@ -46,13 +49,11 @@ describe("captureSession — extractor wiring", () => {
 	});
 	afterEach(async () => {
 		await cleanupRepo(repoKey);
+		await fs.rm(dir, { recursive: true, force: true });
 	});
 
 	it("captureSession invokes extractor after compaction", async () => {
-		const tp = path.join(
-			"/tmp",
-			`aicortex-test-transcript-${Date.now()}.jsonl`,
-		);
+		const tp = path.join(dir, "transcript.jsonl");
 		await writeFakeTranscript(tp);
 		const r = await captureSession({
 			repoKey,
@@ -68,10 +69,7 @@ describe("captureSession — extractor wiring", () => {
 	});
 
 	it("does not fail capture if the extractor throws", async () => {
-		const tp = path.join(
-			"/tmp",
-			`aicortex-test-transcript-${Date.now()}-2.jsonl`,
-		);
+		const tp = path.join(dir, "transcript.jsonl");
 		await writeFakeTranscript(tp);
 		vi.mocked(extractFromSession).mockRejectedValueOnce(new Error("boom"));
 		const r = await captureSession({
